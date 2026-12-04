@@ -171,7 +171,29 @@ export async function ensureSalesTables(): Promise<void> {
         );
       `);
 
-      // 7. Ensure audit_logs table exists
+      // 7. Create sales_publication_files table (multipart upload manifests up to 500 MB for Educational Publications)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS sales_publication_files (
+          id SERIAL PRIMARY KEY,
+          file_id TEXT NOT NULL UNIQUE,
+          filename TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          asset_kind TEXT NOT NULL DEFAULT 'document',
+          total_size BIGINT NOT NULL,
+          part_size INTEGER NOT NULL,
+          total_parts INTEGER NOT NULL,
+          storage_strategy TEXT NOT NULL,
+          bucket_name TEXT,
+          parts_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          local_filename TEXT,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          owner_email TEXT,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL,
+          completed_at TIMESTAMP WITHOUT TIME ZONE
+        );
+      `);
+
+      // 8. Ensure audit_logs table exists
       await client.query(`
         CREATE TABLE IF NOT EXISTS audit_logs (
           id SERIAL PRIMARY KEY,

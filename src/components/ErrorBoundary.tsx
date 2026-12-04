@@ -29,14 +29,22 @@ export class ErrorBoundary extends React.Component<Props, State> {
     console.error('Uncaught application error in React tree:', error, errorInfo);
     this.setState({ errorInfo });
 
-    // If dynamic chunk loading failed (e.g. after server restart or network hiccup), auto-refresh once
-    if (error && typeof error.message === 'string' && /Failed to fetch dynamically imported module/i.test(error.message)) {
-      const reloadKey = 'madecc_chunk_reload_' + error.message;
+    // If dynamic chunk loading failed or a dev server restart split lazy React dep hashes, auto-refresh once
+    const msg = typeof error?.message === 'string' ? error.message : '';
+    const isChunkError = /Failed to fetch dynamically imported module/i.test(msg);
+    const isStaleDevReactMismatch =
+      import.meta.env.DEV &&
+      /Cannot read properties of null \(reading '(useState|useEffect|useContext|useRef|useMemo|useCallback|useReducer|useLayoutEffect)'\)|Invalid hook call/i.test(
+        msg
+      );
+
+    if (isChunkError || isStaleDevReactMismatch) {
+      const reloadKey = 'madecc_chunk_reload_' + (isStaleDevReactMismatch ? 'react_dep_hash' : msg);
       if (typeof window !== 'undefined' && !sessionStorage.getItem(reloadKey)) {
         sessionStorage.setItem(reloadKey, 'true');
         setTimeout(() => {
           window.location.reload();
-        }, 300);
+        }, 200);
       }
     }
   }

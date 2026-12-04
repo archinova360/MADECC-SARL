@@ -29,13 +29,14 @@ const ALLOWED_EXTENSIONS = new Set([
   '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.tiff', '.svg', '.ico',
   '.mp4', '.webm', '.mov', '.m4v', '.avi', '.mkv',
   '.mp3', '.wav', '.ogg', '.m4a', '.aac',
-  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv', '.vtt',
+  '.pdf', '.doc', '.docx', '.epub', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv', '.vtt',
   '.zip',
 ]);
 
 const ALLOWED_MIME_PREFIXES = ['image/', 'video/', 'audio/'];
 const ALLOWED_EXACT_MIMES = new Set([
   'application/pdf',
+  'application/epub+zip',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.ms-excel',
@@ -82,7 +83,7 @@ export function validateMediaFileDescriptor(input: {
   if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
     return {
       valid: false,
-      error: `Unsupported file extension "${ext}". Supported formats: JPG, PNG, WebP, SVG, MP4, WebM, MOV, MP3, WAV, PDF, Office docs, VTT.`,
+      error: `Unsupported file extension "${ext}". Supported formats: JPG, PNG, WebP, SVG, MP4, WebM, MOV, MP3, WAV, PDF, EPUB, Office docs, VTT.`,
       resolvedCategory: 'document',
     };
   }
@@ -105,7 +106,7 @@ export function validateMediaFileDescriptor(input: {
     resolvedCategory = 'video';
   } else if (mimeType.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac)$/i.test(ext)) {
     resolvedCategory = 'audio';
-  } else if (mimeType === 'application/pdf' || /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv|vtt|zip)$/i.test(ext)) {
+  } else if (mimeType === 'application/pdf' || mimeType === 'application/epub+zip' || /\.(pdf|doc|docx|epub|xls|xlsx|ppt|pptx|txt|csv|vtt|zip)$/i.test(ext)) {
     resolvedCategory = 'document';
   } else if (input.fileType === 'logo') {
     resolvedCategory = 'logo';

@@ -15,6 +15,19 @@ import { requireStaffOrAdmin } from '../../middleware/auth.ts';
 import { sendNotificationEmail, sendEmail, SMTP_CANONICAL_USER } from '../mailService.ts';
 import { getSiteSettings } from '../../db/ensureSiteSettings.ts';
 import { ensureSalesTables } from '../../db/ensureSalesTables.ts';
+import { isServerlessRuntime } from '../storageService.ts';
+import {
+  abortPublicationUpload,
+  appendLocalPublicationChunk,
+  buildPublicationDownloadManifest,
+  completePublicationUpload,
+  extractPublicationFileIdFromUrl,
+  getPublicationFileRecord,
+  initPublicationUpload,
+  issuePublicationPartTicket,
+  isValidPublicationFileId,
+  streamPublicationFileToResponse,
+} from '../publicationUploadService.ts';
 
 export function setupSalesRoutes(app: express.Express) {
   // =========================================================================
@@ -473,6 +486,7 @@ export function setupSalesRoutes(app: express.Express) {
         totalPrice: item.totalPrice,
         downloadCount: item.downloadCount,
         isDigitalAvailable: isPaid && (item.productFormat === 'DIGITAL' || item.productFormat === 'BUNDLE') && Boolean(item.digitalFileUrl),
+        isMultipart: Boolean(extractPublicationFileIdFromUrl(item.digitalFileUrl)),
         downloadUrl: isPaid && (item.productFormat === 'DIGITAL' || item.productFormat === 'BUNDLE') && item.digitalFileUrl 
           ? `/api/sales/orders/${order.orderReference}/download/${item.productId}?token=${order.accessToken}`
           : null
@@ -621,7 +635,55 @@ export function setupSalesRoutes(app: express.Express) {
         lastDownloadedAt: new Date()
       }).where(eq(salesOrderItems.id, item.id));
 
-      // Redirect or serve file
+      const wantsManifest = String(req.query.manifest || '') === '1';
+      const pubFileId = extractPublicationFileIdFromUrl(digitalUrl);
+
+      if (pubFileId) {
+        const record = await getPublicationFileRecord(pubFileId);
+        if (!record || record.status !== 'COMPLETED') {
+          return res.status(404).json({ success: false, error: 'Uploaded publication file could not be found.' });
+        }
+
+        if (wantsManifest) {
+          if (record.storageStrategy === 'local_chunked') {
+            return res.json({
+              success: true,
+              multipart: false,
+              directUrl: `/api/sales/orders/${encodeURIComponent(order.orderReference)}/download/${item.productId}?token=${encodeURIComponent(order.accessToken)}`,
+              filename: record.filename,
+              mimeType: record.mimeType,
+              totalSize: record.totalSize,
+            });
+          }
+          const manifest = await buildPublicationDownloadManifest(record);
+          res.setHeader('Cache-Control', 'no-store, private');
+          return res.json({
+            success: true,
+            multipart: true,
+            ...manifest,
+          });
+        }
+
+        // On buffered serverless runtimes (6 MB response cap), hand off large multipart assembly to order tracking UI
+        if (isServerlessRuntime() && record.storageStrategy !== 'local_chunked') {
+          const trackUrl = `/?tab=order-tracking&order=${encodeURIComponent(order.orderReference)}&token=${encodeURIComponent(order.accessToken)}&autodownload=${encodeURIComponent(String(item.productId))}`;
+          return res.redirect(trackUrl);
+        }
+
+        await streamPublicationFileToResponse(req, res, record, 'attachment');
+        return;
+      }
+
+      if (wantsManifest) {
+        res.setHeader('Cache-Control', 'no-store, private');
+        return res.json({
+          success: true,
+          multipart: false,
+          directUrl: digitalUrl,
+        });
+      }
+
+      // Redirect standard single-file cloud URLs
       if (digitalUrl.startsWith('http://') || digitalUrl.startsWith('https://')) {
         return res.redirect(digitalUrl);
       } else {
@@ -629,7 +691,132 @@ export function setupSalesRoutes(app: express.Express) {
       }
     } catch (err: any) {
       console.error('[DIGITAL_DOWNLOAD_ERROR]', err);
-      res.status(500).json({ success: false, error: err.message || 'Download processing failed' });
+      if (!res.headersSent) {
+        res.status(500).json({ success: false, error: err.message || 'Download processing failed' });
+      }
+    }
+  });
+
+  // =========================================================================
+  // 5B. EDUCATIONAL PUBLICATION LARGE-FILE UPLOADS (SCOPED TO 500 MB MAX)
+  // =========================================================================
+  app.post('/api/admin/sales/publications/upload/init', requireStaffOrAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const { filename, mimeType, fileSize, kind, preferredStrategy } = req.body || {};
+      const allowedStrategies = new Set(['auto', 'supabase_parts', 'cloudinary_parts', 'local_chunked']);
+      const safePreferred = allowedStrategies.has(preferredStrategy) ? preferredStrategy : 'auto';
+      const result = await initPublicationUpload({
+        filename: String(filename || ''),
+        mimeType: mimeType ? String(mimeType) : undefined,
+        fileSize: Number(fileSize),
+        kind: kind === 'cover' ? 'cover' : 'document',
+        preferredStrategy: safePreferred,
+        ownerEmail: req.dbUser?.email || null,
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      console.error('[PUB_UPLOAD_INIT_ERROR]', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Failed initializing publication upload.' });
+    }
+  });
+
+  app.post('/api/admin/sales/publications/upload/part-ticket', requireStaffOrAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const { fileId, partIndex } = req.body || {};
+      const result = await issuePublicationPartTicket({
+        fileId: String(fileId || ''),
+        partIndex: Number(partIndex),
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      console.error('[PUB_UPLOAD_PART_TICKET_ERROR]', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Failed signing publication upload part.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/sales/publications/upload/local-chunk',
+    requireStaffOrAdmin,
+    express.raw({ type: 'application/octet-stream', limit: '5mb' }),
+    async (req: any, res) => {
+      res.setHeader('Cache-Control', 'no-store, private');
+      try {
+        const fileId = String(req.query.fileId || req.headers['x-publication-file-id'] || '');
+        const partIndex = Number(req.query.partIndex ?? req.headers['x-publication-part-index']);
+        const chunk = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const result = await appendLocalPublicationChunk({ fileId, partIndex, chunk });
+        return res.status(result.status).json(result.body);
+      } catch (err: any) {
+        console.error('[PUB_UPLOAD_LOCAL_CHUNK_ERROR]', err);
+        return res.status(500).json({ success: false, error: err?.message || 'Failed writing publication chunk.' });
+      }
+    }
+  );
+
+  app.post('/api/admin/sales/publications/upload/complete', requireStaffOrAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const { fileId, parts } = req.body || {};
+      const result = await completePublicationUpload({
+        fileId: String(fileId || ''),
+        parts: Array.isArray(parts) ? parts : undefined,
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      console.error('[PUB_UPLOAD_COMPLETE_ERROR]', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Failed finalizing publication upload.' });
+    }
+  });
+
+  app.post('/api/admin/sales/publications/upload/abort', requireStaffOrAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const fileId = String(req.body?.fileId || '');
+      await abortPublicationUpload(fileId);
+      return res.json({ success: true });
+    } catch {
+      return res.json({ success: true });
+    }
+  });
+
+  // Serve assembled publication files: covers are public, paid digital book documents require staff/admin auth
+  // (Customers always download paid books through /api/sales/orders/:orderRef/download/:productId?token=...)
+  app.get('/api/sales/publications/file/:fileId', async (req: any, res, next) => {
+    try {
+      const { fileId } = req.params;
+      if (!isValidPublicationFileId(fileId)) {
+        return res.status(400).json({ success: false, error: 'Invalid publication file identifier.' });
+      }
+      const record = await getPublicationFileRecord(fileId);
+      if (!record || record.status !== 'COMPLETED') {
+        return res.status(404).json({ success: false, error: 'Publication file not found.' });
+      }
+
+      if (record.assetKind !== 'cover') {
+        return requireStaffOrAdmin(req, res, async () => {
+          try {
+            if (String(req.query.manifest || '') === '1') {
+              const manifest = await buildPublicationDownloadManifest(record);
+              res.setHeader('Cache-Control', 'no-store, private');
+              return res.json({ success: true, multipart: record.storageStrategy !== 'local_chunked', ...manifest });
+            }
+            await streamPublicationFileToResponse(req, res, record, 'attachment');
+          } catch (streamErr: any) {
+            if (!res.headersSent) {
+              res.status(500).json({ success: false, error: streamErr?.message || 'Failed streaming publication.' });
+            }
+          }
+        });
+      }
+
+      await streamPublicationFileToResponse(req, res, record, 'inline');
+    } catch (err: any) {
+      if (!res.headersSent) {
+        return res.status(500).json({ success: false, error: err?.message || 'Failed serving publication file.' });
+      }
+      next(err);
     }
   });
 

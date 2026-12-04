@@ -23,6 +23,7 @@ import {
 import { useToast } from './Toast.tsx';
 import { useTheme } from '../lib/ThemeContext.tsx';
 import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
+import { downloadPublicationFromOrder } from '../lib/publicationUpload.ts';
 
 interface OrderItem {
   id: number;
@@ -35,6 +36,7 @@ interface OrderItem {
   totalPrice: number;
   downloadCount: number;
   isDigitalAvailable: boolean;
+  isMultipart?: boolean;
   downloadUrl: string | null;
 }
 
@@ -107,6 +109,47 @@ export const KrrOrderTracking: React.FC<KrrOrderTrackingProps> = ({
   const [proofPreviewUrl, setProofPreviewUrl] = useState('');
   const [isUploadingProof, setIsUploadingProof] = useState(false);
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
+  const [downloadingItemId, setDownloadingItemId] = useState<number | null>(null);
+  const [downloadProgressLabel, setDownloadProgressLabel] = useState('');
+  const [autoDownloadTriggered, setAutoDownloadTriggered] = useState(false);
+
+  const handleMultipartDownload = async (item: OrderItem) => {
+    if (!item.downloadUrl || downloadingItemId !== null) return;
+    setDownloadingItemId(item.id);
+    setDownloadProgressLabel('Preparing download...');
+    try {
+      await downloadPublicationFromOrder({
+        downloadUrl: item.downloadUrl,
+        fallbackFilename: `${item.productSku || 'publication'}.pdf`,
+        onProgress: (p) => setDownloadProgressLabel(p.label),
+      });
+      showToast(`Downloaded "${item.productTitle}".`, 'success');
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        showToast('Download failed: ' + (err?.message || 'Unexpected error'), 'error');
+      }
+    } finally {
+      setDownloadingItemId(null);
+      setDownloadProgressLabel('');
+    }
+  };
+
+  // Trigger download automatically when redirected from serverless link (?autodownload=<productId>)
+  useEffect(() => {
+    if (!trackedOrder || autoDownloadTriggered) return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const targetProdId = params.get('autodownload');
+      if (!targetProdId) return;
+      const match = trackedOrder.items.find(
+        (it) => String(it.productId) === targetProdId && it.isDigitalAvailable && it.downloadUrl
+      );
+      if (match) {
+        setAutoDownloadTriggered(true);
+        void handleMultipartDownload(match);
+      }
+    } catch {}
+  }, [trackedOrder, autoDownloadTriggered]);
 
   // Check URL search parameters on mount
   useEffect(() => {
@@ -583,15 +626,31 @@ export const KrrOrderTracking: React.FC<KrrOrderTrackingProps> = ({
                   {/* Download Action Button */}
                   <div>
                     {item.isDigitalAvailable && item.downloadUrl ? (
-                      <a
-                        href={item.downloadUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-4 py-2 rounded-xl text-xs shadow-md transition-all cursor-pointer"
-                      >
-                        <Download className="w-4 h-4" />
-                        <span>Download PDF Manual</span>
-                      </a>
+                      item.isMultipart ? (
+                        <button
+                          type="button"
+                          onClick={() => handleMultipartDownload(item)}
+                          disabled={downloadingItemId !== null}
+                          className="inline-flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold px-4 py-2 rounded-xl text-xs shadow-md transition-all cursor-pointer"
+                        >
+                          <Download className="w-4 h-4 shrink-0" />
+                          <span>
+                            {downloadingItemId === item.id
+                              ? downloadProgressLabel || 'Downloading...'
+                              : 'Download PDF Manual'}
+                          </span>
+                        </button>
+                      ) : (
+                        <a
+                          href={item.downloadUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-4 py-2 rounded-xl text-xs shadow-md transition-all cursor-pointer"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>Download PDF Manual</span>
+                        </a>
+                      )
                     ) : (
                       <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono text-slate-500">
                         <Lock className="w-3.5 h-3.5" />

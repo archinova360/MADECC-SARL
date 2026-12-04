@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   DollarSign, 
   Package, 
@@ -28,7 +28,11 @@ import {
 } from 'lucide-react';
 import { useToast } from './Toast.tsx';
 import { getAuthToken } from '../lib/firebase.ts';
-import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
+import {
+  PUBLICATION_MAX_UPLOAD_BYTES,
+  PublicationUploadProgress,
+  uploadPublicationAsset,
+} from '../lib/publicationUpload.ts';
 
 interface Product {
   id: number;
@@ -146,7 +150,11 @@ export const AdminSalesHub: React.FC = () => {
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [savingProduct, setSavingProduct] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageUploadProgress, setImageUploadProgress] = useState<PublicationUploadProgress | null>(null);
+  const imageUploadAbortRef = useRef<AbortController | null>(null);
   const [uploadingDigitalFile, setUploadingDigitalFile] = useState(false);
+  const [digitalUploadProgress, setDigitalUploadProgress] = useState<PublicationUploadProgress | null>(null);
+  const digitalUploadAbortRef = useRef<AbortController | null>(null);
 
   // Orders
   const [orders, setOrders] = useState<Order[]>([]);
@@ -343,55 +351,113 @@ export const AdminSalesHub: React.FC = () => {
     }
   };
 
-  // Upload files directly to cloud storage using chunked Cloudinary or Supabase TUS resumable protocol
-  const uploadFileWithFallback = async (file: File): Promise<string> => {
-    const authToken = await getAuthToken();
-    const result = await uploadMediaAssetDirect({
-      file,
-      folder: 'madecc',
-      authToken,
-      useCmsEndpoint: false,
-    });
-    return result.url;
-  };
-
-  // Handle Image Upload for Product Cover
+  // Handle Image Upload for Product Cover (up to 500 MB, scoped to Educational Publications)
   const handleProductImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
 
+    if (file.size > PUBLICATION_MAX_UPLOAD_BYTES) {
+      showToast(
+        `Image upload failed: File size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds the 500 MB max limit.`,
+        'error'
+      );
+      input.value = '';
+      return;
+    }
+
+    const controller = new AbortController();
+    imageUploadAbortRef.current = controller;
     setUploadingImage(true);
+    setImageUploadProgress({
+      loadedBytes: 0,
+      totalBytes: file.size,
+      percent: 1,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      label: `Starting cover upload (${(file.size / (1024 * 1024)).toFixed(1)} MB)...`,
+    });
+
     try {
-      const url = await uploadFileWithFallback(file);
-      setEditingProduct(prev => prev ? ({ ...prev, coverImage: url }) : null);
+      const authToken = await getAuthToken();
+      const result = await uploadPublicationAsset({
+        file,
+        kind: 'cover',
+        authToken,
+        signal: controller.signal,
+        onProgress: (p) => setImageUploadProgress(p),
+      });
+      setEditingProduct(prev => prev ? ({ ...prev, coverImage: result.url }) : null);
       showToast('Cover image uploaded successfully.', 'success');
     } catch (err: any) {
-      showToast('Image upload failed: ' + err.message, 'error');
+      if (err?.name === 'AbortError') {
+        showToast('Cover image upload cancelled.', 'info');
+      } else {
+        showToast('Image upload failed: ' + (err?.message || 'Unexpected error'), 'error');
+      }
     } finally {
+      imageUploadAbortRef.current = null;
       setUploadingImage(false);
+      setImageUploadProgress(null);
+      input.value = '';
     }
   };
 
-  // Handle Digital PDF Book Upload
+  // Handle Digital PDF Book Upload (up to 500 MB, scoped to Educational Publications)
   const handleProductDigitalFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
 
+    if (file.size > PUBLICATION_MAX_UPLOAD_BYTES) {
+      showToast(
+        `Digital file upload failed: File size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds the 500 MB max limit.`,
+        'error'
+      );
+      input.value = '';
+      return;
+    }
+
+    const controller = new AbortController();
+    digitalUploadAbortRef.current = controller;
     setUploadingDigitalFile(true);
+    setDigitalUploadProgress({
+      loadedBytes: 0,
+      totalBytes: file.size,
+      percent: 1,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      label: `Preparing upload (${(file.size / (1024 * 1024)).toFixed(1)} MB)...`,
+    });
+
     try {
-      const url = await uploadFileWithFallback(file);
+      const authToken = await getAuthToken();
+      const result = await uploadPublicationAsset({
+        file,
+        kind: 'document',
+        authToken,
+        signal: controller.signal,
+        onProgress: (p) => setDigitalUploadProgress(p),
+      });
       const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
       setEditingProduct(prev => prev ? ({
         ...prev,
-        digitalFileUrl: url,
+        digitalFileUrl: result.url,
         digitalFileName: file.name,
         digitalFileSizeMb: sizeMb
       }) : null);
-      showToast(`Book PDF uploaded successfully (${sizeMb} MB)!`, 'success');
+      showToast(`Book file uploaded successfully (${sizeMb} MB)!`, 'success');
     } catch (err: any) {
-      showToast('Digital file upload failed: ' + err.message, 'error');
+      if (err?.name === 'AbortError') {
+        showToast('Digital file upload cancelled.', 'info');
+      } else {
+        showToast('Digital file upload failed: ' + (err?.message || 'Unexpected error'), 'error');
+      }
     } finally {
+      digitalUploadAbortRef.current = null;
       setUploadingDigitalFile(false);
+      setDigitalUploadProgress(null);
+      input.value = '';
     }
   };
 
@@ -1154,7 +1220,10 @@ export const AdminSalesHub: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Cover Image URL</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-mono text-slate-400">Cover Image URL</label>
+                    <span className="text-[10px] font-mono text-slate-500">Max 500 MB</span>
+                  </div>
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -1163,15 +1232,44 @@ export const AdminSalesHub: React.FC = () => {
                       placeholder="https://images.unsplash.com/..."
                       className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white font-mono"
                     />
-                    <label className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl cursor-pointer text-xs font-mono shrink-0">
-                      {uploadingImage ? '...' : 'Upload'}
-                      <input type="file" accept="image/*" onChange={handleProductImageUpload} className="hidden" />
+                    <label className={`px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-mono shrink-0 ${uploadingImage ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`}>
+                      {uploadingImage && imageUploadProgress ? `${imageUploadProgress.percent}%` : uploadingImage ? '...' : 'Upload'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleProductImageUpload}
+                        className="hidden"
+                        disabled={uploadingImage}
+                      />
                     </label>
                   </div>
+                  {uploadingImage && imageUploadProgress && (
+                    <div className="mt-1.5 space-y-1">
+                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-amber-400 transition-all duration-150"
+                          style={{ width: `${Math.min(100, Math.max(2, imageUploadProgress.percent))}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+                        <span className="truncate">{imageUploadProgress.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => imageUploadAbortRef.current?.abort()}
+                          className="text-rose-400 hover:text-rose-300 shrink-0 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-mono text-slate-400 block mb-1">Secured Digital PDF Book File</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-mono text-slate-400">Secured Digital PDF Book File</label>
+                    <span className="text-[10px] font-mono text-amber-400/90">Max 500 MB</span>
+                  </div>
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -1180,9 +1278,15 @@ export const AdminSalesHub: React.FC = () => {
                       placeholder="https://.../textbook.pdf or upload below"
                       className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white font-mono"
                     />
-                    <label className="px-3 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded-xl cursor-pointer text-xs font-mono shrink-0 flex items-center gap-1.5 transition-colors">
+                    <label className={`px-3 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded-xl text-xs font-mono shrink-0 flex items-center gap-1.5 transition-colors ${uploadingDigitalFile ? 'opacity-70 cursor-wait' : 'cursor-pointer'}`}>
                       <Upload className="w-3.5 h-3.5" />
-                      <span>{uploadingDigitalFile ? 'Uploading...' : 'Upload PDF'}</span>
+                      <span>
+                        {uploadingDigitalFile && digitalUploadProgress
+                          ? `${digitalUploadProgress.percent}%`
+                          : uploadingDigitalFile
+                            ? 'Uploading...'
+                            : 'Upload PDF'}
+                      </span>
                       <input 
                         type="file" 
                         accept=".pdf,.doc,.docx,.epub" 
@@ -1192,7 +1296,27 @@ export const AdminSalesHub: React.FC = () => {
                       />
                     </label>
                   </div>
-                  {editingProduct.digitalFileName && (
+                  {uploadingDigitalFile && digitalUploadProgress && (
+                    <div className="mt-1.5 space-y-1">
+                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-amber-400 transition-all duration-150"
+                          style={{ width: `${Math.min(100, Math.max(2, digitalUploadProgress.percent))}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-amber-300/90">
+                        <span className="truncate">{digitalUploadProgress.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => digitalUploadAbortRef.current?.abort()}
+                          className="text-rose-400 hover:text-rose-300 shrink-0 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {editingProduct.digitalFileName && !uploadingDigitalFile && (
                     <span className="text-[10px] font-mono text-emerald-400 block mt-1">
                       File: {editingProduct.digitalFileName} {editingProduct.digitalFileSizeMb ? `(${editingProduct.digitalFileSizeMb} MB)` : ''}
                     </span>
@@ -1258,17 +1382,25 @@ export const AdminSalesHub: React.FC = () => {
               <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setIsProductModalOpen(false)}
+                  onClick={() => {
+                    imageUploadAbortRef.current?.abort();
+                    digitalUploadAbortRef.current?.abort();
+                    setIsProductModalOpen(false);
+                  }}
                   className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-mono"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={savingProduct}
+                  disabled={savingProduct || uploadingImage || uploadingDigitalFile}
                   className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs disabled:opacity-50 cursor-pointer shadow-lg"
                 >
-                  {savingProduct ? 'Saving...' : 'Save Publication'}
+                  {savingProduct
+                    ? 'Saving...'
+                    : uploadingImage || uploadingDigitalFile
+                      ? 'Uploading file...'
+                      : 'Save Publication'}
                 </button>
               </div>
             </form>

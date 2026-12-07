@@ -4,10 +4,18 @@ import { db } from '../db/index.ts';
 import { reviewerCredentials, users } from '../db/schema.ts';
 import { eq, sql } from 'drizzle-orm';
 
-// Environment secret for HMAC token signing
-const SESSION_SECRET = process.env.SESSION_SECRET || process.env.ENCRYPTION_KEY || 'madecc_meta_review_isolated_hmac_secret_2026';
+// Environment secret for HMAC token signing (falls back to ephemeral random secret if unconfigured)
+const EPHEMERAL_REVIEWER_SECRET = crypto.randomBytes(32).toString('hex');
+function getReviewerSessionSecret(): string {
+  return (
+    process.env.SESSION_SECRET ||
+    process.env.INTEGRATION_ENCRYPTION_KEY ||
+    process.env.TOKEN_ENCRYPTION_KEY ||
+    process.env.ENCRYPTION_KEY ||
+    EPHEMERAL_REVIEWER_SECRET
+  );
+}
 const REVIEWER_EMAIL = (process.env.META_REVIEWER_EMAIL || 'meta-reviewer@madeccgroup.online').toLowerCase().trim();
-const DEFAULT_INITIAL_PASSWORD = process.env.META_REVIEWER_PASSWORD || 'M@deccMetaReview#2026!X7qP9';
 
 export interface ReviewerPayload {
   uid: string;
@@ -39,7 +47,7 @@ export function signReviewerToken(payload: Omit<ReviewerPayload, 'exp'>, expires
   const fullPayload: ReviewerPayload = { ...payload, exp };
   const encodedPayload = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
   
-  const hmac = crypto.createHmac('sha256', SESSION_SECRET);
+  const hmac = crypto.createHmac('sha256', getReviewerSessionSecret());
   hmac.update(encodedPayload);
   const signature = hmac.digest('base64url');
 
@@ -62,11 +70,13 @@ export function verifyReviewerToken(token: string): { valid: boolean; payload?: 
     }
 
     const [encodedPayload, signature] = parts;
-    const hmac = crypto.createHmac('sha256', SESSION_SECRET);
+    const hmac = crypto.createHmac('sha256', getReviewerSessionSecret());
     hmac.update(encodedPayload);
     const expectedSig = hmac.digest('base64url');
 
-    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSig))) {
+    const sigBuf = Buffer.from(signature, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
       return { valid: false, error: 'Invalid token signature' };
     }
 
@@ -111,8 +121,9 @@ export async function ensureReviewerCredentialsTable(): Promise<void> {
       .where(eq(reviewerCredentials.email, REVIEWER_EMAIL))
       .limit(1);
 
-    if (existing.length === 0) {
-      const initialHash = await hashPassword(DEFAULT_INITIAL_PASSWORD);
+    const envInitialPassword = (process.env.META_REVIEWER_PASSWORD || '').trim();
+    if (existing.length === 0 && envInitialPassword.length >= 12 && envInitialPassword !== 'your_secure_meta_reviewer_password_here') {
+      const initialHash = await hashPassword(envInitialPassword);
       await db.insert(reviewerCredentials).values({
         email: REVIEWER_EMAIL,
         passwordHash: initialHash,

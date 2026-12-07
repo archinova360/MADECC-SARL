@@ -1,5 +1,6 @@
 import express from 'express';
 import { getGeminiApiKey, getGeminiClient, normalizeGeminiError, generateGeminiContentWithRetry, retryWithFallback } from '../geminiService.js';
+import { requireAdmin } from '../../middleware/auth.ts';
 import { Type } from '@google/genai';
 
   // ==========================================
@@ -321,7 +322,7 @@ import { Type } from '@google/genai';
 export function setupGeminiRoutes(app: express.Express) {
   // --- SERVER-SIDE GEMINI DIAGNOSTIC ENDPOINTS ---
   // ==========================================
-  app.get('/api/admin/gemini-status', async (req, res) => {
+  app.get('/api/admin/gemini-status', requireAdmin, async (req, res) => {
     const apiKey = getGeminiApiKey();
     if (!apiKey) {
       return res.json({

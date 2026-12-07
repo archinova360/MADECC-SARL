@@ -797,7 +797,7 @@ export function setupErpRoutes(app: express.Express) {
           status: 'FAILED_KEY',
           failureReason: 'Invalid access key entered'
         });
-        return res.status(404).json({ error: 'Invalid Access Key. Please contact Administrator Adminmadeccgroup.' });
+        return res.status(404).json({ error: 'Invalid Access Key. Please contact the MADECC System Administrator.' });
       }
 
       const keyRecord = found[0];

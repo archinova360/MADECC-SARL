@@ -178,21 +178,33 @@ export function initAndSanitizeCloudinaryEnv() {
     }
   }
 
-  // Fallback to verified existing project Cloudinary credentials
-  if (!cloudName || cloudName === 'your_cloud_name_here' || cloudName === 'madecc') {
-    cloudName = 'vx70nmfp';
-  }
-  if (!apiKey || apiKey === 'your_cloudinary_api_key') {
-    apiKey = '977684896295896';
-  }
-  if (!apiSecret || apiSecret === 'your_cloudinary_api_secret') {
-    apiSecret = 'njXQCQVBAMu7hrCSIcqIoBD2vao';
-  }
+  // Reject template placeholder values instead of substituting hardcoded credentials
+  const placeholderValues = new Set([
+    'your_cloud_name_here',
+    'your_cloudinary_api_key',
+    'your_cloudinary_api_secret',
+    'your_api_key',
+    'your_api_secret',
+    'your_cloud_name',
+    'madecc',
+  ]);
+  cloudName = cloudName.trim();
+  apiKey = apiKey.trim();
+  apiSecret = apiSecret.trim();
 
-  process.env.CLOUDINARY_CLOUD_NAME = cloudName;
-  process.env.CLOUDINARY_API_KEY = apiKey;
-  process.env.CLOUDINARY_API_SECRET = apiSecret;
-  process.env.CLOUDINARY_URL = `cloudinary://${apiKey}:${apiSecret}@${cloudName}`;
+  if (placeholderValues.has(cloudName.toLowerCase())) cloudName = '';
+  if (placeholderValues.has(apiKey.toLowerCase())) apiKey = '';
+  if (placeholderValues.has(apiSecret.toLowerCase())) apiSecret = '';
+
+  if (cloudName && apiKey && apiSecret) {
+    process.env.CLOUDINARY_CLOUD_NAME = cloudName;
+    process.env.CLOUDINARY_API_KEY = apiKey;
+    process.env.CLOUDINARY_API_SECRET = apiSecret;
+    process.env.CLOUDINARY_URL = `cloudinary://${apiKey}:${apiSecret}@${cloudName}`;
+  } else {
+    // Keep CLOUDINARY_URL unset when credentials are incomplete so the SDK never crashes on import
+    delete process.env.CLOUDINARY_URL;
+  }
 
   return { cloudName, apiKey, apiSecret };
 }

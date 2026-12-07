@@ -153,6 +153,7 @@ import { CorporateAuditGovernanceHub } from './CorporateAuditGovernanceHub.tsx';
 import { RealEstateProjectsHub } from './RealEstateProjectsHub.tsx';
 import { PharmaComplianceHub } from './PharmaComplianceHub.tsx';
 const SecurityThreatMonitoringHub = lazy(() => import('./SecurityThreatMonitoringHub.tsx'));
+const AdminUniversalIntegrationsHub = lazy(() => import('./AdminUniversalIntegrationsHub.tsx'));
 import { 
   ReceiptPaymentRecord, 
   STANDARD_RECEIPT_FEE_XAF, 
@@ -435,10 +436,13 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
   // Loading states
   const [loadingData, setLoadingData] = useState(false);
 
-  // Sandbox Sign-In states
+  // Admin Portal Sign-In states
   const [loginError, setLoginError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [adminSecretKey, setAdminSecretKey] = useState('');
+  const [adminLoginTab, setAdminLoginTab] = useState<'account' | 'access_key'>('account');
+  const [adminEmailInput, setAdminEmailInput] = useState('');
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, targetField: 'projImage' | 'projVideo' | 'blogImage' | 'blogVideo' | 'docUrl' | 'galImage' | 'galVideo' | 'bannerImage' | 'bannerVideo' | 'teamImage') => {
     const file = e.target.files?.[0];
@@ -907,104 +911,135 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
 
   const handleSecretKeyLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSigningIn(true);
-    setLoginError(null);
-    try {
-      const key = adminSecretKey.trim();
-      const lowerKey = key.toLowerCase();
-      const validKeysLower = [
-        'adminmadeccgroup',
-        'admin_bypass:adminmadeccgroup',
-        'madecc group admin',
-        'admin_bypass:madecc group admin',
-        'madecc_group_admin',
-        'admin_bypass:madecc_group_admin',
-        'madecc2026',
-        'admin_bypass:madecc2026',
-        'kreboya603@gmail.com',
-        'eric',
-        'admin'
-      ];
-      if (!validKeysLower.includes(lowerKey) && !lowerKey.startsWith('admin_bypass:')) {
-        throw new Error('Invalid Admin Secret Key. Please enter Adminmadeccgroup or madecc2026, or click 1-Click Executive Admin Login below.');
-      }
-      
-      const response = await fetch('/api/auth/admin-login', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ secretKey: key })
-      });
-      const data = await response.json();
-      
-      if (response.ok && data.success && data.user) {
-        if (data.token) setStoredAuthToken(data.token);
-        setDbUser(data.user);
-        showToast(`Successfully logged in as ${data.user.name || 'MADECC Administrator'}`, 'success');
-      } else {
-        throw new Error(data.error || 'Failed to authenticate administrator.');
-      }
-    } catch (error: any) {
-      console.error('Admin secret key login failed:', error);
-      setLoginError(error?.message || 'Access Denied. Please verify the admin secret key.');
-    } finally {
-      setSigningIn(false);
+    const key = adminSecretKey.trim();
+    if (!key) {
+      setLoginError('Please enter your server-configured Admin Access Key.');
+      return;
     }
-  };
-
-  const handleQuickLogin = async (key: string) => {
     setSigningIn(true);
     setLoginError(null);
     try {
       const response = await fetch('/api/auth/admin-login', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ secretKey: key })
       });
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+      if (!data) {
+        if (response.status === 503 || response.status === 502 || response.status === 504) {
+          throw new Error('Authentication service is temporarily unavailable or ADMIN_ACCESS_KEY is not configured on the server. Please sign in with your verified account or try again shortly.');
+        }
+        throw new Error(`Unexpected server response (HTTP ${response.status}). Please refresh the page or sign in with your verified account.`);
+      }
 
       if (response.ok && data.success && data.user) {
         if (data.token) setStoredAuthToken(data.token);
         setDbUser(data.user);
+        setAdminSecretKey('');
         showToast(`Successfully logged in as ${data.user.name || 'MADECC Administrator'}`, 'success');
       } else {
-        throw new Error(data.error || 'Failed to authenticate administrator.');
+        throw new Error(data?.error || 'Invalid credentials. Access denied.');
       }
     } catch (error: any) {
-      console.error('Admin quick login failed:', error);
-      setLoginError(error?.message || 'Quick login failed. Please enter the admin secret key manually.');
+      setLoginError(error?.message || 'Access Denied. Please verify your server-configured Admin Access Key.');
     } finally {
       setSigningIn(false);
     }
   };
 
-  const handleReviewerQuickLogin = async () => {
+  const handleAdminGoogleLogin = async () => {
     setSigningIn(true);
     setLoginError(null);
     try {
-      const response = await fetch('/api/auth/reviewer-login', {
-        method: 'POST',
+      const [{ getFirebaseAuth, getGoogleAuthProvider }, { signInWithPopup }] = await Promise.all([
+        import('../lib/firebase.ts'),
+        import('firebase/auth'),
+      ]);
+      const firebaseAuth = await getFirebaseAuth();
+      const provider = await getGoogleAuthProvider();
+      const cred = await signInWithPopup(firebaseAuth, provider);
+      const idToken = await cred.user.getIdToken();
+      const response = await fetch('/api/auth/me', {
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: 'meta-reviewer@madeccgroup.online',
-          password: 'M@deccMetaReview#2026!X7qP9'
-        })
+        headers: { Authorization: `Bearer ${idToken}` },
       });
       const data = await response.json();
-
-      if (response.ok && data.success && data.user) {
-        if (data.token) setStoredAuthToken(data.token);
-        setDbUser(data.user);
-        setActiveAdminTab('social-studio');
-        showToast('Successfully logged in as Meta App Reviewer (Social Media Studio)', 'success');
-      } else {
-        throw new Error(data.error || 'Failed to authenticate Meta Reviewer.');
+      if (!response.ok || !data?.user) {
+        throw new Error(data?.error || 'Could not verify your account with the server.');
       }
+      setDbUser(data.user);
+      showToast(`Signed in as ${data.user.email}`, 'success');
     } catch (error: any) {
-      console.error('Reviewer quick login failed:', error);
-      setLoginError(error?.message || 'Reviewer login failed. Please check credentials.');
+      console.error('Google sign-in failed:', error);
+      setLoginError(error?.message || 'Google sign-in failed. Please try Email & Password or Admin Access Key.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleAdminEmailPasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const email = adminEmailInput.trim();
+    const password = adminPasswordInput;
+    if (!email || !password) {
+      setLoginError('Please enter your email address and password.');
+      return;
+    }
+    setSigningIn(true);
+    setLoginError(null);
+    try {
+      // 1. Check dedicated database-verified reviewer credentials endpoint first
+      try {
+        const revRes = await fetch('/api/auth/reviewer-login', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+        const revData = await revRes.json();
+        if (revRes.ok && revData.success && revData.user) {
+          if (revData.token) setStoredAuthToken(revData.token);
+          setDbUser(revData.user);
+          setAdminEmailInput('');
+          setAdminPasswordInput('');
+          if (revData.user.role === 'social_media_reviewer') {
+            setActiveAdminTab('social-studio');
+          }
+          showToast(`Signed in as ${revData.user.email}`, 'success');
+          return;
+        }
+      } catch (_) {}
+
+      // 2. Standard Firebase Email & Password authentication with server-side ID token verification
+      const [{ getFirebaseAuth }, { signInWithEmailAndPassword }] = await Promise.all([
+        import('../lib/firebase.ts'),
+        import('firebase/auth'),
+      ]);
+      const firebaseAuth = await getFirebaseAuth();
+      const cred = await signInWithEmailAndPassword(firebaseAuth, email, password);
+      const idToken = await cred.user.getIdToken();
+      const response = await fetch('/api/auth/me', {
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = await response.json();
+      if (!response.ok || !data?.user) {
+        throw new Error(data?.error || 'Could not verify your account with the server.');
+      }
+      setDbUser(data.user);
+      setAdminEmailInput('');
+      setAdminPasswordInput('');
+      showToast(`Signed in as ${data.user.email}`, 'success');
+    } catch (error: any) {
+      console.error('Admin email/password sign-in failed:', error);
+      setLoginError('Invalid email address or password. Please verify your credentials.');
     } finally {
       setSigningIn(false);
     }
@@ -1016,14 +1051,6 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     if (isLoggingOut) return;
     setIsLoggingOut(true);
     try {
-      // Authoritatively terminate database session in live Neon PostgreSQL & clear cookies
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: dbUser?.email, uid: dbUser?.uid })
-      }).catch(e => console.warn('Backend logout call completed:', e));
-
       await logoutUser(dbUser?.email, dbUser?.uid);
       setDbUser(null);
       if (setVerificationToken) setVerificationToken('');
@@ -1078,7 +1105,38 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                 </button>
               </div>
             ) : (
-              <form onSubmit={handleSecretKeyLogin} className="pt-4 space-y-4 text-left">
+              <div className="pt-4 space-y-4 text-left">
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminLoginTab('account');
+                      setLoginError(null);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors ${
+                      adminLoginTab === 'account'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Account Sign-In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminLoginTab('access_key');
+                      setLoginError(null);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors ${
+                      adminLoginTab === 'access_key'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Admin Access Key
+                  </button>
+                </div>
+
                 {loginError && (
                   <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-200 rounded-xl text-xs space-y-1 flex items-start gap-2.5 animate-in slide-in-from-top-2 duration-200">
                     <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
@@ -1089,47 +1147,112 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                   </div>
                 )}
 
-                <div className="space-y-1.5">
-                  <label htmlFor="admin-secret-key" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Admin Secret Key
-                  </label>
-                  <input
-                    id="admin-secret-key"
-                    type="password"
-                    required
-                    value={adminSecretKey}
-                    onChange={(e) => setAdminSecretKey(e.target.value)}
-                    placeholder="Enter Secret Key"
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition-colors"
-                  />
-                </div>
+                {adminLoginTab === 'account' ? (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      disabled={signingIn}
+                      onClick={handleAdminGoogleLogin}
+                      className="w-full bg-white hover:bg-slate-100 text-slate-900 font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition-all shadow disabled:opacity-50 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4 text-amber-600" />
+                      Sign In with Verified Google Account
+                    </button>
 
-                <button
-                  type="submit"
-                  disabled={signingIn}
-                  className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-amber-500/15 disabled:opacity-50"
-                >
-                  {signingIn ? (
-                    <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
-                  ) : (
-                    <Key className="w-4.5 h-4.5" />
-                  )}
-                  Authenticate Admin
-                </button>
+                    <div className="relative flex py-1 items-center">
+                      <div className="flex-grow border-t border-slate-700"></div>
+                      <span className="flex-shrink mx-3 text-slate-500 text-[10px] font-bold uppercase tracking-wider">or email &amp; password</span>
+                      <div className="flex-grow border-t border-slate-700"></div>
+                    </div>
 
-                <div className="relative flex py-2 items-center">
-                  <div className="flex-grow border-t border-slate-700"></div>
-                  <span className="flex-shrink mx-4 text-slate-500 text-[10px] font-bold uppercase tracking-wider">or reviewer & manual access</span>
-                  <div className="flex-grow border-t border-slate-700"></div>
-                </div>
+                    <form onSubmit={handleAdminEmailPasswordLogin} className="space-y-3">
+                      <div className="space-y-1">
+                        <label htmlFor="admin-email-input" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Email Address
+                        </label>
+                        <input
+                          id="admin-email-input"
+                          type="email"
+                          required
+                          autoComplete="email"
+                          value={adminEmailInput}
+                          onChange={(e) => setAdminEmailInput(e.target.value)}
+                          placeholder="name@madeccgroup.online"
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition-colors"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="admin-password-input" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Password
+                        </label>
+                        <input
+                          id="admin-password-input"
+                          type="password"
+                          required
+                          autoComplete="current-password"
+                          value={adminPasswordInput}
+                          onChange={(e) => setAdminPasswordInput(e.target.value)}
+                          placeholder="Enter your account password"
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition-colors"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={signingIn}
+                        className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-amber-500/15 disabled:opacity-50"
+                      >
+                        {signingIn ? (
+                          <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                        ) : (
+                          <ShieldCheck className="w-4 h-4" />
+                        )}
+                        Sign In
+                      </button>
+                    </form>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSecretKeyLogin} className="space-y-4">
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-secret-key" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Server-Configured Admin Access Key
+                      </label>
+                      <input
+                        id="admin-secret-key"
+                        type="password"
+                        required
+                        autoComplete="off"
+                        value={adminSecretKey}
+                        onChange={(e) => setAdminSecretKey(e.target.value)}
+                        placeholder="Enter ADMIN_ACCESS_KEY"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition-colors"
+                      />
+                      <p className="text-[10px] text-slate-400">
+                        Verified server-side against your private <code className="text-amber-400">ADMIN_ACCESS_KEY</code> environment variable.
+                      </p>
+                    </div>
 
-                {/* Reviewer / Anti-Hacking Direct Contact Card */}
+                    <button
+                      type="submit"
+                      disabled={signingIn}
+                      className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-amber-500/15 disabled:opacity-50"
+                    >
+                      {signingIn ? (
+                        <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                      ) : (
+                        <Key className="w-4.5 h-4.5" />
+                      )}
+                      Authenticate Admin
+                    </button>
+                  </form>
+                )}
+
+                {/* Reviewer Support Card */}
                 <div className="p-3 bg-blue-950/40 border border-blue-500/30 rounded-xl space-y-2 text-xs text-left">
                   <p className="text-[11px] font-bold text-blue-300 flex items-center gap-1.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-blue-400" /> Meta App Reviewer / Auditor Support
                   </p>
                   <p className="text-[10px] text-slate-300">
-                    To prevent unauthorized access, reviewers can request isolated credentials directly from Administrator Eric:
+                    Authorized reviewers can request temporary credentials directly from Administrator Eric:
                   </p>
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <a
@@ -1149,38 +1272,15 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    disabled={signingIn}
-                    onClick={() => handleQuickLogin('Adminmadeccgroup')}
-                    id="admin-1click-executive-login-btn"
-                    className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition-all shadow-lg shadow-emerald-600/20 disabled:opacity-50 cursor-pointer"
-                  >
-                    <ShieldCheck className="w-4 h-4 text-white" />
-                    1-Click Executive Admin Login (kreboya603@gmail.com)
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={signingIn}
-                    onClick={handleReviewerQuickLogin}
-                    className="w-full bg-blue-950/40 hover:bg-blue-900/60 border border-blue-500/30 hover:border-blue-400 text-blue-200 hover:text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-                  >
-                    <ShieldCheck className="w-4 h-4 text-blue-400" />
-                    1-Click Reviewer Access
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => downloadWebsiteNavigationGuidePdf()}
-                    className="w-full bg-slate-900 hover:bg-slate-800 border border-amber-500/40 hover:border-amber-400 text-amber-300 hover:text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition-all"
-                  >
-                    <Download className="w-4 h-4 text-amber-400" />
-                    Navigation Manual (A4 PDF — 999 XAF)
-                  </button>
-                </div>
-              </form>
+                <button
+                  type="button"
+                  onClick={() => downloadWebsiteNavigationGuidePdf()}
+                  className="w-full bg-slate-900 hover:bg-slate-800 border border-amber-500/40 hover:border-amber-400 text-amber-300 hover:text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition-all"
+                >
+                  <Download className="w-4 h-4 text-amber-400" />
+                  Navigation Manual (A4 PDF — 999 XAF)
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -2098,6 +2198,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       items: [
         { id: 'cms-overview', label: 'Website Content Overview', icon: Globe },
         { id: 'cms-pages', label: 'Pages & Sections Studio', icon: Globe },
+        { id: 'universal-builder', label: 'Visual Site Builder & Exporter', icon: LayoutDashboard },
         { id: 'cms-editor', label: 'Section Content Editor', icon: Edit3 },
         { id: 'cms-publishing', label: 'Publishing & Staging Queue', icon: Layers },
         { id: 'cms-human-review', label: 'Human Content Review', icon: ShieldCheck },
@@ -2146,6 +2247,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       items: [
         { id: 'saas-cloud', label: 'SaaS Control Plane & Tenants', icon: Layers },
         { id: 'api-platform', label: 'API Platform & MoMo Verification', icon: Key },
+        { id: 'universal-integrations', label: 'Universal Platform Integrations', icon: Network },
         { id: 'cms-developer-api', label: 'Developer & API Portal CMS', icon: Code },
         { id: 'maintenance-handover', label: 'Maintenance Mode & Brand Handover', icon: Wrench },
         { id: 'playstore-cpanel', label: 'Play Store (TWA) & cPanel Hosting', icon: Smartphone },
@@ -3307,6 +3409,21 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
 
         {(activeAdminTab === 'cms-pages' || activeAdminTab === 'cms-editor') && (
           <CmsPageBuilder initialSlug={cmsEditorSlug} />
+        )}
+
+        {(activeAdminTab === 'universal-builder' || activeAdminTab === 'universal-integrations') && (
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-sm text-slate-400">
+                Loading Universal Platform Integrations workspace…
+              </div>
+            }
+          >
+            <AdminUniversalIntegrationsHub
+              initialSection={activeAdminTab === 'universal-builder' ? 'builder' : 'overview'}
+              onOpenInternalCms={() => setActiveAdminTab('cms-pages')}
+            />
+          </Suspense>
         )}
 
         {activeAdminTab === 'cms-media' && (

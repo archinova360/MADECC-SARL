@@ -14,6 +14,7 @@ import { ensureProDocStudioTables } from '../db/ensureProDocStudioTables.ts';
 import { ensureCorporatePlatformTables } from '../db/ensureCorporatePlatformTables.ts';
 import { ensureSecurityMonitoringTables } from '../db/ensureSecurityMonitoringTables.ts';
 import { ensureCmsTables } from '../db/ensureCmsTables.ts';
+import { ensureIntegrationsTables } from '../db/ensureIntegrationsTables.ts';
 import { generateCsrfToken, validateCsrfToken } from './csrfService.ts';
 import { buildCorsHeadersForOrigin } from './corsOrigins.ts';
 import { createSecurityGateMiddleware } from './securityMonitorService.ts';
@@ -37,6 +38,7 @@ import { setupErpPlatformRoutes } from './routes/erpPlatformRoutes.ts';
 import { setupProDocStudioRoutes } from './routes/proDocStudioRoutes.ts';
 import { setupCorporateRoutes } from './routes/corporateRoutes.ts';
 import { setupSecurityRoutes } from './routes/securityRoutes.ts';
+import { setupIntegrationsRoutes } from './routes/integrationsRoutes.ts';
 import {
   setupCmsPublishingRoutes,
   generateDynamicSitemapXml,
@@ -64,6 +66,7 @@ export async function getApp(): Promise<express.Express> {
       await ensureProDocStudioTables();
       await ensureCorporatePlatformTables();
       await ensureCmsTables();
+      await ensureIntegrationsTables();
       if (!process.env.NETLIFY) {
         await seedDatabase();
       } else {
@@ -295,8 +298,7 @@ export async function getApp(): Promise<express.Express> {
       req.path.startsWith('/health') ||
       req.path.startsWith('/upload') ||
       req.path.startsWith('/public/upload') ||
-      req.headers['x-api-key'] ||
-      req.headers['x-admin-key']
+      req.headers['x-api-key']
     ) {
       return next();
     }
@@ -378,6 +380,7 @@ export async function getApp(): Promise<express.Express> {
   setupProDocStudioRoutes(app);
   setupCorporateRoutes(app);
   setupSecurityRoutes(app);
+  setupIntegrationsRoutes(app);
   app.use('/api/v1', apiPlatformRoutes);
   app.use('/api', apiPlatformRoutes);
 

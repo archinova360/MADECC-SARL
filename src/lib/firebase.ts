@@ -40,10 +40,6 @@ export function setStoredAuthToken(token: string | null): void {
     if (token) {
       localStorage.setItem('madecc_auth_token', token);
       sessionStorage.setItem('madecc_auth_token', token);
-      if (token.startsWith('MADECC_AUTH_')) {
-        localStorage.setItem('madecc_is_admin_user', 'true');
-        sessionStorage.setItem('madecc_is_admin_user', 'true');
-      }
     } else {
       localStorage.removeItem('madecc_auth_token');
       sessionStorage.removeItem('madecc_auth_token');
@@ -104,7 +100,21 @@ export async function getAuthToken(): Promise<string | null> {
       sessionStorage.getItem('admin_token') ||
       localStorage.getItem('token');
     if (stored && stored !== 'null' && stored !== 'undefined') {
-      return stored;
+      const trimmed = stored.trim();
+      const isValidTokenShape =
+        trimmed.startsWith('MADECC_AUTH_') ||
+        trimmed.startsWith('META_REVIEWER_SESSION:') ||
+        /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(trimmed);
+      if (isValidTokenShape) {
+        return trimmed;
+      }
+      // Automatically clear any legacy or malformed tokens left in browser storage
+      localStorage.removeItem('madecc_auth_token');
+      sessionStorage.removeItem('madecc_auth_token');
+      localStorage.removeItem('admin_token');
+      sessionStorage.removeItem('admin_token');
+      localStorage.removeItem('madecc_is_admin_user');
+      sessionStorage.removeItem('madecc_is_admin_user');
     }
   } catch (_) {}
 
@@ -122,15 +132,6 @@ export async function getAuthToken(): Promise<string | null> {
   } catch (err) {
     console.warn('Could not retrieve Firebase getIdToken:', err);
   }
-
-  try {
-    if (
-      localStorage.getItem('madecc_is_admin_user') === 'true' ||
-      sessionStorage.getItem('madecc_is_admin_user') === 'true'
-    ) {
-      return 'Adminmadeccgroup';
-    }
-  } catch (_) {}
 
   return null;
 }

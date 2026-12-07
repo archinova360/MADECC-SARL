@@ -143,9 +143,6 @@ export const requireAuth = async (
   if (!token && (req as any).cookies?.madecc_reviewer_session) {
     token = (req as any).cookies.madecc_reviewer_session;
   }
-  if (!token && req.headers['x-admin-key']) {
-    token = String(req.headers['x-admin-key']).trim();
-  }
 
   if (!token) {
     return res.status(401).json({ error: 'Unauthorized: Missing token' });
@@ -186,39 +183,15 @@ export const requireAuth = async (
     return res.status(401).json({ error: 'Unauthorized: Session has expired or been terminated upon logout. Please sign in again.' });
   }
 
-  const isAdminKey = 
-    trimmedToken === 'Adminmadeccgroup' ||
-    trimmedToken === 'ADMIN_BYPASS:Adminmadeccgroup' ||
-    trimmedToken === 'MADECC GROUP admin' ||
-    trimmedToken === 'ADMIN_BYPASS:MADECC GROUP admin' ||
-    trimmedToken === 'MADECC_GROUP_admin' ||
-    trimmedToken === 'ADMIN_BYPASS:MADECC_GROUP_admin' ||
-    trimmedToken === 'MADECC Group admin' ||
-    trimmedToken === 'ADMIN_BYPASS:MADECC Group admin' ||
-    trimmedToken === 'MADECC_Group_admin' ||
-    trimmedToken === 'ADMIN_BYPASS:MADECC_Group_admin' ||
-    trimmedToken === 'madecc2026' ||
-    trimmedToken === 'ADMIN_BYPASS:madecc2026' ||
-    trimmedToken.startsWith('ADMIN_BYPASS:');
-
-  if (isAdminKey) {
-    try {
-      const adminUser = await getOrCreateUser(
-        'admin-madecc-uid',
-        'kreboya603@gmail.com',
-        'MADECC Admin'
-      );
-      req.user = {
-        uid: 'admin-madecc-uid',
-        email: 'kreboya603@gmail.com',
-        name: 'MADECC Admin',
-      } as any;
-      req.dbUser = adminUser;
-      return next();
-    } catch (dbErr) {
-      console.error('Error fetching/creating bypass admin user:', dbErr);
-      return res.status(500).json({ error: 'Internal database error during admin login' });
-    }
+  // Reject any legacy or forged bypass prefix immediately and log a security event
+  if (trimmedToken.toUpperCase().startsWith('ADMIN_BYPASS:')) {
+    void recordAuthSecurityEvent(req, {
+      eventCategory: 'AUTH_FAILURE',
+      threatType: 'ADMIN_BYPASS_ATTEMPT',
+      httpStatus: 401,
+      reason: 'Rejected forbidden ADMIN_BYPASS token prefix',
+    });
+    return res.status(401).json({ error: 'Unauthorized: Invalid authentication token' });
   }
 
 
@@ -246,20 +219,6 @@ export const requireAuth = async (
 
         if (reviewerCreds.length > 0 && reviewerCreds[0].isActive === false) {
           return res.status(403).json({ error: 'Reviewer account is inactive or suspended' });
-        }
-        
-        if (reviewerCreds.length === 0) {
-          // Auto-seed reviewer credentials record if missing
-          const defaultPassword = process.env.META_REVIEWER_PASSWORD || 'M@deccMetaReview#2026!X7qP9';
-          const { hashPassword } = await import('../lib/reviewerAuth.ts');
-          const hash = await hashPassword(defaultPassword);
-          await db.insert(reviewerCredentials).values({
-            email: verified.payload.email.toLowerCase(),
-            passwordHash: hash,
-            displayName: verified.payload.name || 'Meta App Review Tester',
-            role: 'social_media_reviewer',
-            isActive: true,
-          }).catch(() => {});
         }
       }
 

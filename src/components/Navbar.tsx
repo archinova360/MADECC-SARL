@@ -182,22 +182,8 @@ export default function Navbar({
   const handleAdminSecretLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const key = adminSecretKey.trim();
-    const lowerKey = key.toLowerCase();
-    const validKeysLower = [
-      'adminmadeccgroup',
-      'admin_bypass:adminmadeccgroup',
-      'madecc group admin',
-      'admin_bypass:madecc group admin',
-      'madecc_group_admin',
-      'admin_bypass:madecc_group_admin',
-      'madecc2026',
-      'admin_bypass:madecc2026',
-      'kreboya603@gmail.com',
-      'eric',
-      'admin'
-    ];
-    if (!validKeysLower.includes(lowerKey) && !lowerKey.startsWith('admin_bypass:')) {
-      setLoginError('Invalid Admin Secret Key. Access denied.');
+    if (!key) {
+      setLoginError('Please enter your server-configured Admin Access Key.');
       return;
     }
 
@@ -207,10 +193,22 @@ export default function Navbar({
       const response = await fetch('/api/auth/admin-login', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ secretKey: key })
       });
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+      if (!data) {
+        if (response.status === 503 || response.status === 502 || response.status === 504) {
+          throw new Error('Authentication service is temporarily unavailable or ADMIN_ACCESS_KEY is not configured on the server. Please sign in with your verified account or try again shortly.');
+        }
+        throw new Error(`Unexpected server response (HTTP ${response.status}). Please refresh the page or sign in with your verified account.`);
+      }
       if (response.ok && data.success && data.user) {
         if (data.token) setStoredAuthToken(data.token);
         setDbUser(data.user);
@@ -218,11 +216,10 @@ export default function Navbar({
         setAdminSecretKey('');
         setCurrentTab('admin');
       } else {
-        throw new Error(data?.error || 'Failed to retrieve administrator profile from database.');
+        throw new Error(data?.error || 'Invalid credentials. Access denied.');
       }
     } catch (error: any) {
-      console.error('Admin key login failed:', error);
-      setLoginError(error?.message || 'Access Denied. Please verify the admin secret key.');
+      setLoginError(error?.message || 'Access Denied. Please verify your server-configured Admin Access Key.');
     } finally {
       setSigningIn(false);
     }
@@ -250,6 +247,7 @@ export default function Navbar({
       });
       const data = await response.json();
       if (response.ok && data.success) {
+        if (data.token) setStoredAuthToken(data.token);
         setDbUser(data.user);
         setLoginModalOpen(false);
         setEmailInput('');
@@ -314,52 +312,15 @@ export default function Navbar({
 
       let errMsg = error?.message || 'Authentication failed.';
       if (error?.code === 'auth/network-request-failed') {
-        errMsg = 'Unable to connect to Firebase authentication servers. Use Meta Reviewer Quick Fill or Admin Master Key.';
+        errMsg = 'Unable to connect to authentication servers. Please try again or use your server-configured Admin Access Key.';
       } else if (error?.code === 'auth/invalid-credential' || error?.code === 'auth/wrong-password' || error?.code === 'auth/user-not-found') {
-        errMsg = 'Invalid email address or password. Please verify your credentials or click "Fill Reviewer Credentials".';
+        errMsg = 'Invalid email address or password. Please verify your credentials.';
       } else if (error?.code === 'auth/user-disabled') {
         errMsg = 'This account has been disabled by the administrator.';
       } else if (error?.code === 'auth/operation-not-allowed') {
-        errMsg = 'Firebase Email/Password provider is not configured. Please use Meta Reviewer Login or Admin Secret Key.';
+        errMsg = 'Email/Password sign-in is not enabled on this authentication provider. Please sign in with your authorized account or Admin Access Key.';
       }
       setLoginError(errMsg);
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleQuickReviewerFill = () => {
-    setEmailInput('meta-reviewer@madeccgroup.online');
-    setPasswordInput('M@deccMetaReview#2026!X7qP9');
-    setLoginError(null);
-  };
-
-  const handleQuickReviewerLogin = async () => {
-    setSigningIn(true);
-    setLoginError(null);
-    try {
-      const response = await fetch('/api/auth/reviewer-login', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: 'meta-reviewer@madeccgroup.online',
-          password: 'M@deccMetaReview#2026!X7qP9'
-        })
-      });
-      const data = await response.json();
-      if (response.ok && data.success) {
-        setDbUser(data.user);
-        setLoginModalOpen(false);
-        setEmailInput('');
-        setPasswordInput('');
-        setCurrentTab('admin');
-      } else {
-        throw new Error(data.error || 'Failed to authenticate Meta reviewer.');
-      }
-    } catch (err: any) {
-      console.error('Quick reviewer login failed:', err);
-      setLoginError(err.message || 'Quick reviewer login failed. Please enter credentials manually.');
     } finally {
       setSigningIn(false);
     }

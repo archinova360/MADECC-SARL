@@ -4979,7 +4979,7 @@ export default function SocialMediaStudio({ currentUser }: SocialMediaStudioProp
                     type="text"
                     value={customResetPassword}
                     onChange={(e) => setCustomResetPassword(e.target.value)}
-                    placeholder="e.g. M@deccMetaReview#2026!X7qP9"
+                    placeholder="Enter a strong 12+ character password"
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-white font-mono text-xs focus:border-blue-500 focus:outline-none"
                   />
                   <div className="flex gap-2 pt-2">

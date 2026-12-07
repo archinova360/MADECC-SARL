@@ -590,13 +590,37 @@ export function setupSalesRoutes(app: express.Express) {
         return res.status(403).json({ success: false, error: 'Invalid access token for this order' });
       }
 
-      // Ensure payment is verified (or allow if admin bypass key is present)
-      const authHeader = req.headers.authorization || '';
-      const isAdminBypass = authHeader.includes('Adminmadeccgroup') || authHeader.includes('META_REVIEWER');
-      if (order.paymentStatus !== 'VERIFIED_PAID' && !isAdminBypass) {
-        return res.status(402).json({ 
-          success: false, 
-          error: 'Payment required: This order is awaiting verification. Digital downloads unlock once payment is approved by staff.' 
+      // Ensure payment is verified (unpaid download requires a cryptographically verified admin session)
+      let isVerifiedAdmin = false;
+      if (order.paymentStatus !== 'VERIFIED_PAID') {
+        const authHeader = req.headers.authorization || '';
+        const bearerToken = authHeader.startsWith('Bearer ')
+          ? authHeader.split('Bearer ')[1]?.trim()
+          : (req as any).cookies?.madecc_auth_session
+            ? String((req as any).cookies.madecc_auth_session).trim()
+            : '';
+        if (bearerToken) {
+          try {
+            const { validateDatabaseSession } = await import('../../lib/sessionService.ts');
+            const sess = await validateDatabaseSession(bearerToken);
+            if (sess && sess.role === 'admin') {
+              isVerifiedAdmin = true;
+            } else if (!bearerToken.startsWith('MADECC_AUTH_') && !bearerToken.startsWith('META_REVIEWER_SESSION:')) {
+              const { adminAuth } = await import('../../lib/firebase-admin.ts');
+              const decoded = await adminAuth.verifyIdToken(bearerToken);
+              const { getOrCreateUser } = await import('../../middleware/auth.ts');
+              const dbU = await getOrCreateUser(decoded.uid, decoded.email || '', decoded.name || 'User');
+              if (dbU?.role === 'admin') isVerifiedAdmin = true;
+            }
+          } catch {
+            isVerifiedAdmin = false;
+          }
+        }
+      }
+      if (order.paymentStatus !== 'VERIFIED_PAID' && !isVerifiedAdmin) {
+        return res.status(402).json({
+          success: false,
+          error: 'Payment required: This order is awaiting verification. Digital downloads unlock once payment is approved by staff.'
         });
       }
 

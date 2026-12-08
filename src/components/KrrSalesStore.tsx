@@ -26,11 +26,19 @@ import {
   Layers,
   GraduationCap,
   Copy,
-  Check
+  Check,
+  Star,
+  Key,
+  Tag,
+  GitBranch,
+  Lock,
+  TrendingUp
 } from 'lucide-react';
 import { useToast } from './Toast.tsx';
 import { useTheme } from '../lib/ThemeContext.tsx';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
+import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
+import { MarketplaceCustomerPortalModal } from './MarketplaceCustomerPortalModal.tsx';
 
 interface Product {
   id: number;
@@ -61,11 +69,38 @@ interface Product {
   featured: boolean;
   tags?: string[];
   displayOrder: number;
+  productType?: string;
+  version?: string;
+  changelog?: string;
+  compatibility?: string;
+  screenshots?: string[];
+  liveDemoUrl?: string;
+  licenceRequired?: boolean;
+  defaultLicenceType?: string;
+  updatePolicy?: string;
+  downloadLimit?: number;
+  fileSha256?: string;
+  salesCount?: number;
+  ratingAvg?: number;
+  ratingCount?: number;
+}
+
+interface PaymentProviderPublic {
+  id: string;
+  label: string;
+  shortLabel: string;
+  type: string;
+  mode: 'api_configured' | 'manual_proof_verification' | 'not_configured';
+  availableAtCheckout: boolean;
+  instantVerification: boolean;
+  configured: boolean;
+  instructions: string;
 }
 
 interface CartItem {
   product: Product;
   quantity: number;
+  licenceType?: string;
 }
 
 interface KrrSalesStoreProps {
@@ -88,12 +123,25 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
 
-  // Categories & Metadata
+  // Categories, Discovery & Payment Provider Metadata
   const [categoriesList, setCategoriesList] = useState<string[]>([]);
   const [yearLevelsList, setYearLevelsList] = useState<string[]>([]);
+  const [onlyFeatured, setOnlyFeatured] = useState(false);
+  const [paymentProviders, setPaymentProviders] = useState<PaymentProviderPublic[]>([]);
+  const [storeTaxRate, setStoreTaxRate] = useState<number>(0);
+  const [storeTaxLabel, setStoreTaxLabel] = useState<string>('TVA');
 
   // Modals & Cart State
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [detailTab, setDetailTab] = useState<'overview' | 'reviews' | 'versions'>('overview');
+  const [selectedLicenceTier, setSelectedLicenceTier] = useState<string>('SINGLE_SITE');
+  const [productReviews, setProductReviews] = useState<any[]>([]);
+  const [productVersions, setProductVersions] = useState<any[]>([]);
+  const [loadingDetailExtras, setLoadingDetailExtras] = useState(false);
+
+  const [isPortalOpen, setIsPortalOpen] = useState(false);
+  const [portalPrefill, setPortalPrefill] = useState<{ orderRef: string; token: string }>({ orderRef: '', token: '' });
+
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
       const saved = localStorage.getItem('krr_cart');
@@ -105,6 +153,11 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
 
+  // Coupon State
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountAmount: number; message: string } | null>(null);
+  const [validatingCoupon, setValidatingCoupon] = useState(false);
+
   // Checkout Form State
   const [customerName, setCustomerName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
@@ -113,7 +166,7 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
   const [shippingCity, setShippingCity] = useState('Yaoundé');
   const [shippingAddress, setShippingAddress] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<'DIGITAL_DOWNLOAD' | 'HOME_DELIVERY' | 'AGENCY_PICKUP_YAOUNDE' | 'AGENCY_PICKUP_DOUALA'>('DIGITAL_DOWNLOAD');
-  const [paymentMethod, setPaymentMethod] = useState<'MTN_MOMO' | 'ORANGE_MONEY' | 'BANK_TRANSFER' | 'CASH_ON_DELIVERY'>('MTN_MOMO');
+  const [paymentMethod, setPaymentMethod] = useState<string>('MTN_MOMO');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [orderSuccessData, setOrderSuccessData] = useState<any | null>(null);
   const [copiedText, setCopiedText] = useState<string | null>(null);
@@ -127,18 +180,67 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
     }
   }, [cart]);
 
-  // Load distinct categories
+  // Load dynamic marketplace categories, year levels & truthful payment providers
   useEffect(() => {
-    fetch('/api/sales/categories')
-      .then(res => res.json())
-      .then(data => {
-        if (data.success) {
-          if (Array.isArray(data.categories)) setCategoriesList(data.categories);
-          if (Array.isArray(data.yearLevels)) setYearLevelsList(data.yearLevels);
+    Promise.all([
+      fetch('/api/sales/marketplace/categories').then(parseSafeJsonResponse).catch(() => null),
+      fetch('/api/sales/categories').then(parseSafeJsonResponse).catch(() => null),
+      fetch('/api/sales/payment-providers').then(parseSafeJsonResponse).catch(() => null),
+    ]).then(([mktCatRes, legacyCatRes, provRes]) => {
+      const mergedCats: string[] = [];
+      if (mktCatRes?.ok && Array.isArray(mktCatRes.data?.categories)) {
+        for (const c of mktCatRes.data.categories) {
+          if (c?.name) mergedCats.push(String(c.name));
         }
-      })
-      .catch(err => console.error('Failed to load sales categories:', err));
+      }
+      if (legacyCatRes?.ok) {
+        if (Array.isArray(legacyCatRes.data?.categories)) {
+          for (const c of legacyCatRes.data.categories) {
+            if (c) mergedCats.push(String(c));
+          }
+        }
+        if (Array.isArray(legacyCatRes.data?.yearLevels)) {
+          setYearLevelsList(legacyCatRes.data.yearLevels);
+        }
+      }
+      if (mergedCats.length > 0) {
+        setCategoriesList(Array.from(new Set(mergedCats)));
+      }
+      if (provRes?.ok && provRes.data) {
+        if (Array.isArray(provRes.data.providers)) {
+          setPaymentProviders(provRes.data.providers);
+        }
+        setStoreTaxRate(Math.max(0, Number(provRes.data.taxRatePercent || 0)));
+        if (provRes.data.taxLabel) setStoreTaxLabel(String(provRes.data.taxLabel));
+      }
+    });
   }, []);
+
+  // Load verified reviews & changelog when opening a product modal
+  useEffect(() => {
+    if (!selectedProduct) {
+      setProductReviews([]);
+      setProductVersions([]);
+      setDetailTab('overview');
+      return;
+    }
+    setSelectedLicenceTier(
+      selectedProduct.licenceRequired && selectedProduct.defaultLicenceType && selectedProduct.defaultLicenceType !== 'NONE'
+        ? selectedProduct.defaultLicenceType
+        : 'SINGLE_SITE'
+    );
+    setDetailTab('overview');
+    setLoadingDetailExtras(true);
+    Promise.all([
+      fetch(`/api/sales/products/${selectedProduct.id}/reviews`).then(parseSafeJsonResponse).catch(() => null),
+      fetch(`/api/sales/products/${selectedProduct.id}/versions`).then(parseSafeJsonResponse).catch(() => null),
+    ])
+      .then(([revRes, verRes]) => {
+        setProductReviews(revRes?.ok && Array.isArray(revRes.data?.reviews) ? revRes.data.reviews : []);
+        setProductVersions(verRes?.ok && Array.isArray(verRes.data?.versions) ? verRes.data.versions : []);
+      })
+      .finally(() => setLoadingDetailExtras(false));
+  }, [selectedProduct]);
 
   // Fetch products
   const fetchProducts = async () => {
@@ -153,13 +255,14 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
       if (selectedCategory !== 'ALL') params.set('category', selectedCategory);
       if (selectedYearLevel !== 'ALL') params.set('yearLevel', selectedYearLevel);
       if (selectedFormat !== 'ALL') params.set('format', selectedFormat);
+      if (onlyFeatured) params.set('featured', 'true');
 
       const res = await fetch(`/api/sales/products?${params.toString()}`);
-      const data = await res.json();
-      if (data.success) {
-        setProducts(data.products || []);
-        setTotalPages(data.pages || 1);
-        setTotalCount(data.total || 0);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && parsed.data) {
+        setProducts(parsed.data.products || []);
+        setTotalPages(parsed.data.pages || 1);
+        setTotalCount(parsed.data.total || 0);
       }
     } catch (err) {
       console.error('Failed to fetch products:', err);
@@ -170,7 +273,7 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
 
   useEffect(() => {
     fetchProducts();
-  }, [page, selectedCategory, selectedYearLevel, selectedFormat, selectedSort]);
+  }, [page, selectedCategory, selectedYearLevel, selectedFormat, selectedSort, onlyFeatured]);
 
   // Handle search with debounce
   useEffect(() => {
@@ -182,18 +285,24 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
   }, [searchQuery]);
 
   // Cart actions
-  const addToCart = (product: Product, quantity = 1) => {
+  const addToCart = (product: Product, quantity = 1, licenceType?: string) => {
+    const chosenLicence =
+      licenceType ||
+      (product.licenceRequired && product.defaultLicenceType && product.defaultLicenceType !== 'NONE'
+        ? product.defaultLicenceType
+        : undefined);
     setCart(prev => {
       const existing = prev.find(item => item.product.id === product.id);
       if (existing) {
         return prev.map(item =>
           item.product.id === product.id
-            ? { ...item, quantity: item.quantity + quantity }
+            ? { ...item, quantity: item.quantity + quantity, licenceType: chosenLicence || item.licenceType }
             : item
         );
       }
-      return [...prev, { product, quantity }];
+      return [...prev, { product, quantity, licenceType: chosenLicence }];
     });
+    setAppliedCoupon(null);
     showToast(`Added "${product.title}" to your cart.`, 'success');
   };
 
@@ -209,10 +318,12 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
         })
         .filter(Boolean) as CartItem[]
     );
+    setAppliedCoupon(null);
   };
 
   const removeFromCart = (productId: number) => {
     setCart(prev => prev.filter(item => item.product.id !== productId));
+    setAppliedCoupon(null);
     showToast('Item removed from cart.', 'info');
   };
 
@@ -220,10 +331,46 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
   const cartSubtotal = cart.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
   const hasPhysical = cart.some(item => item.product.format === 'PHYSICAL' || item.product.format === 'BUNDLE');
 
+  const discountAmount = appliedCoupon ? Math.min(appliedCoupon.discountAmount, cartSubtotal) : 0;
+  const taxableBase = Math.max(0, cartSubtotal - discountAmount);
+  const taxAmount = storeTaxRate > 0 ? Math.round((taxableBase * storeTaxRate) / 100) : 0;
   const deliveryFee = hasPhysical
     ? deliveryMethod === 'HOME_DELIVERY' ? 2500 : 1000
     : 0;
-  const cartGrandTotal = cartSubtotal + deliveryFee;
+  const cartGrandTotal = Math.max(0, taxableBase + taxAmount + deliveryFee);
+
+  const handleApplyCoupon = async () => {
+    const clean = couponInput.trim().toUpperCase();
+    if (!clean) return;
+    setValidatingCoupon(true);
+    try {
+      const res = await fetch('/api/sales/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: clean,
+          subtotal: cartSubtotal,
+          categories: cart.map(i => i.product.category).filter(Boolean),
+        }),
+      });
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok || !parsed.data?.valid) {
+        setAppliedCoupon(null);
+        showToast(parsed.message || 'Invalid coupon code.', 'error');
+        return;
+      }
+      setAppliedCoupon({
+        code: parsed.data.code,
+        discountAmount: Number(parsed.data.discountAmount || 0),
+        message: parsed.data.message || `Coupon ${parsed.data.code} applied.`,
+      });
+      showToast(parsed.data.message || 'Coupon applied!', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not validate coupon.', 'error');
+    } finally {
+      setValidatingCoupon(false);
+    }
+  };
 
   // Checkout submission
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
@@ -236,7 +383,11 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
     setIsSubmittingOrder(true);
     try {
       const payload = {
-        items: cart.map(i => ({ productId: i.product.id, quantity: i.quantity })),
+        items: cart.map(i => ({
+          productId: i.product.id,
+          quantity: i.quantity,
+          ...(i.licenceType ? { licenceType: i.licenceType } : {}),
+        })),
         customerName,
         customerEmail,
         customerPhone,
@@ -244,7 +395,8 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
         shippingCity,
         shippingAddress,
         deliveryMethod,
-        paymentMethod
+        paymentMethod,
+        ...(appliedCoupon ? { couponCode: appliedCoupon.code } : {}),
       };
 
       const res = await fetch('/api/sales/checkout', {
@@ -253,13 +405,15 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Checkout failed');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.message || 'Checkout failed');
       }
 
-      setOrderSuccessData(data);
+      setOrderSuccessData(parsed.data);
       setCart([]);
+      setAppliedCoupon(null);
+      setCouponInput('');
       try {
         localStorage.removeItem('krr_cart');
       } catch {}
@@ -402,13 +556,39 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
               }`}
             >
               <option value="featured">Featured First</option>
+              <option value="bestselling">Best Selling (Verified)</option>
+              <option value="rating">Top Rated (Verified)</option>
               <option value="price-asc">Price: Low to High</option>
               <option value="price-desc">Price: High to Low</option>
-              <option value="newest">Newest Editions</option>
+              <option value="newest">Newest Releases</option>
               <option value="title">Alphabetical (A-Z)</option>
             </select>
           </div>
 
+        </div>
+
+        {/* Quick Discovery Highlights */}
+        <div className="flex flex-wrap items-center gap-2 mt-4 pt-4 border-t border-slate-800/40">
+          {[
+            { id: 'all', label: 'All Products', active: !onlyFeatured && selectedSort === 'featured', onClick: () => { setOnlyFeatured(false); setSelectedSort('featured'); setPage(1); } },
+            { id: 'featured', label: 'Featured', active: onlyFeatured, onClick: () => { setOnlyFeatured(true); setSelectedSort('featured'); setPage(1); } },
+            { id: 'bestselling', label: 'Best Selling', active: !onlyFeatured && selectedSort === 'bestselling', onClick: () => { setOnlyFeatured(false); setSelectedSort('bestselling'); setPage(1); } },
+            { id: 'rating', label: 'Top Rated', active: !onlyFeatured && selectedSort === 'rating', onClick: () => { setOnlyFeatured(false); setSelectedSort('rating'); setPage(1); } },
+            { id: 'newest', label: 'New Releases', active: !onlyFeatured && selectedSort === 'newest', onClick: () => { setOnlyFeatured(false); setSelectedSort('newest'); setPage(1); } },
+          ].map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={tab.onClick}
+              className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors cursor-pointer ${
+                tab.active
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-800/60 text-slate-300 hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         {/* Year Level Chips */}
@@ -450,7 +630,19 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
           Showing <span className="font-bold text-amber-400">{products.length}</span> of <span className="font-bold text-slate-200">{totalCount}</span> publications
         </p>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setPortalPrefill({ orderRef: '', token: '' });
+              setIsPortalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-amber-500/50 text-xs font-mono font-bold text-slate-200 hover:text-amber-300 cursor-pointer"
+          >
+            <Key className="w-3.5 h-3.5 text-amber-400" />
+            <span>My Purchases, Licences &amp; Support</span>
+          </button>
+
           <button
             onClick={() => onNavigateToTab ? onNavigateToTab('order-tracking') : null}
             className="text-xs text-amber-400 hover:text-amber-300 font-mono font-bold underline flex items-center gap-1 cursor-pointer"
@@ -567,9 +759,33 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
                       {product.title}
                     </h3>
 
-                    <p className="text-xs text-slate-400 line-clamp-2 mb-4 leading-relaxed">
+                    <p className="text-xs text-slate-400 line-clamp-2 mb-3 leading-relaxed">
                       {product.shortDescription || product.description}
                     </p>
+
+                    <div className="flex flex-wrap items-center gap-2 mb-3 text-[10px] font-mono">
+                      {product.version && product.format !== 'PHYSICAL' && (
+                        <span className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300">
+                          v{product.version}
+                        </span>
+                      )}
+                      {product.licenceRequired && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 inline-flex items-center gap-1">
+                          <Key className="w-2.5 h-2.5" /> Licence Key
+                        </span>
+                      )}
+                      {Number(product.ratingCount || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 text-amber-400">
+                          <Star className="w-3 h-3 fill-amber-400" />
+                          {Number(product.ratingAvg || 0).toFixed(1)} ({product.ratingCount})
+                        </span>
+                      )}
+                      {Number(product.salesCount || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 text-emerald-400">
+                          <TrendingUp className="w-3 h-3" /> {product.salesCount} sold
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Pricing and Cart Button */}
@@ -648,17 +864,50 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
                 />
                 <div className="mt-4 p-4 rounded-xl bg-slate-950/60 border border-slate-800 text-xs font-mono space-y-1.5 text-slate-400">
                   <div><strong className="text-slate-300">Format:</strong> {selectedProduct.format}</div>
-                  <div><strong className="text-slate-300">Pages:</strong> {selectedProduct.pagesCount || 350} pages</div>
+                  {selectedProduct.version && <div><strong className="text-slate-300">Version:</strong> v{selectedProduct.version}</div>}
+                  {selectedProduct.compatibility && <div><strong className="text-slate-300">Compatibility:</strong> {selectedProduct.compatibility}</div>}
+                  {selectedProduct.pagesCount && <div><strong className="text-slate-300">Pages:</strong> {selectedProduct.pagesCount} pages</div>}
                   <div><strong className="text-slate-300">Language:</strong> {selectedProduct.language || 'English & French'}</div>
                   {selectedProduct.isbn && <div><strong className="text-slate-300">ISBN:</strong> {selectedProduct.isbn}</div>}
-                  <div><strong className="text-slate-300">Publisher:</strong> {selectedProduct.publisher}</div>
+                  {selectedProduct.publisher && <div><strong className="text-slate-300">Publisher:</strong> {selectedProduct.publisher}</div>}
+                  {selectedProduct.format !== 'PHYSICAL' && (
+                    <>
+                      <div><strong className="text-slate-300">Updates:</strong> {selectedProduct.updatePolicy || '12 months free updates'}</div>
+                      <div><strong className="text-slate-300">Download Limit:</strong> {selectedProduct.downloadLimit ?? 5} downloads / order</div>
+                    </>
+                  )}
+                  {selectedProduct.fileSha256 && (
+                    <div className="truncate" title={selectedProduct.fileSha256}>
+                      <strong className="text-slate-300">SHA-256:</strong> {selectedProduct.fileSha256.slice(0, 16)}…
+                    </div>
+                  )}
                 </div>
+
+                {selectedProduct.liveDemoUrl && (
+                  <a
+                    href={selectedProduct.liveDemoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-3 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-mono font-bold border border-slate-700"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open Live Preview</span>
+                  </a>
+                )}
               </div>
 
               <div className="md:col-span-7 flex flex-col justify-between">
                 <div>
-                  <div className="inline-block px-2.5 py-1 rounded bg-amber-500/10 text-amber-400 text-xs font-mono font-bold mb-2">
-                    {selectedProduct.category}
+                  <div className="flex flex-wrap items-center gap-2 mb-2">
+                    <span className="px-2.5 py-1 rounded bg-amber-500/10 text-amber-400 text-xs font-mono font-bold">
+                      {selectedProduct.category}
+                    </span>
+                    {Number(selectedProduct.ratingCount || 0) > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 border border-slate-800 text-xs font-mono text-amber-400">
+                        <Star className="w-3.5 h-3.5 fill-amber-400" />
+                        {Number(selectedProduct.ratingAvg || 0).toFixed(1)} ({selectedProduct.ratingCount} verified)
+                      </span>
+                    )}
                   </div>
                   <h2 className="text-2xl font-extrabold text-white mb-2">
                     {selectedProduct.title}
@@ -667,7 +916,7 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
                     By {selectedProduct.author || 'KRR Editorial Board'}
                   </p>
 
-                  <div className="flex items-baseline gap-3 mb-6">
+                  <div className="flex items-baseline gap-3 mb-4">
                     <span className="text-2xl font-black text-amber-400 font-mono">
                       {selectedProduct.price.toLocaleString()} XAF
                     </span>
@@ -678,30 +927,135 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
                     )}
                   </div>
 
-                  <p className="text-sm text-slate-300 leading-relaxed mb-6">
-                    {selectedProduct.description}
-                  </p>
-
-                  {/* Delivery notice */}
-                  <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs text-amber-300/90 mb-6 flex items-start gap-2.5">
-                    <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                    <div>
-                      {selectedProduct.format === 'DIGITAL' 
-                        ? 'Instant Digital Download: Your secured PDF access link is automatically unlocked upon staff verification of your payment.' 
-                        : selectedProduct.format === 'PHYSICAL'
-                        ? 'Hardcover Book: Dispatched via express courier in Yaoundé, Douala, and regional agencies across Cameroon.'
-                        : 'Bundle Pack: Includes immediate digital PDF download and physical book dispatch to your address.'}
-                    </div>
+                  {/* Detail Tabs */}
+                  <div className="flex gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800 mb-4">
+                    {[
+                      { id: 'overview', label: 'Overview' },
+                      { id: 'reviews', label: `Verified Reviews (${productReviews.length})` },
+                      { id: 'versions', label: `Changelog (${productVersions.length})` },
+                    ].map(tab => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setDetailTab(tab.id as any)}
+                        className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-mono font-bold cursor-pointer ${
+                          detailTab === tab.id ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
                   </div>
+
+                  {detailTab === 'overview' && (
+                    <>
+                      <p className="text-sm text-slate-300 leading-relaxed mb-4 whitespace-pre-line">
+                        {selectedProduct.description}
+                      </p>
+
+                      {selectedProduct.licenceRequired && (
+                        <div className="mb-4 p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
+                          <label className="text-[11px] font-mono text-amber-300 font-bold flex items-center gap-1.5">
+                            <Key className="w-3.5 h-3.5" /> Licence Tier (Issued on Verified Payment)
+                          </label>
+                          <select
+                            value={selectedLicenceTier}
+                            onChange={e => setSelectedLicenceTier(e.target.value)}
+                            className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-white"
+                          >
+                            <option value="SINGLE_SITE">Single Site (1 active domain)</option>
+                            <option value="MULTI_SITE">Multi-Site (up to 5 domains)</option>
+                            <option value="EXTENDED">Extended Commercial</option>
+                            <option value="AGENCY">Agency</option>
+                            <option value="LIFETIME">Lifetime</option>
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs text-amber-300/90 mb-5 flex items-start gap-2.5">
+                        <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <div>
+                          {selectedProduct.format === 'DIGITAL'
+                            ? 'Secured Digital Delivery: Your private download link and any licence key unlock once payment is verified on the server.'
+                            : selectedProduct.format === 'PHYSICAL'
+                            ? 'Hardcover Book: Dispatched via express courier in Yaoundé, Douala, and regional agencies across Cameroon.'
+                            : 'Bundle Pack: Includes digital download access (once verified) and physical dispatch to your address.'}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {detailTab === 'reviews' && (
+                    <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1 mb-5">
+                      {loadingDetailExtras ? (
+                        <p className="text-xs text-slate-500 font-mono py-6 text-center">Loading verified reviews...</p>
+                      ) : productReviews.length === 0 ? (
+                        <p className="text-xs text-slate-500 py-6 text-center border border-dashed border-slate-800 rounded-xl">
+                          No verified buyer reviews yet. Verified customers can submit reviews inside &ldquo;My Purchases, Licences &amp; Support&rdquo;.
+                        </p>
+                      ) : (
+                        productReviews.map((rev: any) => (
+                          <div key={rev.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-white">{rev.customerName}</span>
+                              <span className="text-amber-400 font-mono inline-flex items-center gap-1">
+                                <Star className="w-3 h-3 fill-amber-400" /> {rev.rating}/5
+                              </span>
+                            </div>
+                            {rev.title && <div className="font-semibold text-slate-200">{rev.title}</div>}
+                            <p className="text-slate-400 leading-relaxed">{rev.comment}</p>
+                            <div className="text-[10px] font-mono text-emerald-400">
+                              ✓ Verified Purchase &bull; {new Date(rev.createdAt).toLocaleDateString()}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {detailTab === 'versions' && (
+                    <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1 mb-5">
+                      {loadingDetailExtras ? (
+                        <p className="text-xs text-slate-500 font-mono py-6 text-center">Loading release history...</p>
+                      ) : productVersions.length === 0 ? (
+                        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-400">
+                          <div className="font-mono text-cyan-300 font-bold mb-1">
+                            Current Release: v{selectedProduct.version || '1.0.0'}
+                          </div>
+                          <p className="whitespace-pre-line">
+                            {selectedProduct.changelog || 'Initial published edition.'}
+                          </p>
+                        </div>
+                      ) : (
+                        productVersions.map((ver: any) => (
+                          <div key={ver.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
+                            <div className="flex items-center justify-between font-mono">
+                              <span className="text-cyan-300 font-bold inline-flex items-center gap-1">
+                                <GitBranch className="w-3 h-3" /> v{ver.version}
+                              </span>
+                              <span className="text-[10px] text-slate-500">
+                                {new Date(ver.createdAt).toLocaleDateString()}
+                              </span>
+                            </div>
+                            <p className="text-slate-300 whitespace-pre-line">{ver.releaseNotes || 'Update release.'}</p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-3">
                   <button
                     onClick={() => {
-                      addToCart(selectedProduct);
+                      addToCart(
+                        selectedProduct,
+                        1,
+                        selectedProduct.licenceRequired ? selectedLicenceTier : undefined
+                      );
                       setSelectedProduct(null);
                     }}
-                    className="flex-grow flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold py-3.5 px-6 rounded-xl shadow-lg transition-all"
+                    className="flex-grow flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold py-3.5 px-6 rounded-xl shadow-lg transition-all cursor-pointer"
                   >
                     <ShoppingCart className="w-5 h-5" />
                     <span>Add to Cart ({selectedProduct.price.toLocaleString()} XAF)</span>
@@ -887,10 +1241,25 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
 
                   <button
                     onClick={() => {
+                      const ref = orderSuccessData.orderReference || '';
+                      const tok = orderSuccessData.accessToken || '';
+                      setIsCheckoutOpen(false);
+                      setOrderSuccessData(null);
+                      setPortalPrefill({ orderRef: ref, token: tok });
+                      setIsPortalOpen(true);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono font-bold cursor-pointer"
+                  >
+                    <Key className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Downloads &amp; Licences Portal</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
                       setIsCheckoutOpen(false);
                       setOrderSuccessData(null);
                     }}
-                    className="px-6 py-3 rounded-xl border border-slate-800 text-slate-400 hover:text-white text-xs font-mono"
+                    className="px-6 py-3 rounded-xl border border-slate-800 text-slate-400 hover:text-white text-xs font-mono cursor-pointer"
                   >
                     Close Window
                   </button>
@@ -1012,30 +1381,105 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
                   </div>
                 </div>
 
-                {/* Payment Selection */}
-                <div className="space-y-3 pt-4 border-t border-slate-800">
-                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-amber-400">3. Payment Method</h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {[
-                      { id: 'MTN_MOMO', label: 'MTN MoMo', icon: Smartphone },
-                      { id: 'ORANGE_MONEY', label: 'Orange Money', icon: Smartphone },
-                      { id: 'BANK_TRANSFER', label: 'Bank Wire', icon: Building2 },
-                      { id: 'CASH_ON_DELIVERY', label: 'Counter Pickup', icon: CreditCard }
-                    ].map(m => (
+                {/* Coupon Code */}
+                <div className="space-y-2 pt-4 border-t border-slate-800">
+                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5" /> 3. Promo / Coupon Code (Optional)
+                  </h4>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={couponInput}
+                      onChange={e => setCouponInput(e.target.value.toUpperCase())}
+                      placeholder="Enter coupon code"
+                      className="flex-grow px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white uppercase focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                    {appliedCoupon ? (
                       <button
                         type="button"
-                        key={m.id}
-                        onClick={() => setPaymentMethod(m.id as any)}
-                        className={`p-2.5 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all cursor-pointer ${
-                          paymentMethod === m.id
-                            ? 'bg-amber-500/10 border-amber-500 text-amber-400 font-bold'
-                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
-                        }`}
+                        onClick={() => { setAppliedCoupon(null); setCouponInput(''); }}
+                        className="px-4 py-2 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/30 text-xs font-mono font-bold cursor-pointer"
                       >
-                        <m.icon className="w-4 h-4" />
-                        <span className="text-[11px]">{m.label}</span>
+                        Remove
                       </button>
-                    ))}
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={validatingCoupon || !couponInput.trim()}
+                        onClick={() => void handleApplyCoupon()}
+                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-mono font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        {validatingCoupon ? 'Checking...' : 'Apply'}
+                      </button>
+                    )}
+                  </div>
+                  {appliedCoupon && (
+                    <p className="text-[11px] font-mono text-emerald-400">
+                      ✓ {appliedCoupon.message}
+                    </p>
+                  )}
+                </div>
+
+                {/* Truthful Payment Selection */}
+                <div className="space-y-3 pt-4 border-t border-slate-800">
+                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-amber-400">4. Payment Method</h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {(paymentProviders.length > 0
+                      ? [
+                          ...paymentProviders,
+                          ...(hasPhysical
+                            ? [{
+                                id: 'CASH_ON_DELIVERY',
+                                label: 'Counter Pickup / Cash on Delivery',
+                                shortLabel: 'Counter Pickup',
+                                type: 'cash',
+                                mode: 'manual_proof_verification' as const,
+                                availableAtCheckout: true,
+                                instantVerification: false,
+                                configured: true,
+                                instructions: 'Pay in cash when collecting your printed book at our office.',
+                              }]
+                            : []),
+                        ]
+                      : [
+                          { id: 'MTN_MOMO', label: 'MTN Mobile Money', shortLabel: 'MTN MoMo', type: 'mobile_money', mode: 'manual_proof_verification' as const, availableAtCheckout: true, instantVerification: false, configured: true, instructions: 'Manual TXID verification.' },
+                          { id: 'ORANGE_MONEY', label: 'Orange Money', shortLabel: 'Orange Money', type: 'mobile_money', mode: 'manual_proof_verification' as const, availableAtCheckout: true, instantVerification: false, configured: true, instructions: 'Manual TXID verification.' },
+                          { id: 'BANK_TRANSFER', label: 'Bank Wire', shortLabel: 'Bank Transfer', type: 'bank_transfer', mode: 'manual_proof_verification' as const, availableAtCheckout: true, instantVerification: false, configured: true, instructions: 'Manual bank receipt verification.' },
+                        ]
+                    ).map(m => {
+                      const isDisabled = !m.availableAtCheckout || m.mode === 'not_configured';
+                      const Icon = m.type === 'mobile_money' ? Smartphone : m.type === 'bank_transfer' ? Building2 : CreditCard;
+                      return (
+                        <button
+                          type="button"
+                          key={m.id}
+                          disabled={isDisabled}
+                          onClick={() => { if (!isDisabled) setPaymentMethod(m.id); }}
+                          title={m.instructions}
+                          className={`p-2.5 rounded-xl border text-center flex flex-col items-center gap-1 transition-all ${
+                            isDisabled
+                              ? 'bg-slate-950/40 border-slate-800/60 text-slate-600 cursor-not-allowed opacity-60'
+                              : paymentMethod === m.id
+                              ? 'bg-amber-500/10 border-amber-500 text-amber-400 font-bold cursor-pointer'
+                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1">
+                            {isDisabled ? <Lock className="w-3.5 h-3.5" /> : <Icon className="w-4 h-4" />}
+                          </div>
+                          <span className="text-[11px] leading-tight">{m.shortLabel}</span>
+                          <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${
+                            isDisabled
+                              ? 'bg-slate-900 text-slate-500'
+                              : m.mode === 'api_configured'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-amber-500/10 text-amber-300/90'
+                          }`}>
+                            {isDisabled ? 'Not Configured' : m.mode === 'api_configured' ? 'API Ready' : 'Verify Proof'}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1045,6 +1489,18 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
                     <span>Items Subtotal:</span>
                     <span>{cartSubtotal.toLocaleString()} XAF</span>
                   </div>
+                  {discountAmount > 0 && (
+                    <div className="flex justify-between text-emerald-400">
+                      <span>Discount ({appliedCoupon?.code}):</span>
+                      <span>-{discountAmount.toLocaleString()} XAF</span>
+                    </div>
+                  )}
+                  {taxAmount > 0 && (
+                    <div className="flex justify-between text-slate-400">
+                      <span>{storeTaxLabel} ({storeTaxRate}%):</span>
+                      <span>{taxAmount.toLocaleString()} XAF</span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-slate-400">
                     <span>Delivery Fee:</span>
                     <span>{deliveryFee.toLocaleString()} XAF</span>
@@ -1074,6 +1530,14 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
           </div>
         </div>
       )}
+
+      {/* Scoped Customer Self-Service Purchases, Licences & Support Modal */}
+      <MarketplaceCustomerPortalModal
+        isOpen={isPortalOpen}
+        onClose={() => setIsPortalOpen(false)}
+        initialOrderRef={portalPrefill.orderRef}
+        initialAccessToken={portalPrefill.token}
+      />
     </div>
   );
 };

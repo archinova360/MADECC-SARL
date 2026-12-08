@@ -370,8 +370,246 @@ export async function ensureSalesTables(): Promise<void> {
         `);
       }
 
+      // 9. Strictly additive Digital Bookshop Marketplace columns (preserves all existing rows & 500 MB uploads)
+      const marketplaceProductCols = [
+        "product_type TEXT DEFAULT 'DIGITAL_BOOK'",
+        "version TEXT DEFAULT '1.0.0'",
+        "changelog TEXT",
+        "compatibility TEXT",
+        "tech_specs JSONB DEFAULT '{}'::jsonb",
+        "screenshots JSONB DEFAULT '[]'::jsonb",
+        "live_demo_url TEXT",
+        "licence_required BOOLEAN DEFAULT FALSE",
+        "default_licence_type TEXT DEFAULT 'NONE'",
+        "licence_options JSONB DEFAULT '[]'::jsonb",
+        "update_policy TEXT DEFAULT '12 months free updates'",
+        "download_limit INTEGER DEFAULT 5",
+        "file_sha256 TEXT",
+        "review_status TEXT DEFAULT 'APPROVED'",
+        "scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE",
+        "published_at TIMESTAMP WITHOUT TIME ZONE",
+        "published_by TEXT",
+        "sales_count INTEGER DEFAULT 0",
+        "rating_avg NUMERIC DEFAULT 0",
+        "rating_count INTEGER DEFAULT 0",
+      ];
+      for (const colDef of marketplaceProductCols) {
+        const colName = colDef.split(' ')[0];
+        await client.query(`ALTER TABLE sales_products ADD COLUMN IF NOT EXISTS ${colName} ${colDef.substring(colName.length)};`);
+      }
+
+      const marketplaceOrderCols = [
+        "coupon_code TEXT",
+        "discount_amount INTEGER DEFAULT 0",
+        "payment_provider TEXT",
+        "provider_reference TEXT",
+        "receipt_number TEXT",
+        "paid_at TIMESTAMP WITHOUT TIME ZONE",
+        "refund_status TEXT DEFAULT 'NONE'",
+      ];
+      for (const colDef of marketplaceOrderCols) {
+        const colName = colDef.split(' ')[0];
+        await client.query(`ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS ${colName} ${colDef.substring(colName.length)};`);
+      }
+
+      const marketplaceOrderItemCols = [
+        "licence_type TEXT DEFAULT 'NONE'",
+        "download_limit INTEGER DEFAULT 5",
+        "product_version TEXT DEFAULT '1.0.0'",
+      ];
+      for (const colDef of marketplaceOrderItemCols) {
+        const colName = colDef.split(' ')[0];
+        await client.query(`ALTER TABLE sales_order_items ADD COLUMN IF NOT EXISTS ${colName} ${colDef.substring(colName.length)};`);
+      }
+
+      // 10. Additive Digital Bookshop Marketplace tables
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS marketplace_categories (
+          id SERIAL PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          slug TEXT NOT NULL UNIQUE,
+          description TEXT,
+          icon TEXT DEFAULT 'BookOpen',
+          parent_slug TEXT,
+          display_order INTEGER DEFAULT 1 NOT NULL,
+          is_active BOOLEAN DEFAULT TRUE NOT NULL,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS marketplace_coupons (
+          id SERIAL PRIMARY KEY,
+          code TEXT NOT NULL UNIQUE,
+          description TEXT,
+          discount_type TEXT NOT NULL DEFAULT 'PERCENT',
+          discount_value INTEGER NOT NULL DEFAULT 10,
+          min_order_xaf INTEGER DEFAULT 0,
+          max_discount_xaf INTEGER,
+          max_uses INTEGER,
+          used_count INTEGER DEFAULT 0 NOT NULL,
+          starts_at TIMESTAMP WITHOUT TIME ZONE,
+          expires_at TIMESTAMP WITHOUT TIME ZONE,
+          applicable_categories JSONB DEFAULT '[]'::jsonb,
+          is_active BOOLEAN DEFAULT TRUE NOT NULL,
+          created_by TEXT,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS marketplace_licenses (
+          id SERIAL PRIMARY KEY,
+          license_key TEXT NOT NULL UNIQUE,
+          order_id INTEGER REFERENCES sales_orders(id) ON DELETE CASCADE,
+          order_reference TEXT NOT NULL,
+          order_item_id INTEGER,
+          product_id INTEGER REFERENCES sales_products(id) ON DELETE SET NULL,
+          product_title TEXT,
+          customer_email TEXT NOT NULL,
+          customer_name TEXT,
+          licence_type TEXT NOT NULL DEFAULT 'SINGLE_SITE',
+          max_activations INTEGER NOT NULL DEFAULT 1,
+          active_domains JSONB DEFAULT '[]'::jsonb NOT NULL,
+          status TEXT NOT NULL DEFAULT 'ACTIVE',
+          expires_at TIMESTAMP WITHOUT TIME ZONE,
+          last_validated_at TIMESTAMP WITHOUT TIME ZONE,
+          notes TEXT,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL,
+          updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS marketplace_reviews (
+          id SERIAL PRIMARY KEY,
+          product_id INTEGER REFERENCES sales_products(id) ON DELETE CASCADE NOT NULL,
+          order_id INTEGER REFERENCES sales_orders(id) ON DELETE SET NULL,
+          order_reference TEXT,
+          customer_name TEXT NOT NULL,
+          customer_email TEXT NOT NULL,
+          rating INTEGER NOT NULL,
+          title TEXT,
+          comment TEXT NOT NULL,
+          verified_purchase BOOLEAN DEFAULT FALSE NOT NULL,
+          status TEXT DEFAULT 'PENDING' NOT NULL,
+          moderated_by TEXT,
+          moderated_at TIMESTAMP WITHOUT TIME ZONE,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS marketplace_product_versions (
+          id SERIAL PRIMARY KEY,
+          product_id INTEGER REFERENCES sales_products(id) ON DELETE CASCADE NOT NULL,
+          version TEXT NOT NULL,
+          release_notes TEXT,
+          file_url TEXT,
+          file_name TEXT,
+          file_size_mb NUMERIC,
+          file_sha256 TEXT,
+          is_latest BOOLEAN DEFAULT TRUE NOT NULL,
+          released_by TEXT,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS marketplace_refund_requests (
+          id SERIAL PRIMARY KEY,
+          order_id INTEGER REFERENCES sales_orders(id) ON DELETE CASCADE,
+          order_reference TEXT NOT NULL,
+          customer_email TEXT NOT NULL,
+          customer_name TEXT,
+          amount_xaf INTEGER DEFAULT 0 NOT NULL,
+          reason TEXT NOT NULL,
+          status TEXT DEFAULT 'OPEN' NOT NULL,
+          admin_notes TEXT,
+          resolved_by TEXT,
+          resolved_at TIMESTAMP WITHOUT TIME ZONE,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS marketplace_support_tickets (
+          id SERIAL PRIMARY KEY,
+          ticket_ref TEXT NOT NULL UNIQUE,
+          order_reference TEXT,
+          product_id INTEGER REFERENCES sales_products(id) ON DELETE SET NULL,
+          customer_name TEXT NOT NULL,
+          customer_email TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          message TEXT NOT NULL,
+          status TEXT DEFAULT 'OPEN' NOT NULL,
+          admin_reply TEXT,
+          replied_by TEXT,
+          replied_at TIMESTAMP WITHOUT TIME ZONE,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL,
+          updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS marketplace_webhook_events (
+          id SERIAL PRIMARY KEY,
+          provider TEXT NOT NULL,
+          event_id TEXT NOT NULL UNIQUE,
+          event_type TEXT,
+          order_reference TEXT,
+          signature_valid BOOLEAN DEFAULT FALSE NOT NULL,
+          status TEXT DEFAULT 'RECEIVED' NOT NULL,
+          payload_summary JSONB DEFAULT '{}'::jsonb,
+          processed_at TIMESTAMP WITHOUT TIME ZONE,
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS marketplace_store_settings (
+          id SERIAL PRIMARY KEY,
+          key TEXT NOT NULL UNIQUE,
+          value JSONB DEFAULT '{}'::jsonb NOT NULL,
+          updated_by TEXT,
+          updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+      `);
+
+      // Seed default Digital Bookshop Marketplace categories ONLY when table is empty (NO fake products/sales!)
+      const catCount = await client.query('SELECT count(*)::int AS cnt FROM marketplace_categories;');
+      if ((catCount.rows[0]?.cnt ?? 0) === 0) {
+        const defaultCats: Array<[string, string, string, string, number]> = [
+          ['Civil Engineering Textbooks', 'civil-engineering-textbooks', 'Authoritative engineering manuals, Eurocode guides & curriculum textbooks.', 'BookOpen', 1],
+          ['Digital Books & E-Books', 'digital-books', 'Downloadable technical e-books, reference handbooks, and monographs.', 'BookMarked', 2],
+          ['Construction Publications', 'construction-publications', 'BOQ references, site safety manuals, and QA/QC field standards.', 'HardHat', 3],
+          ['Educational Guides', 'educational-guides', 'Exam prep, academic handbooks, and professional handover manuals.', 'GraduationCap', 4],
+          ['Website Templates', 'website-templates', 'Responsive corporate, construction, and enterprise website templates.', 'Globe', 5],
+          ['WordPress Themes', 'wordpress-themes', 'Production-ready custom WordPress themes with clean block support.', 'Layout', 6],
+          ['WordPress Plugins', 'wordpress-plugins', 'Licensed WordPress extensions, forms, calculators, and connectors.', 'Plug', 7],
+          ['Visual Builder Templates', 'visual-builder-templates', 'Importable MADECC Visual Site Builder page & funnel packages.', 'Sparkles', 8],
+          ['Reusable UI Components', 'reusable-components', 'Modular sections, pricing grids, hero kits, and interactive blocks.', 'Boxes', 9],
+          ['Layouts & Page Sections', 'layouts-sections', 'Drop-in landing page layouts, headers, footers, and wireframes.', 'PanelTop', 10],
+          ['HTML5, PHP & React Templates', 'html5-php-react-templates', 'Clean source-code kits built with HTML5, Tailwind, PHP, or React/TSX.', 'Code2', 11],
+          ['Software Extensions', 'software-extensions', 'Engineering spreadsheets, CAD scripts, CLI utilities & API SDKs.', 'Cpu', 12],
+          ['Digital Business Resources', 'digital-business-resources', 'Contract templates, proposal decks, SOP packs, and corporate kits.', 'Briefcase', 13],
+          ['Engineering Blueprints & CAD', 'engineering-blueprints-cad', 'Standardized structural details, reinforcement schedules & drawings.', 'Compass', 14],
+        ];
+        for (const [name, slug, description, icon, order] of defaultCats) {
+          await client.query(
+            `INSERT INTO marketplace_categories (name, slug, description, icon, display_order)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (slug) DO NOTHING`,
+            [name, slug, description, icon, order]
+          );
+        }
+      }
+
+      // Ensure default store settings row exists (no fake data)
+      await client.query(
+        `INSERT INTO marketplace_store_settings (key, value, updated_by)
+         VALUES ('general', $1::jsonb, 'system')
+         ON CONFLICT (key) DO NOTHING`,
+        [
+          JSON.stringify({
+            storeName: 'MADECC Group Digital Bookshop & Marketplace',
+            currency: 'XAF',
+            taxRatePercent: 0,
+            taxLabel: 'TVA',
+            defaultDownloadLimit: 5,
+            supportPhone: '+237 671 063 511',
+            supportWhatsapp: '237671063511',
+            invoiceFooter: 'MADECC GROUP — Yaoundé, Cameroon · Official Digital Marketplace Receipt',
+            autoIssueLicensesOnVerifiedPayment: true,
+          }),
+        ]
+      );
+
       salesTablesEnsured = true;
-      console.log('✅ [DATABASE] sales_products and related sales tables verified and initialized.');
+      console.log('✅ [DATABASE] sales_products and Digital Bookshop Marketplace tables verified.');
     } finally {
       client.release();
     }

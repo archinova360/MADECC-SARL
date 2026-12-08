@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { getAuthToken } from '../lib/firebase.ts';
+import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
 
 export type BuilderBlockType =
   | 'hero'
@@ -340,9 +341,9 @@ export default function VisualSiteBuilderStudio({
     try {
       const headers = await authHeaders();
       const res = await fetch('/api/admin/integrations/builder-sites', { headers });
-      const data = await res.json();
-      if (res.ok && data.success && Array.isArray(data.sites)) {
-        setSites(data.sites);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && Array.isArray(parsed.data?.sites)) {
+        setSites(parsed.data.sites);
       }
     } catch {
       // Non-blocking on initial mount
@@ -496,12 +497,12 @@ export default function VisualSiteBuilderStudio({
         headers,
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        onNotify('error', data.error || 'Could not save builder site.');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok || !parsed.data?.site) {
+        onNotify('error', parsed.message || 'Could not save builder site.');
         return null;
       }
-      const saved: SavedBuilderSite = data.site;
+      const saved: SavedBuilderSite = parsed.data.site;
       setActiveSiteId(saved.id);
       setSlug(saved.slug);
       await loadSites();
@@ -523,9 +524,9 @@ export default function VisualSiteBuilderStudio({
         method: 'DELETE',
         headers,
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        onNotify('error', data.error || 'Failed to delete site.');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok) {
+        onNotify('error', parsed.message || 'Failed to delete site.');
         return;
       }
       onNotify('success', 'Builder site deleted.');
@@ -548,15 +549,16 @@ export default function VisualSiteBuilderStudio({
           site: { name, slug, description, themeTokens, blocks, seo },
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.artifact) {
-        onNotify('error', data.error || 'Export failed.');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok || !parsed.data?.artifact) {
+        onNotify('error', parsed.message || 'Export failed.');
         return;
       }
-      triggerDownload(data.artifact.filename, data.artifact.mimeType, data.artifact.content);
+      const artifact = parsed.data.artifact;
+      triggerDownload(artifact.filename, artifact.mimeType, artifact.content);
       onNotify(
         'success',
-        `Downloaded ${data.artifact.filename} (${(data.artifact.byteLength / 1024).toFixed(1)} KB · SHA ${data.artifact.contentHash.slice(0, 10)}).`
+        `Downloaded ${artifact.filename} (${(artifact.byteLength / 1024).toFixed(1)} KB · SHA ${artifact.contentHash.slice(0, 10)}).`
       );
     } catch (err: any) {
       onNotify('error', err?.message || 'Export request failed.');
@@ -584,14 +586,15 @@ export default function VisualSiteBuilderStudio({
           status: publishMode,
         }),
       });
-      const data = await res.json();
+      const parsed = await parseSafeJsonResponse<any>(res);
+      const data = parsed.data || {};
       if (res.status === 409 && data.conflict) {
         onNotify('info', data.message || 'Remote change detected — queued in Sync & Conflicts for review.');
         if (onOpenConflicts) onOpenConflicts();
         return;
       }
-      if (!res.ok || !data.success) {
-        onNotify('error', data.error || data.message || 'Publish failed.');
+      if (!parsed.ok) {
+        onNotify('error', parsed.message || 'Publish failed.');
         return;
       }
       setLastPublishMeta({

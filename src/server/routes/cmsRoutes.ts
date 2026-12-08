@@ -18,6 +18,18 @@ import { sanitizeCmsPagePayload } from '../cmsSanitizer.ts';
 import { processDueCmsSchedules, ensureCoreCmsPagesExist } from './cmsPublishingRoutes.ts';
 import { ALL_PUBLIC_PAGE_TEMPLATES } from '../cmsDefaultPages.ts';
 import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
+import { publicationHistory } from '../../db/schema.ts';
+import {
+  hasActiveDatabase,
+  normalizeJsonField,
+  normalizeStringArray,
+  parseOptionalTimestamp,
+  parsePositiveRouteId,
+  parseSafeInt,
+  sendPublishError,
+  sendPublishSuccess,
+} from '../publishingContract.ts';
+import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
 
   async function ensureFaqDefaults() {
     const existingCats = await db.select().from(faqCategories);
@@ -58,66 +70,8 @@ import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
   }
 
 
-  async function ensureSustainabilityDefaults() {
-    const existingContent = await db.select().from(sustainabilityContent);
-    if (existingContent.length === 0) {
-      await db.insert(sustainabilityContent).values({
-        title: 'Sustainability & Social Impact Policy',
-        heroSubtitle: 'Building Green. Empowering Local Communities. Safeguarding Health & Safety.',
-        introduction: 'MADECC Construction & Engineering is committed to sustainable building practices, zero-incident safety protocols, and long-term socio-economic value creation across Central Africa.',
-        environmentalPolicy: 'We enforce strict waste recycling, low-carbon cement optimization, digital BIM material takeoff accuracy, and solar integration across site operations.',
-        safetyPolicy: 'Our HSE mandate enforces daily toolbox talks, 100% PPE compliance, and zero tolerance for unsafe working conditions.',
-        localEconomicCommitment: 'Over 85% of our site workforce and material suppliers are sourced directly from regional Cameroonian businesses.'
-      });
-    }
+  // Sustainability & ESG CMS defaults & routes are served by src/server/routes/esgCmsRoutes.ts
 
-    const existingInits = await db.select().from(sustainabilityInitiatives);
-    if (existingInits.length === 0) {
-      await db.insert(sustainabilityInitiatives).values([
-        {
-          title: 'Eco-Concrete & Low Carbon Aggregate Formulations',
-          category: 'Sustainable Construction',
-          description: 'Implementation of pozzolanic industrial byproduct blends to cut embedded CO2 emissions by up to 30% in structural concrete elements.',
-          impactSummary: '30% Reduction in Carbon Intensity',
-          status: 'PUBLISHED',
-          displayOrder: 1
-        },
-        {
-          title: 'Solar Photovoltaic Site Operations & Power Grid Backup',
-          category: 'Resource Efficiency',
-          description: 'Integrating portable solar PV hybrid generators across remote construction sites in Cameroon to eliminate diesel generator idle time.',
-          impactSummary: '65% Fuel Reduction at Remote Sites',
-          status: 'PUBLISHED',
-          displayOrder: 2
-        }
-      ]);
-    }
-
-    const existingSocial = await db.select().from(socialImpactProjects);
-    if (existingSocial.length === 0) {
-      await db.insert(socialImpactProjects).values([
-        {
-          title: 'Douala Youth Masonry & Steel Fixing Skills Academy',
-          category: 'Technical Training',
-          location: 'Douala, Littoral Region',
-          dateCompleted: 'Ongoing 2025-2026',
-          description: 'Free certified vocational apprenticeship program for young men and women in structural concrete, rebar bending, and site safety management.',
-          impactMetricsText: '150 Youth Trained; 80% Employed on MADECC Projects',
-          status: 'PUBLISHED',
-          displayOrder: 1
-        }
-      ]);
-    }
-
-    const existingMetrics = await db.select().from(impactMetrics);
-    if (existingMetrics.length === 0) {
-      await db.insert(impactMetrics).values([
-        { label: 'Local Workforce Engagement', value: '85%', category: 'Social Impact', icon: 'Users', displayOrder: 1, status: 'PUBLISHED' },
-        { label: 'HSE Zero Major Incidents', value: '1,200+ Days', category: 'Health & Safety', icon: 'ShieldCheck', displayOrder: 2, status: 'PUBLISHED' },
-        { label: 'Local Suppliers Supported', value: '120+', category: 'Economy', icon: 'Building2', displayOrder: 3, status: 'PUBLISHED' }
-      ]);
-    }
-  }
 
 
   async function ensureHeroBannersDefaults() {
@@ -233,27 +187,34 @@ export function setupCmsRoutes(app: express.Express) {
   });
 
   app.post('/api/services', requireAdmin, async (req: any, res) => {
-    const b = req.body;
-    if (!b.name) {
-      return res.status(400).json({ error: 'Missing required service name' });
+    const b = req.body || {};
+    if (!b.name || !String(b.name).trim()) {
+      return sendPublishError(res, 'Missing required service name', 400, 'MISSING_REQUIRED_FIELD');
+    }
+    if (!hasActiveDatabase()) {
+      return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
     }
     try {
+      const cleanName = String(b.name).trim();
+      const safeStatus = ['DRAFT', 'PUBLISHED', 'UNPUBLISHED', 'ARCHIVED'].includes(String(b.status || '').toUpperCase())
+        ? String(b.status).toUpperCase()
+        : 'DRAFT';
       const result = await db.insert(services).values({
-        slug: b.slug || b.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-        name: b.name,
+        slug: (b.slug ? String(b.slug) : cleanName).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `service-${Date.now()}`,
+        name: cleanName,
         serviceCode: b.serviceCode || `MD-SRV-${Date.now()}`,
         shortDescription: b.shortDescription || b.description || '',
-        description: b.description || b.shortDescription || b.name,
+        description: b.description || b.shortDescription || cleanName,
         fullDescription: b.fullDescription || '',
         category: b.category || 'Construction & Execution',
-        status: b.status || 'DRAFT',
+        status: safeStatus,
         featured: Boolean(b.featured),
-        displayOrder: b.displayOrder ? Number(b.displayOrder) : 1,
+        displayOrder: parseSafeInt(b.displayOrder, 1) ?? 1,
         priceRange: b.priceRange || null,
         icon: b.icon || 'Building2',
         coverImage: b.coverImage || null,
-        gallery: b.gallery || [],
-        supportingDocuments: b.supportingDocuments || [],
+        gallery: normalizeJsonField(b.gallery, []),
+        supportingDocuments: normalizeJsonField(b.supportingDocuments, []),
         seoTitle: b.seoTitle || null,
         metaDescription: b.metaDescription || null,
         keywords: b.keywords || null,
@@ -262,78 +223,103 @@ export function setupCmsRoutes(app: express.Express) {
         socialDescription: b.socialDescription || null,
         socialImage: b.socialImage || null,
         overview: b.overview || null,
-        whatWeDeliver: b.whatWeDeliver || [],
-        deliverables: b.deliverables || [],
-        processSteps: b.processSteps || [],
-        typicalProjects: b.typicalProjects || [],
-        industriesServed: b.industriesServed || [],
-        faqs: b.faqs || [],
-        relatedProjects: b.relatedProjects || [],
-        relatedInsights: b.relatedInsights || [],
-        sections: b.sections || [],
+        whatWeDeliver: normalizeJsonField(b.whatWeDeliver, []),
+        deliverables: normalizeJsonField(b.deliverables, []),
+        processSteps: normalizeJsonField(b.processSteps, []),
+        typicalProjects: normalizeJsonField(b.typicalProjects, []),
+        industriesServed: normalizeJsonField(b.industriesServed, []),
+        faqs: normalizeJsonField(b.faqs, []),
+        relatedProjects: normalizeJsonField(b.relatedProjects, []),
+        relatedInsights: normalizeJsonField(b.relatedInsights, []),
+        sections: normalizeJsonField(b.sections, []),
         ctaText: b.ctaText || 'Request a Quote',
         ctaDestination: b.ctaDestination || 'request-a-quote',
-        details: b.details || null,
+        details: b.details !== undefined && b.details !== null ? normalizeJsonField(b.details, null) : null,
         updatedAt: new Date()
       }).returning();
-      
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'CREATE_SERVICE', `Created service ${b.name}`);
+
+      await recordPublishingOperation({
+        moduleType: 'service',
+        entityId: result[0].id,
+        entitySlug: result[0].slug,
+        entityTitle: cleanName,
+        action: safeStatus === 'PUBLISHED' ? 'PUBLISH' : 'SAVE_DRAFT',
+        status: safeStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : safeStatus,
+        performedBy: req.dbUser?.email || 'Admin',
+      });
+      await logAudit(req.dbUser.uid, req.dbUser.email, 'CREATE_SERVICE', `Created service ${cleanName}`);
       res.status(201).json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.put('/api/services/:id', requireAdmin, async (req: any, res) => {
-    const serviceId = parseInt(req.params.id);
-    const b = req.body;
+    const serviceId = parsePositiveRouteId(req.params.id);
+    if (!serviceId) return sendPublishError(res, 'Invalid service ID.', 400, 'INVALID_ID');
+    const b = req.body || {};
+    if (!hasActiveDatabase()) {
+      return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
+    }
     try {
+      const updateSet: Record<string, any> = { updatedAt: new Date() };
+      if (b.slug !== undefined) updateSet.slug = b.slug;
+      if (b.name !== undefined) updateSet.name = String(b.name).trim();
+      if (b.serviceCode !== undefined) updateSet.serviceCode = b.serviceCode;
+      if (b.shortDescription !== undefined) updateSet.shortDescription = b.shortDescription;
+      if (b.description !== undefined || b.shortDescription !== undefined || b.name !== undefined) {
+        updateSet.description = b.description || b.shortDescription || b.name;
+      }
+      if (b.fullDescription !== undefined) updateSet.fullDescription = b.fullDescription;
+      if (b.category !== undefined) updateSet.category = b.category;
+      if (b.status !== undefined) updateSet.status = b.status;
+      if (b.featured !== undefined) updateSet.featured = Boolean(b.featured);
+      if (b.displayOrder !== undefined) updateSet.displayOrder = parseSafeInt(b.displayOrder, 1) ?? 1;
+      if (b.priceRange !== undefined) updateSet.priceRange = b.priceRange;
+      if (b.icon !== undefined) updateSet.icon = b.icon;
+      if (b.coverImage !== undefined) updateSet.coverImage = b.coverImage;
+      if (b.gallery !== undefined) updateSet.gallery = normalizeJsonField(b.gallery, []);
+      if (b.supportingDocuments !== undefined) updateSet.supportingDocuments = normalizeJsonField(b.supportingDocuments, []);
+      if (b.seoTitle !== undefined) updateSet.seoTitle = b.seoTitle;
+      if (b.metaDescription !== undefined) updateSet.metaDescription = b.metaDescription;
+      if (b.keywords !== undefined) updateSet.keywords = b.keywords;
+      if (b.canonicalSlug !== undefined) updateSet.canonicalSlug = b.canonicalSlug;
+      if (b.socialTitle !== undefined) updateSet.socialTitle = b.socialTitle;
+      if (b.socialDescription !== undefined) updateSet.socialDescription = b.socialDescription;
+      if (b.socialImage !== undefined) updateSet.socialImage = b.socialImage;
+      if (b.overview !== undefined) updateSet.overview = b.overview;
+      if (b.whatWeDeliver !== undefined) updateSet.whatWeDeliver = normalizeJsonField(b.whatWeDeliver, []);
+      if (b.deliverables !== undefined) updateSet.deliverables = normalizeJsonField(b.deliverables, []);
+      if (b.processSteps !== undefined) updateSet.processSteps = normalizeJsonField(b.processSteps, []);
+      if (b.typicalProjects !== undefined) updateSet.typicalProjects = normalizeJsonField(b.typicalProjects, []);
+      if (b.industriesServed !== undefined) updateSet.industriesServed = normalizeJsonField(b.industriesServed, []);
+      if (b.faqs !== undefined) updateSet.faqs = normalizeJsonField(b.faqs, []);
+      if (b.relatedProjects !== undefined) updateSet.relatedProjects = normalizeJsonField(b.relatedProjects, []);
+      if (b.relatedInsights !== undefined) updateSet.relatedInsights = normalizeJsonField(b.relatedInsights, []);
+      if (b.sections !== undefined) updateSet.sections = normalizeJsonField(b.sections, []);
+      if (b.ctaText !== undefined) updateSet.ctaText = b.ctaText;
+      if (b.ctaDestination !== undefined) updateSet.ctaDestination = b.ctaDestination;
+      if (b.details !== undefined) updateSet.details = b.details === null ? null : normalizeJsonField(b.details, null);
+
       const result = await db.update(services)
-        .set({
-          slug: b.slug,
-          name: b.name,
-          serviceCode: b.serviceCode,
-          shortDescription: b.shortDescription,
-          description: b.description || b.shortDescription || b.name,
-          fullDescription: b.fullDescription,
-          category: b.category,
-          status: b.status,
-          featured: Boolean(b.featured),
-          displayOrder: b.displayOrder ? Number(b.displayOrder) : 1,
-          priceRange: b.priceRange,
-          icon: b.icon,
-          coverImage: b.coverImage,
-          gallery: b.gallery,
-          supportingDocuments: b.supportingDocuments,
-          seoTitle: b.seoTitle,
-          metaDescription: b.metaDescription,
-          keywords: b.keywords,
-          canonicalSlug: b.canonicalSlug,
-          socialTitle: b.socialTitle,
-          socialDescription: b.socialDescription,
-          socialImage: b.socialImage,
-          overview: b.overview,
-          whatWeDeliver: b.whatWeDeliver,
-          deliverables: b.deliverables,
-          processSteps: b.processSteps,
-          typicalProjects: b.typicalProjects,
-          industriesServed: b.industriesServed,
-          faqs: b.faqs,
-          relatedProjects: b.relatedProjects,
-          relatedInsights: b.relatedInsights,
-          sections: b.sections,
-          ctaText: b.ctaText,
-          ctaDestination: b.ctaDestination,
-          details: b.details,
-          updatedAt: new Date()
-        })
+        .set(updateSet)
         .where(eq(services.id, serviceId))
         .returning();
-      
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_SERVICE', `Updated service ${b.name} (ID: ${serviceId})`);
+      if (result.length === 0) return sendPublishError(res, 'Service not found.', 404, 'NOT_FOUND');
+
+      await recordPublishingOperation({
+        moduleType: 'service',
+        entityId: serviceId,
+        entitySlug: result[0].slug,
+        entityTitle: result[0].name,
+        action: result[0].status === 'PUBLISHED' ? 'UPDATE_PUBLISHED' : 'SAVE_DRAFT',
+        status: result[0].status === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : result[0].status,
+        performedBy: req.dbUser?.email || 'Admin',
+      });
+      await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_SERVICE', `Updated service ${result[0].name} (ID: ${serviceId})`);
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -389,13 +375,16 @@ export function setupCmsRoutes(app: express.Express) {
   });
 
   app.post('/api/projects', requireAdmin, async (req: any, res) => {
-    await ensureCmsTables();
-    let { title, description, budget, location, startDate, endDate, status, publishStatus, categoryId, image, imageAlt, galleryImages, videoUrl } = req.body;
-    if (!title || !description || !location) {
-      return res.status(400).json({ error: 'Missing required project fields (title, description, location)' });
+    if (!hasActiveDatabase()) {
+      return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
     }
-    const finalImage = (image && image.trim()) ? image.trim() : (videoUrl || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?q=80&w=1200');
-    const cleanGallery = Array.isArray(galleryImages) ? galleryImages.filter((u: any) => typeof u === 'string' && u.trim()).map((u: string) => u.trim()) : [];
+    await ensureCmsTables();
+    const { title, description, budget, location, startDate, endDate, status, publishStatus, categoryId, image, imageAlt, galleryImages, videoUrl } = req.body || {};
+    if (!title || !description || !location) {
+      return sendPublishError(res, 'Missing required project fields (title, description, location)', 400, 'MISSING_REQUIRED_FIELD');
+    }
+    const finalImage = (image && String(image).trim()) ? String(image).trim() : (videoUrl || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?q=80&w=1200');
+    const cleanGallery = normalizeStringArray(galleryImages);
     const safePublishStatus = ['DRAFT', 'PUBLISHED', 'UNPUBLISHED', 'ARCHIVED'].includes(String(publishStatus || '').toUpperCase())
       ? String(publishStatus).toUpperCase()
       : 'PUBLISHED';
@@ -403,44 +392,55 @@ export function setupCmsRoutes(app: express.Express) {
     const cleanBudget = rawBudget && !Number.isNaN(Number(rawBudget)) ? rawBudget : null;
     try {
       const result = await db.insert(projects).values({
-        title,
-        description,
+        title: String(title).trim(),
+        description: String(description),
         budget: cleanBudget,
-        location,
-        startDate: startDate ? new Date(startDate) : null,
-        endDate: endDate ? new Date(endDate) : null,
+        location: String(location).trim(),
+        startDate: parseOptionalTimestamp(startDate),
+        endDate: parseOptionalTimestamp(endDate),
         status: status || 'planning',
         publishStatus: safePublishStatus,
-        categoryId: categoryId ? parseInt(categoryId) : null,
+        categoryId: parseSafeInt(categoryId, null),
         image: finalImage,
         imageAlt: imageAlt ? String(imageAlt).trim() : null,
         galleryImages: cleanGallery,
         videoUrl: videoUrl || null,
       }).returning();
 
-      // Seed standard starting progress milestones for new project
       await db.insert(projectProgress).values([
         { projectId: result[0].id, milestoneName: 'Initial Consultation', percentage: 100, status: 'completed', description: 'Met with client to outline project blueprints and scope.' },
         { projectId: result[0].id, milestoneName: 'Site Planning & Surveying', percentage: 0, status: 'pending', description: 'Obtaining council permits and running soil resilience testing.' }
       ]);
 
+      await recordPublishingOperation({
+        moduleType: 'project',
+        entityId: result[0].id,
+        entityTitle: result[0].title,
+        action: safePublishStatus === 'PUBLISHED' ? 'PUBLISH' : 'SAVE_DRAFT',
+        status: safePublishStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : safePublishStatus,
+        performedBy: req.dbUser?.email || 'Admin',
+      });
       await logAudit(req.dbUser.uid, req.dbUser.email, 'CREATE_PROJECT', `Created project: ${title} (${safePublishStatus})`);
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.put('/api/projects/:id', requireAdmin, async (req: any, res) => {
+    const projId = parsePositiveRouteId(req.params.id);
+    if (!projId) return sendPublishError(res, 'Invalid project ID.', 400, 'INVALID_ID');
+    if (!hasActiveDatabase()) {
+      return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
+    }
     await ensureCmsTables();
-    const projId = parseInt(req.params.id);
-    let { title, description, budget, location, startDate, endDate, status, publishStatus, categoryId, image, imageAlt, galleryImages, videoUrl } = req.body;
+    const { title, description, budget, location, startDate, endDate, status, publishStatus, categoryId, image, imageAlt, galleryImages, videoUrl } = req.body || {};
     try {
       const existing = await db.select().from(projects).where(eq(projects.id, projId)).limit(1);
-      if (existing.length === 0) return res.status(404).json({ error: 'Project not found' });
+      if (existing.length === 0) return sendPublishError(res, 'Project not found', 404, 'NOT_FOUND');
       const prev = existing[0];
 
-      const finalImage = (image && image.trim()) ? image.trim() : prev.image;
+      const finalImage = (image && String(image).trim()) ? String(image).trim() : prev.image;
       if (finalImage && finalImage !== prev.image) {
         await deleteFileFromCloud(prev.image);
       }
@@ -449,7 +449,7 @@ export function setupCmsRoutes(app: express.Express) {
       }
 
       const cleanGallery = galleryImages !== undefined
-        ? (Array.isArray(galleryImages) ? galleryImages.filter((u: any) => typeof u === 'string' && u.trim()).map((u: string) => u.trim()) : [])
+        ? normalizeStringArray(galleryImages)
         : prev.galleryImages || [];
 
       const safePublishStatus = publishStatus !== undefined
@@ -474,11 +474,11 @@ export function setupCmsRoutes(app: express.Express) {
           description: description !== undefined ? description : prev.description,
           budget: cleanBudget,
           location: location !== undefined ? location : prev.location,
-          startDate: startDate !== undefined ? (startDate ? new Date(startDate) : null) : prev.startDate,
-          endDate: endDate !== undefined ? (endDate ? new Date(endDate) : null) : prev.endDate,
+          startDate: startDate !== undefined ? parseOptionalTimestamp(startDate) : prev.startDate,
+          endDate: endDate !== undefined ? parseOptionalTimestamp(endDate) : prev.endDate,
           status: status !== undefined ? status : prev.status,
           publishStatus: safePublishStatus,
-          categoryId: categoryId !== undefined ? (categoryId ? parseInt(categoryId) : null) : prev.categoryId,
+          categoryId: categoryId !== undefined ? parseSafeInt(categoryId, null) : prev.categoryId,
           image: finalImage,
           imageAlt: imageAlt !== undefined ? (imageAlt ? String(imageAlt).trim() : null) : prev.imageAlt,
           galleryImages: cleanGallery,
@@ -487,10 +487,19 @@ export function setupCmsRoutes(app: express.Express) {
         .where(eq(projects.id, projId))
         .returning();
 
+      await recordPublishingOperation({
+        moduleType: 'project',
+        entityId: projId,
+        entityTitle: result[0]?.title || prev.title,
+        action: safePublishStatus === 'PUBLISHED' ? 'UPDATE_PUBLISHED' : 'SAVE_DRAFT',
+        status: safePublishStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : safePublishStatus,
+        fromStatus: prev.publishStatus || 'PUBLISHED',
+        performedBy: req.dbUser?.email || 'Admin',
+      });
       await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_PROJECT', `Updated project: ${result[0]?.title || title} (ID: ${projId}, ${safePublishStatus})`);
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -985,248 +994,9 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  // Helper function to auto-seed Sustainability defaults
+  // --- SUSTAINABILITY & ESG CMS ENDPOINTS ---
+  // Served by src/server/routes/esgCmsRoutes.ts (registered in app.ts via setupEsgCmsRoutes)
 
-  // --- SUSTAINABILITY CMS ENDPOINTS ---
-  // ==========================================
-  app.get('/api/admin/sustainability', requireStaffOrAdmin, async (req, res) => {
-    try {
-      await ensureSustainabilityDefaults();
-      const contentRecords = await db.select().from(sustainabilityContent);
-      const inits = await db.select().from(sustainabilityInitiatives).orderBy(sustainabilityInitiatives.displayOrder);
-      const socials = await db.select().from(socialImpactProjects).orderBy(socialImpactProjects.displayOrder);
-      const mets = await db.select().from(impactMetrics).orderBy(impactMetrics.displayOrder);
-      const logs = await db.select().from(cmsActivityLogs).where(eq(cmsActivityLogs.module, 'SUSTAINABILITY')).orderBy(desc(cmsActivityLogs.timestamp)).limit(50);
-
-      res.json({
-        success: true,
-        content: contentRecords[0] || {},
-        initiatives: inits,
-        socialProjects: socials,
-        metrics: mets,
-        auditLogs: logs
-      });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.post('/api/admin/sustainability/overview', requireStaffOrAdmin, async (req: any, res) => {
-    try {
-      const data = req.body;
-      const existing = await db.select().from(sustainabilityContent).limit(1);
-      let updated;
-      if (existing.length > 0) {
-        updated = await db.update(sustainabilityContent).set({
-          title: data.title,
-          heroSubtitle: data.heroSubtitle,
-          introduction: data.introduction,
-          environmentalPolicy: data.environmentalPolicy,
-          safetyPolicy: data.safetyPolicy,
-          localEconomicCommitment: data.localEconomicCommitment,
-          documents: data.documents || [],
-          updatedBy: req.dbUser?.email || 'Admin',
-          updatedAt: new Date()
-        }).where(eq(sustainabilityContent.id, existing[0].id)).returning();
-      } else {
-        updated = await db.insert(sustainabilityContent).values({
-          title: data.title || 'Sustainability & Social Impact',
-          heroSubtitle: data.heroSubtitle || 'Building responsibly.',
-          introduction: data.introduction || '',
-          environmentalPolicy: data.environmentalPolicy || null,
-          safetyPolicy: data.safetyPolicy || null,
-          localEconomicCommitment: data.localEconomicCommitment || null,
-          documents: data.documents || [],
-          updatedBy: req.dbUser?.email || 'Admin'
-        }).returning();
-      }
-
-      await db.insert(cmsActivityLogs).values({
-        module: 'SUSTAINABILITY',
-        action: 'EDIT',
-        recordId: 'OVERVIEW',
-        recordTitle: 'Sustainability Overview Content',
-        performedBy: req.dbUser?.email || 'Admin',
-        details: 'Updated sustainability overview and policies'
-      });
-
-      res.json({ success: true, content: updated[0] });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.post('/api/admin/sustainability/initiatives', requireStaffOrAdmin, async (req: any, res) => {
-    try {
-      const data = req.body;
-      let record;
-      if (data.id) {
-        const updated = await db.update(sustainabilityInitiatives).set({
-          title: data.title,
-          category: data.category || 'Sustainable Construction',
-          description: data.description,
-          impactSummary: data.impactSummary || null,
-          image: data.image || null,
-          documents: data.documents || [],
-          displayOrder: Number(data.displayOrder) || 1,
-          status: data.status || 'PUBLISHED',
-          featured: Boolean(data.featured),
-          updatedBy: req.dbUser?.email || 'Admin',
-          updatedAt: new Date()
-        }).where(eq(sustainabilityInitiatives.id, Number(data.id))).returning();
-        record = updated[0];
-      } else {
-        const inserted = await db.insert(sustainabilityInitiatives).values({
-          title: data.title,
-          category: data.category || 'Sustainable Construction',
-          description: data.description,
-          impactSummary: data.impactSummary || null,
-          image: data.image || null,
-          documents: data.documents || [],
-          displayOrder: Number(data.displayOrder) || 1,
-          status: data.status || 'PUBLISHED',
-          featured: Boolean(data.featured),
-          createdBy: req.dbUser?.email || 'Admin'
-        }).returning();
-        record = inserted[0];
-      }
-
-      res.json({ success: true, initiative: record });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.delete('/api/admin/sustainability/initiatives/:id', requireStaffOrAdmin, async (req: any, res) => {
-    try {
-      const id = Number(req.params.id);
-      await db.delete(sustainabilityInitiatives).where(eq(sustainabilityInitiatives.id, id));
-      res.json({ success: true });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.post('/api/admin/sustainability/social-projects', requireStaffOrAdmin, async (req: any, res) => {
-    try {
-      const data = req.body;
-      let record;
-      if (data.id) {
-        const updated = await db.update(socialImpactProjects).set({
-          title: data.title,
-          category: data.category || 'Community Participation',
-          location: data.location || 'Douala, Cameroon',
-          dateCompleted: data.dateCompleted || null,
-          description: data.description,
-          impactMetricsText: data.impactMetricsText || null,
-          image: data.image || null,
-          gallery: data.gallery || [],
-          documents: data.documents || [],
-          displayOrder: Number(data.displayOrder) || 1,
-          status: data.status || 'PUBLISHED',
-          featured: Boolean(data.featured),
-          updatedBy: req.dbUser?.email || 'Admin',
-          updatedAt: new Date()
-        }).where(eq(socialImpactProjects.id, Number(data.id))).returning();
-        record = updated[0];
-      } else {
-        const inserted = await db.insert(socialImpactProjects).values({
-          title: data.title,
-          category: data.category || 'Community Participation',
-          location: data.location || 'Douala, Cameroon',
-          dateCompleted: data.dateCompleted || null,
-          description: data.description,
-          impactMetricsText: data.impactMetricsText || null,
-          image: data.image || null,
-          gallery: data.gallery || [],
-          documents: data.documents || [],
-          displayOrder: Number(data.displayOrder) || 1,
-          status: data.status || 'PUBLISHED',
-          featured: Boolean(data.featured),
-          createdBy: req.dbUser?.email || 'Admin'
-        }).returning();
-        record = inserted[0];
-      }
-
-      res.json({ success: true, project: record });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.delete('/api/admin/sustainability/social-projects/:id', requireStaffOrAdmin, async (req: any, res) => {
-    try {
-      const id = Number(req.params.id);
-      await db.delete(socialImpactProjects).where(eq(socialImpactProjects.id, id));
-      res.json({ success: true });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.post('/api/admin/sustainability/metrics', requireStaffOrAdmin, async (req: any, res) => {
-    try {
-      const data = req.body;
-      let record;
-      if (data.id) {
-        const updated = await db.update(impactMetrics).set({
-          label: data.label,
-          value: data.value,
-          category: data.category || 'Social Impact',
-          icon: data.icon || 'Users',
-          displayOrder: Number(data.displayOrder) || 1,
-          status: data.status || 'PUBLISHED',
-          updatedBy: req.dbUser?.email || 'Admin',
-          updatedAt: new Date()
-        }).where(eq(impactMetrics.id, Number(data.id))).returning();
-        record = updated[0];
-      } else {
-        const inserted = await db.insert(impactMetrics).values({
-          label: data.label,
-          value: data.value,
-          category: data.category || 'Social Impact',
-          icon: data.icon || 'Users',
-          displayOrder: Number(data.displayOrder) || 1,
-          status: data.status || 'PUBLISHED'
-        }).returning();
-        record = inserted[0];
-      }
-
-      res.json({ success: true, metric: record });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.delete('/api/admin/sustainability/metrics/:id', requireStaffOrAdmin, async (req: any, res) => {
-    try {
-      const id = Number(req.params.id);
-      await db.delete(impactMetrics).where(eq(impactMetrics.id, id));
-      res.json({ success: true });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.get('/api/public/sustainability', async (req, res) => {
-    try {
-      await ensureSustainabilityDefaults();
-      const contentRecords = await db.select().from(sustainabilityContent);
-      const inits = await db.select().from(sustainabilityInitiatives).where(eq(sustainabilityInitiatives.status, 'PUBLISHED')).orderBy(sustainabilityInitiatives.displayOrder);
-      const socials = await db.select().from(socialImpactProjects).where(eq(socialImpactProjects.status, 'PUBLISHED')).orderBy(socialImpactProjects.displayOrder);
-      const mets = await db.select().from(impactMetrics).where(eq(impactMetrics.status, 'PUBLISHED')).orderBy(impactMetrics.displayOrder);
-
-      res.json({
-        success: true,
-        content: contentRecords[0] || {},
-        initiatives: inits,
-        socialProjects: socials,
-        metrics: mets
-      });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
 
 
   // --- FULL-STACK CMS MANAGEMENT ENGINE ---
@@ -1371,34 +1141,43 @@ export function setupCmsRoutes(app: express.Express) {
         heroConfig: pageData.heroConfig || page.heroConfig,
         sections: pageData.sections || page.sections || [],
         seo: pageData.seo || page.seo || {},
-        draftData: page.draftData,
+        ...(mode === 'draft' ? { draftData: page.draftData } : {}),
         publishedData: page.publishedData
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
-  // 4. Save Page Draft (does not affect live site)
+  // 4. Save Page Draft (does NOT affect live published site or flip PUBLISHED status to DRAFT)
   app.put('/api/cms/pages/:slug/draft', requireStaffOrAdmin, async (req: any, res) => {
     try {
+      if (!hasActiveDatabase()) {
+        return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
+      }
+      await ensureCmsTables();
       const { slug } = req.params;
-      const { heroConfig, sections, seo, title } = req.body;
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const { heroConfig, sections, seo, title } = body;
 
       const existing = await db.select().from(pageContents).where(eq(pageContents.slug, slug)).limit(1);
-      const draftPayload = sanitizeCmsPagePayload({
-        heroConfig,
-        sections,
-        seo
-      });
+      const draftPayload = normalizeJsonField(
+        sanitizeCmsPagePayload({
+          heroConfig: heroConfig ?? (existing[0]?.draftData as any)?.heroConfig ?? existing[0]?.heroConfig ?? {},
+          sections: sections ?? (existing[0]?.draftData as any)?.sections ?? existing[0]?.sections ?? [],
+          seo: seo ?? (existing[0]?.draftData as any)?.seo ?? existing[0]?.seo ?? {},
+        }),
+        { heroConfig: {}, sections: [], seo: {} }
+      );
 
       let pageRecord;
       if (existing.length > 0) {
         const updated = await db.update(pageContents)
           .set({
-            title: title || existing[0].title,
+            title: title ? String(title).trim() : existing[0].title,
             draftData: draftPayload,
-            status: existing[0].status === 'PUBLISHED' ? 'DRAFT' : existing[0].status,
+            // Preserve PUBLISHED live status while storing unpublished changes inside draftData
+            status: existing[0].status === 'PUBLISHED' ? 'PUBLISHED' : existing[0].status || 'DRAFT',
             lastSavedBy: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin',
             updatedAt: new Date()
           })
@@ -1408,17 +1187,28 @@ export function setupCmsRoutes(app: express.Express) {
       } else {
         const inserted = await db.insert(pageContents).values({
           slug,
-          title: title || slug.toUpperCase(),
+          title: (title && String(title).trim()) || slug.toUpperCase(),
           status: 'DRAFT',
-          heroConfig: draftPayload.heroConfig,
-          sections: draftPayload.sections,
-          seo: draftPayload.seo,
+          heroConfig: draftPayload.heroConfig || {},
+          sections: Array.isArray(draftPayload.sections) ? draftPayload.sections : [],
+          seo: draftPayload.seo || {},
           draftData: draftPayload,
           version: 1,
           lastSavedBy: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin'
         }).returning();
         pageRecord = inserted[0];
       }
+
+      await recordPublishingOperation({
+        moduleType: 'page',
+        entityId: pageRecord.id,
+        entitySlug: slug,
+        entityTitle: pageRecord.title,
+        action: 'SAVE_DRAFT',
+        status: 'DRAFT',
+        fromStatus: existing[0]?.status || 'NONE',
+        performedBy: req.dbUser?.email || 'Admin',
+      });
 
       await db.insert(cmsActivityLogs).values({
         module: 'PAGE_BUILDER',
@@ -1429,39 +1219,64 @@ export function setupCmsRoutes(app: express.Express) {
         details: `Saved draft for page ${slug}`
       }).catch(e => console.warn('[CMS_LOG]', e));
 
-      res.json({ success: true, page: pageRecord });
+      return sendPublishSuccess(res, {
+        page: pageRecord,
+        publishStatus: 'DRAFT',
+        message: 'Draft saved safely to database without altering live published content.',
+      });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      await recordPublishingOperation({
+        moduleType: 'page',
+        entitySlug: req.params?.slug,
+        entityTitle: `Page: ${req.params?.slug || 'unknown'}`,
+        action: 'SAVE_DRAFT',
+        status: 'DEPLOYMENT_FAILED',
+        errorCode: error?.code || 'DRAFT_SAVE_ERROR',
+        errorMessage: error?.message || 'Failed to save draft',
+        performedBy: req.dbUser?.email || 'Admin',
+      });
+      return sendPublishError(res, error);
     }
   });
 
-  // 5. Publish Page (makes draft live, bumps version, records revision snapshot)
+  // 5. Publish Page (makes draft live, bumps version, records revision snapshot + publication history)
   app.post('/api/cms/pages/:slug/publish', requireStaffOrAdmin, async (req: any, res) => {
+    const slug = String(req.params.slug || '').trim();
+    const actor = req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin';
     try {
-      const { slug } = req.params;
-      const { heroConfig, sections, seo, changeSummary } = req.body;
+      if (!hasActiveDatabase()) {
+        return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
+      }
+      await ensureCmsTables();
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const { heroConfig, sections, seo, changeSummary, title } = body;
 
       const existing = await db.select().from(pageContents).where(eq(pageContents.slug, slug)).limit(1);
       if (existing.length === 0) {
-        return res.status(404).json({ error: `Page "${slug}" not found to publish` });
+        return sendPublishError(res, `Page "${slug}" not found to publish`, 404, 'PAGE_NOT_FOUND');
       }
 
       const currentPage = existing[0];
-      const publishPayload = sanitizeCmsPagePayload({
-        heroConfig: heroConfig || (currentPage.draftData as any)?.heroConfig || currentPage.heroConfig,
-        sections: sections || (currentPage.draftData as any)?.sections || currentPage.sections,
-        seo: seo || (currentPage.draftData as any)?.seo || currentPage.seo
-      });
-      const liveHero = publishPayload.heroConfig;
-      const liveSections = publishPayload.sections;
-      const liveSeo = publishPayload.seo;
+      const publishPayload = normalizeJsonField(
+        sanitizeCmsPagePayload({
+          heroConfig: heroConfig ?? (currentPage.draftData as any)?.heroConfig ?? currentPage.heroConfig ?? {},
+          sections: sections ?? (currentPage.draftData as any)?.sections ?? currentPage.sections ?? [],
+          seo: seo ?? (currentPage.draftData as any)?.seo ?? currentPage.seo ?? {}
+        }),
+        { heroConfig: {}, sections: [], seo: {} }
+      );
+      const liveHero = publishPayload.heroConfig || {};
+      const liveSections = Array.isArray(publishPayload.sections) ? publishPayload.sections : [];
+      const liveSeo = publishPayload.seo || {};
 
       const newVersion = (currentPage.version || 1) + 1;
       const now = new Date();
+      const finalTitle = (title && String(title).trim()) || currentPage.title;
 
       // 1. Update Page record
       const updated = await db.update(pageContents)
         .set({
+          title: finalTitle,
           heroConfig: liveHero,
           sections: liveSections,
           seo: liveSeo,
@@ -1469,7 +1284,8 @@ export function setupCmsRoutes(app: express.Express) {
           draftData: publishPayload,
           status: 'PUBLISHED',
           version: newVersion,
-          lastSavedBy: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin',
+          lastSavedBy: actor,
+          lastPublishError: null,
           publishedAt: now,
           updatedAt: now
         })
@@ -1480,33 +1296,78 @@ export function setupCmsRoutes(app: express.Express) {
       await db.insert(pageContentRevisions).values({
         pageSlug: slug,
         version: newVersion,
-        title: `${currentPage.title} - Version ${newVersion}`,
+        title: `${finalTitle} - Version ${newVersion}`,
         snapshotData: publishPayload,
         changeSummary: changeSummary || `Published version ${newVersion} via CMS Admin`,
-        author: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin',
+        author: actor,
         isPublished: true,
         createdAt: now
+      }).catch(e => console.warn('[CMS_REVISION_WARN]', e?.message || e));
+
+      // 3. Record in legacy publication_history + unified publishing_operations
+      await db.insert(publicationHistory).values({
+        targetType: 'page',
+        targetSlug: slug,
+        targetTitle: finalTitle,
+        action: 'PUBLISH',
+        fromStatus: currentPage.status || 'DRAFT',
+        toStatus: 'PUBLISHED',
+        version: newVersion,
+        success: true,
+        performedBy: actor,
+        details: changeSummary || `Published live version ${newVersion}`,
+      }).catch(e => console.warn('[PUB_HIST_WARN]', e?.message || e));
+
+      await recordPublishingOperation({
+        moduleType: 'page',
+        entityId: currentPage.id,
+        entitySlug: slug,
+        entityTitle: finalTitle,
+        action: 'PUBLISH',
+        status: 'PUBLISHED_TO_DATABASE',
+        fromStatus: currentPage.status || 'DRAFT',
+        requiresDeploy: false,
+        performedBy: req.dbUser?.email || actor,
       });
 
-      // 3. Log activity
+      // 4. Log activity
       await db.insert(cmsActivityLogs).values({
         module: 'PAGE_BUILDER',
         action: 'PUBLISH',
         recordId: String(currentPage.id),
-        recordTitle: `Page: ${currentPage.title} (${slug}) v${newVersion}`,
+        recordTitle: `Page: ${finalTitle} (${slug}) v${newVersion}`,
         performedBy: req.dbUser?.email || 'Admin',
-        details: `Published live version ${newVersion} with ${Array.isArray(liveSections) ? liveSections.length : 0} sections`
+        details: `Published live version ${newVersion} with ${liveSections.length} sections`
       }).catch(e => console.warn('[CMS_LOG]', e));
 
-      res.json({ success: true, page: updated[0], version: newVersion });
+      return sendPublishSuccess(res, {
+        page: updated[0],
+        version: newVersion,
+        publishStatus: 'PUBLISHED_TO_DATABASE',
+        message: `Published "${finalTitle}" (v${newVersion}) to Neon PostgreSQL database.`,
+      });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      await recordPublishingOperation({
+        moduleType: 'page',
+        entitySlug: slug,
+        entityTitle: `Page: ${slug}`,
+        action: 'PUBLISH',
+        status: 'DEPLOYMENT_FAILED',
+        errorCode: error?.code || 'PAGE_PUBLISH_ERROR',
+        errorMessage: error?.message || 'Unknown publish error',
+        performedBy: req.dbUser?.email || actor,
+      });
+      return sendPublishError(res, error);
     }
   });
 
   // 6. Unpublish Page
   app.post('/api/cms/pages/:slug/unpublish', requireStaffOrAdmin, async (req: any, res) => {
     try {
+      if (!hasActiveDatabase()) {
+        return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
+      }
+      await ensureCmsTables();
       const { slug } = req.params;
       const updated = await db.update(pageContents)
         .set({ status: 'UNPUBLISHED', updatedAt: new Date() })
@@ -1514,8 +1375,19 @@ export function setupCmsRoutes(app: express.Express) {
         .returning();
 
       if (updated.length === 0) {
-        return res.status(404).json({ error: `Page "${slug}" not found` });
+        return sendPublishError(res, `Page "${slug}" not found`, 404, 'PAGE_NOT_FOUND');
       }
+
+      await recordPublishingOperation({
+        moduleType: 'page',
+        entityId: updated[0].id,
+        entitySlug: slug,
+        entityTitle: updated[0].title,
+        action: 'UNPUBLISH',
+        status: 'DRAFT',
+        fromStatus: 'PUBLISHED',
+        performedBy: req.dbUser?.email || 'Admin',
+      });
 
       await db.insert(cmsActivityLogs).values({
         module: 'PAGE_BUILDER',
@@ -1526,9 +1398,9 @@ export function setupCmsRoutes(app: express.Express) {
         details: `Unpublished page ${slug}`
       }).catch(e => console.warn('[CMS_LOG]', e));
 
-      res.json({ success: true, page: updated[0] });
+      return sendPublishSuccess(res, { page: updated[0], message: `Page "${updated[0].title}" unpublished.` });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 

@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, integer, bigint, boolean, numeric, json } from 'drizzle-orm/pg-core';
+import { pgTable, serial, text, timestamp, integer, bigint, boolean, numeric, json, jsonb } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 
 // 1. Users table (Admin, Staff, Clients)
@@ -1173,12 +1173,26 @@ export const quoteRequestDocuments = pgTable('quote_request_documents', {
 export const sustainabilityContent = pgTable('sustainability_content', {
   id: serial('id').primaryKey(),
   title: text('title').notNull().default('Sustainability & Social Impact'),
+  eyebrow: text('eyebrow').default('ESG & Environmental Responsibility'),
   heroSubtitle: text('hero_subtitle').notNull().default('Building responsibly. Creating lasting value.'),
+  heroImage: text('hero_image'),
   introduction: text('introduction').notNull(),
   environmentalPolicy: text('environmental_policy'),
   safetyPolicy: text('safety_policy'),
   localEconomicCommitment: text('local_economic_commitment'),
   documents: json('documents'), // [{ title, fileUrl, docType, version }]
+  ctaTitle: text('cta_title'),
+  ctaSubtitle: text('cta_subtitle'),
+  ctaButtonLabel: text('cta_button_label'),
+  ctaButtonTarget: text('cta_button_target').default('request-a-quote'),
+  sectionVisibility: jsonb('section_visibility'),
+  seoConfig: jsonb('seo_config'),
+  draftPayload: jsonb('draft_payload'),
+  status: text('status').notNull().default('PUBLISHED'), // PUBLISHED, UNPUBLISHED, SCHEDULED
+  version: integer('version').notNull().default(1),
+  scheduledPublishAt: timestamp('scheduled_publish_at'),
+  publishedAt: timestamp('published_at'),
+  publishedBy: text('published_by'),
   updatedBy: text('updated_by'),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -1231,6 +1245,16 @@ export const impactMetrics = pgTable('impact_metrics', {
   updatedBy: text('updated_by'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const sustainabilityRevisions = pgTable('sustainability_revisions', {
+  id: serial('id').primaryKey(),
+  version: integer('version').notNull(),
+  snapshotJson: jsonb('snapshot_json').notNull(),
+  action: text('action').notNull().default('PUBLISH'),
+  changeSummary: text('change_summary'),
+  createdBy: text('created_by'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
 // =========================================================================

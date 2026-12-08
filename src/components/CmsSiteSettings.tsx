@@ -29,6 +29,7 @@ import { getCsrfHeaders } from '../lib/csrf.ts';
 import { getAuthToken } from '../lib/firebase.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
+import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
 import CmsMediaLibrary from './CmsMediaLibrary.tsx';
 
 export default function CmsSiteSettings() {
@@ -56,12 +57,12 @@ export default function CmsSiteSettings() {
         headers,
         credentials: 'include'
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && data.settings) {
-          setSettings(data.settings);
-          setLastSavedSnapshot(JSON.stringify(data.settings));
-        }
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && parsed.data?.settings) {
+        setSettings(parsed.data.settings);
+        setLastSavedSnapshot(JSON.stringify(parsed.data.settings));
+      } else if (!parsed.ok) {
+        setErrorMsg(parsed.message || 'Failed to load site settings');
       }
     } catch (err) {
       console.error('Failed to load site settings:', err);
@@ -121,15 +122,14 @@ export default function CmsSiteSettings() {
         body: JSON.stringify(settings)
       });
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Failed to update settings');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.message || 'Failed to update settings');
       }
 
-      const resData = await res.json();
-      if (resData.success) {
-        setSettings(resData.settings);
-        setLastSavedSnapshot(JSON.stringify(resData.settings));
+      if (parsed.data.settings) {
+        setSettings(parsed.data.settings);
+        setLastSavedSnapshot(JSON.stringify(parsed.data.settings));
         await refreshSettings();
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 3000);

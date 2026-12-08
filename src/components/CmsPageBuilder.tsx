@@ -32,6 +32,7 @@ import {
 import { PageContent, HeroSectionConfig, PageSection, SeoConfig, CmsRevision } from '../types.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
 import { getAuthToken } from '../lib/firebase.ts';
+import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
 import HeroVideoPlayer from './HeroVideoPlayer.tsx';
 import CmsMediaLibrary from './CmsMediaLibrary.tsx';
 import CmsRichTextEditor from './cms/CmsRichTextEditor.tsx';
@@ -165,11 +166,9 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
   const fetchPages = async () => {
     try {
       const res = await fetch('/api/cms/pages');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && Array.isArray(data.pages) && data.pages.length > 0) {
-          setPages(data.pages);
-        }
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && Array.isArray(parsed.data?.pages) && parsed.data.pages.length > 0) {
+        setPages(parsed.data.pages);
       }
     } catch (err) {
       console.error('Failed to fetch pages:', err);
@@ -182,16 +181,10 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
     setErrorBanner(null);
     try {
       const res = await fetch(`/api/cms/pages/${slug}?mode=draft`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          setPageData(data);
-          setLastSavedSnapshot(computeSnapshot(data));
-        } else {
-          const fallback = createDefaultPageContent(slug);
-          setPageData(fallback);
-          setLastSavedSnapshot(computeSnapshot(fallback));
-        }
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && parsed.data) {
+        setPageData(parsed.data);
+        setLastSavedSnapshot(computeSnapshot(parsed.data));
       } else {
         const fallback = createDefaultPageContent(slug);
         setPageData(fallback);
@@ -213,11 +206,9 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
     setLoadingRevisions(true);
     try {
       const res = await fetch(`/api/cms/pages/${slug}/revisions`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && Array.isArray(data.revisions)) {
-          setRevisions(data.revisions);
-        }
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && Array.isArray(parsed.data?.revisions)) {
+        setRevisions(parsed.data.revisions);
       }
     } catch (err) {
       console.error('Failed to load revisions:', err);
@@ -325,14 +316,10 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
         })
       });
 
-      const rawText = await res.text();
-      let data: any = {};
-      try {
-        data = JSON.parse(rawText);
-      } catch (_) {}
-
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || `Failed to publish changes (HTTP ${res.status})`);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      const data: any = parsed.data || {};
+      if (!parsed.ok) {
+        throw new Error(parsed.message || `Failed to publish changes (HTTP ${res.status})`);
       }
 
       const publishedPage = {
@@ -378,9 +365,9 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
         credentials: 'include',
         headers
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || `Failed to unpublish page (HTTP ${res.status})`);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok) {
+        throw new Error(parsed.message || `Failed to unpublish page (HTTP ${res.status})`);
       }
       setPageData(prev => (prev ? { ...prev, status: 'UNPUBLISHED' } : prev));
       setErrorBanner(null);
@@ -434,9 +421,9 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
           seo: template.seo
         })
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to create page draft');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok) {
+        throw new Error(parsed.message || 'Failed to create page draft');
       }
       setShowNewPageModal(false);
       setNewPageTitle('');
@@ -473,12 +460,12 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
         credentials: 'include',
         headers
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          fetchPageDetails(selectedSlug);
-          showToast('success', 'Revision snapshot restored into active draft.');
-        }
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok) {
+        fetchPageDetails(selectedSlug);
+        showToast('success', 'Revision snapshot restored into active draft.');
+      } else {
+        showToast('error', parsed.message || 'Failed to restore revision');
       }
     } catch (err) {
       showToast('error', 'Failed to restore revision');

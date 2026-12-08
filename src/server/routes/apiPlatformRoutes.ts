@@ -18,8 +18,27 @@ import { eq, desc, and, or, gt, sql } from 'drizzle-orm';
 import { requireAuth, requireAdmin } from '../../middleware/auth.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { getSiteSettings } from '../../db/ensureSiteSettings.ts';
+import { ensureApiPlatformTables } from '../../db/ensureApiPlatformTables.ts';
+import { escapeHtml, hasActiveDatabase } from '../publishingContract.ts';
 
 const router = express.Router();
+
+const PLAN_CODE_ALIASES: Record<string, string> = {
+  STARTER: 'STARTER_SANDBOX',
+  DEVELOPER_FREE: 'STARTER_SANDBOX',
+  PRO: 'PROFESSIONAL',
+  ENTERPRISE: 'ENTERPRISE_UNLIMITED',
+};
+
+// Automatically verify API Platform tables exist on first /api/v1/* request
+router.use(async (_req: Request, _res: Response, next: NextFunction) => {
+  try {
+    await ensureApiPlatformTables();
+  } catch (err) {
+    console.warn('[API_PLATFORM_MIDDLEWARE_ENSURE_WARN]', err);
+  }
+  next();
+});
 
 // =========================================================================
 // HELPER: Hash Secrets with SHA-256
@@ -44,6 +63,10 @@ export async function authenticateApiKey(req: Request, res: Response, next: Next
   }
 
   try {
+    await ensureApiPlatformTables();
+    if (!hasActiveDatabase()) {
+      return res.status(503).json({ error: 'Database unavailable to validate API credentials.' });
+    }
     const tokenHash = hashSecret(token);
     const [keyRecord] = await db
       .select()
@@ -173,6 +196,10 @@ export async function authenticateApiKey(req: Request, res: Response, next: Next
 // GET /api/v1/products — List all API products
 router.get('/products', async (req: Request, res: Response) => {
   try {
+    if (!hasActiveDatabase()) {
+      return res.json({ success: true, count: 0, products: [] });
+    }
+    await ensureApiPlatformTables();
     const products = await db.select().from(apiProducts).where(eq(apiProducts.enabled, true));
     return res.json({ success: true, count: products.length, products });
   } catch (err: any) {
@@ -183,6 +210,10 @@ router.get('/products', async (req: Request, res: Response) => {
 // GET /api/v1/products/:slug — Get single API product with documentation
 router.get('/products/:slug', async (req: Request, res: Response) => {
   try {
+    if (!hasActiveDatabase()) {
+      return res.status(404).json({ error: 'API product not found' });
+    }
+    await ensureApiPlatformTables();
     const [product] = await db.select().from(apiProducts).where(eq(apiProducts.slug, req.params.slug)).limit(1);
     if (!product) {
       return res.status(404).json({ error: 'API product not found' });
@@ -196,6 +227,10 @@ router.get('/products/:slug', async (req: Request, res: Response) => {
 // GET /api/v1/plans — List all paid subscription tiers (no free tier permitted)
 router.get('/plans', async (req: Request, res: Response) => {
   try {
+    if (!hasActiveDatabase()) {
+      return res.json({ success: true, count: 0, plans: [] });
+    }
+    await ensureApiPlatformTables();
     const rawPlans = await db.select().from(apiPlans).where(eq(apiPlans.active, true)).orderBy(apiPlans.displayOrder);
     const plans = rawPlans.map((p) => (p.price <= 0 ? { ...p, price: 9999, requiresApproval: true } : p));
     return res.json({ success: true, count: plans.length, plans });
@@ -272,8 +307,42 @@ router.post('/checkout/request-access', async (req: Request, res: Response) => {
       });
     }
 
-    // Verify Plan exists (and enforce non-zero paid fee)
-    const [plan] = await db.select().from(apiPlans).where(eq(apiPlans.code, planCode)).limit(1);
+    if (!hasActiveDatabase()) {
+      return res.status(503).json({
+        success: false,
+        code: 'DATABASE_UNAVAILABLE',
+        error: 'Database service is not configured yet. Please configure DATABASE_URL to submit API access requests.'
+      });
+    }
+
+    // Ensure api_plans & related tables exist before querying (self-heal if missing)
+    const rawPlanCode = String(planCode).trim().toUpperCase();
+    const mappedPlanCode = PLAN_CODE_ALIASES[rawPlanCode] || rawPlanCode;
+
+    const lookupPlan = async () => {
+      const [exact] = await db.select().from(apiPlans).where(eq(apiPlans.code, rawPlanCode)).limit(1);
+      if (exact) return exact;
+      if (mappedPlanCode !== rawPlanCode) {
+        const [aliased] = await db.select().from(apiPlans).where(eq(apiPlans.code, mappedPlanCode)).limit(1);
+        if (aliased) return aliased;
+      }
+      return undefined;
+    };
+
+    let plan;
+    try {
+      await ensureApiPlatformTables();
+      plan = await lookupPlan();
+    } catch (lookupErr: any) {
+      const pgCode = lookupErr?.code || lookupErr?.cause?.code;
+      if (pgCode === '42P01') {
+        await ensureApiPlatformTables(true);
+        plan = await lookupPlan();
+      } else {
+        throw lookupErr;
+      }
+    }
+
     if (!plan) {
       return res.status(400).json({ error: `Invalid plan code: ${planCode}` });
     }
@@ -339,20 +408,28 @@ router.post('/checkout/request-access', async (req: Request, res: Response) => {
       status: 'PENDING'
     });
 
-    // Dispatch SMTP Email Notification to Admin (kreboya603@gmail.com)
+    // Dispatch SMTP Email Notification to Admin
+    const safeDevName = escapeHtml(String(developerName));
+    const safeEmail = escapeHtml(String(contactEmail));
+    const safePhone = escapeHtml(String(contactPhone || 'Not provided'));
+    const safePlanName = escapeHtml(String(plan.name));
+    const safePlanCode = escapeHtml(String(plan.code));
+    const safePaymentMethod = escapeHtml(String(paymentMethod || 'N/A'));
+    const safeTxRef = escapeHtml(String(transactionReference || 'N/A'));
+
     const adminSubject = `[MADECC API Platform] New Developer Access Request (${requestId}) - ${plan.name}`;
-    const adminText = `A new API Platform access request has been submitted:\n\nDeveloper: ${developerName}\nEmail: ${contactEmail}\nPhone: ${contactPhone || 'N/A'}\nPlan: ${plan.name} (${plan.code})\nStatus: ${accessRequest.status}\nPayment Method: ${paymentMethod || 'Free'}\nTxn Ref: ${transactionReference || 'N/A'}`;
+    const adminText = `A new API Platform access request has been submitted:\n\nDeveloper: ${developerName}\nEmail: ${contactEmail}\nPhone: ${contactPhone || 'N/A'}\nPlan: ${plan.name} (${plan.code})\nStatus: ${accessRequest.status}\nPayment Method: ${paymentMethod || 'N/A'}\nTxn Ref: ${transactionReference || 'N/A'}`;
     const adminHtml = `
       <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
         <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 20px;">New Developer API Access Request</h2>
-        <p style="font-size: 14px;"><strong>Request ID:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${requestId}</span></p>
-        <p style="font-size: 14px;"><strong>Developer:</strong> ${developerName}</p>
-        <p style="font-size: 14px;"><strong>Email:</strong> <a href="mailto:${contactEmail}" style="color: #f59e0b;">${contactEmail}</a></p>
-        <p style="font-size: 14px;"><strong>Phone:</strong> ${contactPhone || 'Not provided'}</p>
-        <p style="font-size: 14px;"><strong>Plan:</strong> ${plan.name} (${plan.code})</p>
-        <p style="font-size: 14px;"><strong>Status:</strong> ${accessRequest.status}</p>
-        <p style="font-size: 14px;"><strong>Payment Method:</strong> ${paymentMethod || 'Free'}</p>
-        <p style="font-size: 14px;"><strong>Transaction Reference:</strong> ${transactionReference || 'N/A'}</p>
+        <p style="font-size: 14px;"><strong>Request ID:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${escapeHtml(requestId)}</span></p>
+        <p style="font-size: 14px;"><strong>Developer:</strong> ${safeDevName}</p>
+        <p style="font-size: 14px;"><strong>Email:</strong> <a href="mailto:${safeEmail}" style="color: #f59e0b;">${safeEmail}</a></p>
+        <p style="font-size: 14px;"><strong>Phone:</strong> ${safePhone}</p>
+        <p style="font-size: 14px;"><strong>Plan:</strong> ${safePlanName} (${safePlanCode})</p>
+        <p style="font-size: 14px;"><strong>Status:</strong> ${escapeHtml(accessRequest.status)}</p>
+        <p style="font-size: 14px;"><strong>Payment Method:</strong> ${safePaymentMethod}</p>
+        <p style="font-size: 14px;"><strong>Transaction Reference:</strong> ${safeTxRef}</p>
         <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
         <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP Developer Services &bull; Cameroon</p>
       </div>
@@ -368,18 +445,18 @@ router.post('/checkout/request-access', async (req: Request, res: Response) => {
       const devHtml = `
         <div style="font-family: Arial, sans-serif; color: #0f172a; max-width: 600px; margin: 0 auto; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #0f172a; margin-top: 0; font-size: 22px; border-bottom: 2px solid #f59e0b; padding-bottom: 10px;">MADECC API Platform</h2>
-          <p style="font-size: 15px;">Dear <strong>${developerName}</strong>,</p>
+          <p style="font-size: 15px;">Dear <strong>${safeDevName}</strong>,</p>
           <p style="font-size: 14px; color: #334155; line-height: 1.6;">Thank you for registering on the MADECC Civil Engineering API Platform. We have safely logged your access application.</p>
           <div style="background-color: #f8fafc; border-left: 4px solid #f59e0b; padding: 15px; margin: 15px 0;">
-            <p style="margin: 0 0 6px 0; font-size: 13px;"><strong>Request Reference:</strong> <span style="font-family: monospace; color: #d97706; font-weight: bold;">${requestId}</span></p>
-            <p style="margin: 0 0 6px 0; font-size: 13px;"><strong>Plan:</strong> ${plan.name} (${plan.code})</p>
-            <p style="margin: 0; font-size: 13px;"><strong>Status:</strong> ${accessRequest.status}</p>
+            <p style="margin: 0 0 6px 0; font-size: 13px;"><strong>Request Reference:</strong> <span style="font-family: monospace; color: #d97706; font-weight: bold;">${escapeHtml(requestId)}</span></p>
+            <p style="margin: 0 0 6px 0; font-size: 13px;"><strong>Plan:</strong> ${safePlanName} (${safePlanCode})</p>
+            <p style="margin: 0; font-size: 13px;"><strong>Status:</strong> ${escapeHtml(accessRequest.status)}</p>
           </div>
           <p style="font-size: 13px; color: #64748b; line-height: 1.5;">If you selected a paid tier, our billing team will verify your transaction reference and provision production credentials within 24 hours.</p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
             MADECC GROUP S.A.R.L. &bull; Developer Platform<br/>
-            Support: <a href="mailto:kreboya603@gmail.com" style="color: #f59e0b;">kreboya603@gmail.com</a> | Tel: +237 683 316 486
+            Tel: +237 683 316 486
           </p>
         </div>
       `;

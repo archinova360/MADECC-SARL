@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useToast } from './Toast.tsx';
 import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
+import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
 
 interface DeveloperPortalProps {
   onNavigateToTab?: (tab: string, state?: any) => void;
@@ -43,42 +44,42 @@ const PAID_FALLBACK_PLANS = [
     isPopular: false
   },
   {
-    code: 'STARTER',
-    name: 'Starter Architecture',
-    price: 25000,
+    code: 'PROFESSIONAL',
+    name: 'Professional API Plan',
+    price: 35000,
     currency: 'XAF',
     billingCycle: 'MONTHLY',
-    rateLimitPerMinute: 60,
-    monthlyQuota: 10000,
-    maxApiKeys: 2,
-    description: 'For civil engineering bureaus, quantity surveyors, and project estimators.',
-    features: ['10,000 requests / month', 'Rate limit: 60 req/min', 'Concrete, BOQ, Budget & Rebar APIs', '2 Active API Keys', 'OpenAPI 3.0.3 Spec Download'],
-    isPopular: false
-  },
-  {
-    code: 'PRO',
-    name: 'Professional Enterprise',
-    price: 75000,
-    currency: 'XAF',
-    billingCycle: 'MONTHLY',
-    rateLimitPerMinute: 120,
-    monthlyQuota: 50000,
+    rateLimitPerMinute: 180,
+    monthlyQuota: 25000,
     maxApiKeys: 5,
-    description: 'For contracting firms, real-estate platforms, and commercial ERP backends.',
-    features: ['50,000 requests / month', 'Rate limit: 120 req/min', 'All 6 Engineering & Cost APIs', '5 Active API Keys', 'Regional Material Price Feed', 'Priority SLA'],
+    description: 'Designed for engineering software developers, AEC SaaS builders, and construction consultants.',
+    features: ['25,000 requests / month', 'Rate limit: 180 req/min', '5 Production API Keys', 'Full EN 1992 Eurocode 2 Calculator', 'Real-time Material Cost Index'],
     isPopular: true
   },
   {
-    code: 'ENTERPRISE',
-    name: 'Enterprise High-Volume',
+    code: 'BUSINESS',
+    name: 'Business & Agency API',
+    price: 95000,
+    currency: 'XAF',
+    billingCycle: 'MONTHLY',
+    rateLimitPerMinute: 400,
+    monthlyQuota: 100000,
+    maxApiKeys: 15,
+    description: 'High-throughput platform for enterprise ERPs, contractor software, and multi-tenant portals.',
+    features: ['100,000 requests / month', 'Rate limit: 400 req/min', '15 Production API Keys', 'AI Drawing Takeoff & Auto-Quantities', 'Priority SLA'],
+    isPopular: false
+  },
+  {
+    code: 'ENTERPRISE_UNLIMITED',
+    name: 'Enterprise Unlimited API',
     price: 250000,
     currency: 'XAF',
     billingCycle: 'MONTHLY',
-    rateLimitPerMinute: 300,
+    rateLimitPerMinute: 1000,
     monthlyQuota: -1,
-    maxApiKeys: 25,
-    description: 'For nationwide infrastructure groups and multi-tenant construction portals.',
-    features: ['Unlimited Fair-Use Monthly Quota', 'Rate limit: 300+ req/min', 'Up to 25 Active API Keys', 'Custom Neon Rate Feed', 'Direct Engineering Support'],
+    maxApiKeys: 50,
+    description: 'Uncapped fair-use high-capacity infrastructure for commercial platforms, banks, and major institutions.',
+    features: ['Unlimited Fair-Use Monthly Quota', 'Rate limit: 1,000 req/min', 'Up to 50 API Keys & Webhooks', 'Custom Eurocode Customizations', '24/7 Dedicated Emergency SLA'],
     isPopular: false
   }
 ];
@@ -109,7 +110,7 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
   const [orangeNumbers, setOrangeNumbers] = useState<string[]>(['689115595', '640194505']);
   const [accountHolderName, setAccountHolderName] = useState<string>('Kasah Rodrick Reboya');
 
-  const [selectedPlanCode, setSelectedPlanCode] = useState<string>('PRO');
+  const [selectedPlanCode, setSelectedPlanCode] = useState<string>('PROFESSIONAL');
   const [selectedProductSlug, setSelectedProductSlug] = useState<string>('all-engineering-apis');
 
   // Interactive Endpoint Explorer State
@@ -400,13 +401,13 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
         })
       });
 
-      const data = await res.json();
-      if (res.ok) {
-        setCheckoutCompletedData(data);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && parsed.data) {
+        setCheckoutCompletedData(parsed.data);
         showToast('Paid API access request logged for admin payment verification.', 'success');
         setDevEmail(checkoutEmail.trim());
       } else {
-        showToast(data.error || 'Failed to submit payment request', 'error');
+        showToast(parsed.message || 'Failed to submit payment request', 'error');
       }
     } catch (err: any) {
       showToast(err.message || 'Error completing checkout', 'error');

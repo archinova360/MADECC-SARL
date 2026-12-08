@@ -1,5 +1,4 @@
-import { getAuthToken } from '../../lib/firebase.ts';
-import { getCsrfHeaders } from '../../lib/csrf.ts';
+import { safeApiJson } from '../../lib/safeApiFetch.ts';
 
 export const CMS_TIMEZONES = [
   'Africa/Douala',
@@ -28,43 +27,7 @@ export async function cmsFetch<T = any>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const method = (options.method || 'GET').toUpperCase();
-  const isWrite = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-
-  const [token, csrf] = await Promise.all([
-    getAuthToken().catch(() => null),
-    isWrite ? getCsrfHeaders().catch(() => ({})) : Promise.resolve({}),
-  ]);
-
-  const headers: Record<string, string> = {
-    ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
-    ...csrf,
-    ...((options.headers as Record<string, string>) || {}),
-  };
-
-  if (token && token !== 'null' && token !== 'undefined') {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-
-  const res = await fetch(url, {
-    ...options,
-    credentials: 'include',
-    headers,
-  });
-
-  const text = await res.text();
-  let data: any = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    data = { error: text || `HTTP ${res.status}` };
-  }
-
-  if (!res.ok) {
-    throw new Error(data?.error || data?.message || `Request failed (HTTP ${res.status})`);
-  }
-
-  return data as T;
+  return safeApiJson<T>(url, options);
 }
 
 export function getStatusBadgeClass(status?: string | null): string {

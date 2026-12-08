@@ -16,6 +16,10 @@ import { ensureCorporatePlatformTables } from '../db/ensureCorporatePlatformTabl
 import { ensureSecurityMonitoringTables } from '../db/ensureSecurityMonitoringTables.ts';
 import { ensureCmsTables } from '../db/ensureCmsTables.ts';
 import { ensureIntegrationsTables } from '../db/ensureIntegrationsTables.ts';
+import { ensurePublishingTables } from '../db/ensurePublishingTables.ts';
+import { ensureApiPlatformTables } from '../db/ensureApiPlatformTables.ts';
+import { ensureSustainabilityTables } from '../db/ensureSustainabilityTables.ts';
+import { mapPostgresError } from './publishingContract.ts';
 import { generateCsrfToken, validateCsrfToken } from './csrfService.ts';
 import { buildCorsHeadersForOrigin } from './corsOrigins.ts';
 import { createSecurityGateMiddleware } from './securityMonitorService.ts';
@@ -24,6 +28,7 @@ import { setupAuthRoutes } from './routes/authRoutes.ts';
 import { setupGeminiRoutes } from './routes/geminiRoutes.ts';
 import { setupUploadRoutes } from './routes/uploadRoutes.ts';
 import { setupCmsRoutes } from './routes/cmsRoutes.ts';
+import { setupEsgCmsRoutes } from './routes/esgCmsRoutes.ts';
 import { setupCalculatorRoutes } from './routes/calculatorRoutes.ts';
 import { setupQuotesRoutes } from './routes/quotesRoutes.ts';
 import { setupCrmRoutes } from './routes/crmRoutes.ts';
@@ -40,6 +45,8 @@ import { setupProDocStudioRoutes } from './routes/proDocStudioRoutes.ts';
 import { setupCorporateRoutes } from './routes/corporateRoutes.ts';
 import { setupSecurityRoutes } from './routes/securityRoutes.ts';
 import { setupIntegrationsRoutes } from './routes/integrationsRoutes.ts';
+import { setupPublishingHubRoutes } from './routes/publishingHubRoutes.ts';
+import { setupMarketplaceRoutes } from './routes/marketplaceRoutes.ts';
 import {
   setupCmsPublishingRoutes,
   generateDynamicSitemapXml,
@@ -69,6 +76,9 @@ export async function getApp(): Promise<express.Express> {
       await ensureCorporatePlatformTables();
       await ensureCmsTables();
       await ensureIntegrationsTables();
+      await ensurePublishingTables();
+      await ensureApiPlatformTables();
+      await ensureSustainabilityTables();
       if (!process.env.NETLIFY) {
         await seedDatabase();
       } else {
@@ -85,8 +95,17 @@ export async function getApp(): Promise<express.Express> {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(cookieParser());
-  app.use(express.json({ limit: '2mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '10mb',
+      verify: (req: any, _res, buf) => {
+        if (buf && buf.length > 0 && req.originalUrl?.includes('/webhooks/')) {
+          req.rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
+  app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
   // Baseline Security Headers (Preserves AI Studio iframe & Firebase Google OAuth popups)
   app.use((req, res, next) => {
@@ -130,11 +149,21 @@ export async function getApp(): Promise<express.Express> {
     next();
   });
 
-  // Security Gate & Threat Telemetry Middleware
+  // Security Gate & Dynamic Content No-Cache Headers (ensures newly published Neon DB edits show immediately!)
   app.use(['/api/admin', '/api/auth', '/api/cms/media', '/api/cloudinary-signature', '/api/upload', '/api/public/upload'], (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, private');
     next();
   });
+  app.use(
+    ['/api/cms', '/api/blogs', '/api/projects', '/api/services', '/api/banners', '/api/gallery', '/api/team', '/api/sales', '/api/site-settings', '/api/categories', '/api/public'],
+    (req, res, next) => {
+      if (req.method === 'GET' && !res.getHeader('Cache-Control')) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+      }
+      next();
+    }
+  );
   app.use(createSecurityGateMiddleware());
 
   // Dynamic sitemap.xml handler (Neon DB backed with public/ fallback)
@@ -366,6 +395,7 @@ export async function getApp(): Promise<express.Express> {
   setupGeminiRoutes(app);
   setupUploadRoutes(app);
   setupCmsPublishingRoutes(app);
+  setupEsgCmsRoutes(app);
   setupCmsRoutes(app);
   setupCalculatorRoutes(app);
   setupQuotesRoutes(app);
@@ -379,6 +409,8 @@ export async function getApp(): Promise<express.Express> {
   setupDocumentRoutes(app);
   setupOptimizerRoutes(app);
   setupSalesRoutes(app);
+  setupMarketplaceRoutes(app);
+  setupPublishingHubRoutes(app);
   setupProDocStudioRoutes(app);
   setupCorporateRoutes(app);
   setupSecurityRoutes(app);
@@ -400,25 +432,28 @@ export async function getApp(): Promise<express.Express> {
   // Global Error Handler for /api routes (Always outputs valid JSON, never HTML error pages)
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (req.originalUrl?.startsWith('/api') || req.path?.startsWith('/api') || req.url?.startsWith('/api')) {
-      console.error('[API_UNHANDLED_ERROR]', req.method, req.originalUrl, err);
+      console.error('[API_UNHANDLED_ERROR]', req.method, req.originalUrl, err?.type || err?.code || err?.message);
       if (res.headersSent) {
         return next(err);
       }
-      const status = typeof err.status === 'number' ? err.status : (typeof err.statusCode === 'number' ? err.statusCode : 500);
-      return res.status(status).json({
+      const mapped = mapPostgresError(err);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, private');
+      return res.status(mapped.status).json({
         success: false,
-        message: err.message || 'The requested operation could not be completed.',
-        error: err.name || 'INTERNAL_SERVER_ERROR',
+        code: mapped.code,
+        message: mapped.message,
+        error: mapped.message,
         data: null,
         errors: [
           {
-            code: err.code || 'SERVER_ERROR',
-            field: err.field || undefined,
-            message: err.message || 'An unexpected internal server error occurred'
-          }
+            code: mapped.code,
+            field: mapped.field || undefined,
+            message: mapped.message,
+          },
         ],
         path: req.originalUrl,
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
       });
     }
     next(err);

@@ -30,11 +30,39 @@ export function sanitizeRichHtml(input: unknown): string {
 }
 
 export function sanitizeCmsPagePayload(payload: any): any {
-  if (!payload || typeof payload !== 'object') return {};
-  const next = { ...payload };
+  if (!payload) return {};
+  let raw = payload;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+
+  const stripUndefined = (obj: Record<string, any>): Record<string, any> => {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== undefined && typeof v !== 'function' && typeof v !== 'symbol') {
+        out[k] = typeof v === 'number' && !Number.isFinite(v) ? null : v;
+      }
+    }
+    return out;
+  };
+
+  const next: Record<string, any> = stripUndefined(raw);
   const stripTags = (val: any) => (typeof val === 'string' ? val.replace(/[<>]/g, '').trim() : val);
-  if (next.heroConfig && typeof next.heroConfig === 'object') {
-    next.heroConfig = {
+
+  if (typeof next.heroConfig === 'string') {
+    try {
+      next.heroConfig = JSON.parse(next.heroConfig);
+    } catch {
+      next.heroConfig = {};
+    }
+  }
+  if (next.heroConfig && typeof next.heroConfig === 'object' && !Array.isArray(next.heroConfig)) {
+    next.heroConfig = stripUndefined({
       ...next.heroConfig,
       eyebrow: stripTags(next.heroConfig.eyebrow),
       title: stripTags(next.heroConfig.title),
@@ -42,25 +70,56 @@ export function sanitizeCmsPagePayload(payload: any): any {
       headline: stripTags(next.heroConfig.headline),
       subheadline: stripTags(next.heroConfig.subheadline),
       imageAlt: stripTags(next.heroConfig.imageAlt),
-      description: typeof next.heroConfig.description === 'string' ? sanitizeRichHtml(next.heroConfig.description) : next.heroConfig.description,
-    };
+      description:
+        typeof next.heroConfig.description === 'string'
+          ? sanitizeRichHtml(next.heroConfig.description)
+          : next.heroConfig.description,
+    });
+  }
+
+  if (typeof next.sections === 'string') {
+    try {
+      next.sections = JSON.parse(next.sections);
+    } catch {
+      next.sections = [];
+    }
   }
   if (Array.isArray(next.sections)) {
-    next.sections = next.sections.map((sec: any, idx: number) => ({
-      ...sec,
-      title: stripTags(sec.title) ?? '',
-      subtitle: stripTags(sec.subtitle) ?? '',
-      imageAlt: stripTags(sec.imageAlt),
-      caption: stripTags(sec.caption),
-      ctaText: stripTags(sec.ctaText),
-      ctaLink: typeof sec.ctaLink === 'string' ? sec.ctaLink.trim() : sec.ctaLink,
-      displayOrder: typeof sec.displayOrder === 'number' ? sec.displayOrder : idx + 1,
-      enabled: sec.enabled !== false,
-      content: typeof sec.content === 'string' ? sanitizeRichHtml(sec.content) : sec.content,
-      contentHtml: typeof sec.contentHtml === 'string' ? sanitizeRichHtml(sec.contentHtml) : sec.contentHtml,
-    }));
+    next.sections = next.sections
+      .filter((sec: any) => sec && typeof sec === 'object' && !Array.isArray(sec))
+      .map((sec: any, idx: number) =>
+        stripUndefined({
+          ...sec,
+          title: stripTags(sec.title) ?? '',
+          subtitle: stripTags(sec.subtitle) ?? '',
+          imageAlt: stripTags(sec.imageAlt),
+          caption: stripTags(sec.caption),
+          ctaText: stripTags(sec.ctaText),
+          ctaLink: typeof sec.ctaLink === 'string' ? sec.ctaLink.trim() : sec.ctaLink,
+          displayOrder: typeof sec.displayOrder === 'number' && Number.isFinite(sec.displayOrder) ? sec.displayOrder : idx + 1,
+          enabled: sec.enabled !== false,
+          content: typeof sec.content === 'string' ? sanitizeRichHtml(sec.content) : sec.content,
+          contentHtml: typeof sec.contentHtml === 'string' ? sanitizeRichHtml(sec.contentHtml) : sec.contentHtml,
+        })
+      );
   }
-  return next;
+
+  if (typeof next.seo === 'string') {
+    try {
+      next.seo = JSON.parse(next.seo);
+    } catch {
+      next.seo = {};
+    }
+  }
+  if (next.seo && typeof next.seo === 'object' && !Array.isArray(next.seo)) {
+    next.seo = stripUndefined(next.seo);
+  }
+
+  try {
+    return JSON.parse(JSON.stringify(next));
+  } catch {
+    return next;
+  }
 }
 
 /**

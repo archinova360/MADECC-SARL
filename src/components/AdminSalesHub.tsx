@@ -24,10 +24,20 @@ import {
   Layers,
   Check,
   X,
-  FileSpreadsheet
+  FileSpreadsheet,
+  BarChart3,
+  FolderTree,
+  Tag,
+  Key,
+  GitBranch,
+  Star,
+  LifeBuoy,
+  Settings
 } from 'lucide-react';
 import { useToast } from './Toast.tsx';
 import { getAuthToken } from '../lib/firebase.ts';
+import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
+import { AdminMarketplaceModules, MarketplaceSubSection } from './AdminMarketplaceModules.tsx';
 import {
   PUBLICATION_MAX_UPLOAD_BYTES,
   PublicationUploadProgress,
@@ -60,11 +70,26 @@ interface Product {
   publicationYear?: number;
   pagesCount?: number;
   language?: string;
-  status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+  status: 'DRAFT' | 'IN_REVIEW' | 'SCHEDULED' | 'PUBLISHED' | 'ARCHIVED';
   featured: boolean;
   tags?: string[];
   displayOrder: number;
   createdAt: string;
+  productType?: string;
+  version?: string;
+  changelog?: string;
+  compatibility?: string;
+  screenshots?: string[];
+  liveDemoUrl?: string;
+  licenceRequired?: boolean;
+  defaultLicenceType?: string;
+  updatePolicy?: string;
+  downloadLimit?: number;
+  fileSha256?: string;
+  scheduledPublishAt?: string;
+  salesCount?: number;
+  ratingAvg?: number;
+  ratingCount?: number;
 }
 
 interface Order {
@@ -135,7 +160,15 @@ const safeConfirm = (message: string): boolean => {
 
 export const AdminSalesHub: React.FC = () => {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'orders' | 'verification'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'orders' | 'verification' | MarketplaceSubSection>('overview');
+  const [marketplaceCategories, setMarketplaceCategories] = useState<string[]>([
+    'Civil Engineering Textbooks',
+    'Building Construction',
+    'Quantity Surveying & BOQ',
+    'Technical School & TVET',
+    'Eurocode & Standards',
+    'Educational Guides',
+  ]);
 
   // Metrics
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
@@ -192,9 +225,9 @@ export const AdminSalesHub: React.FC = () => {
         headers,
         credentials: 'include'
       });
-      const data = await res.json();
-      if (data.success && data.metrics) {
-        setMetrics(data.metrics);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && parsed.data?.metrics) {
+        setMetrics(parsed.data.metrics);
       }
     } catch (err) {
       console.error('Failed to load sales metrics:', err);
@@ -212,9 +245,9 @@ export const AdminSalesHub: React.FC = () => {
         headers,
         credentials: 'include'
       });
-      const data = await res.json();
-      if (data.success && Array.isArray(data.products)) {
-        setProducts(data.products);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && Array.isArray(parsed.data?.products)) {
+        setProducts(parsed.data.products);
       }
     } catch (err) {
       console.error('Failed to load products:', err);
@@ -237,9 +270,9 @@ export const AdminSalesHub: React.FC = () => {
         headers,
         credentials: 'include'
       });
-      const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
-        setOrders(data.orders);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && Array.isArray(parsed.data?.orders)) {
+        setOrders(parsed.data.orders);
       }
     } catch (err) {
       console.error('Failed to load orders:', err);
@@ -257,9 +290,9 @@ export const AdminSalesHub: React.FC = () => {
         headers,
         credentials: 'include'
       });
-      const data = await res.json();
-      if (data.success && Array.isArray(data.payments)) {
-        setPendingPayments(data.payments);
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && Array.isArray(parsed.data?.payments)) {
+        setPendingPayments(parsed.data.payments);
       }
     } catch (err) {
       console.error('Failed to load pending payments:', err);
@@ -268,11 +301,33 @@ export const AdminSalesHub: React.FC = () => {
     }
   };
 
+  const fetchMarketplaceCategories = async () => {
+    try {
+      const res = await fetch('/api/sales/marketplace/categories');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok && Array.isArray(parsed.data?.categories) && parsed.data.categories.length > 0) {
+        const names = parsed.data.categories.map((c: any) => String(c.name || '').trim()).filter(Boolean);
+        setMarketplaceCategories(Array.from(new Set([
+          ...names,
+          'Civil Engineering Textbooks',
+          'Building Construction',
+          'Quantity Surveying & BOQ',
+          'Technical School & TVET',
+          'Eurocode & Standards',
+          'Educational Guides',
+        ])));
+      }
+    } catch {
+      // keep default categories
+    }
+  };
+
   useEffect(() => {
     fetchMetrics();
     fetchProducts();
     fetchOrders();
     fetchPendingPayments();
+    fetchMarketplaceCategories();
   }, []);
 
   // Save / Update Product
@@ -299,16 +354,9 @@ export const AdminSalesHub: React.FC = () => {
         body: JSON.stringify(editingProduct)
       });
 
-      const rawText = await res.text();
-      let data: any = {};
-      try {
-        data = JSON.parse(rawText);
-      } catch (parseErr) {
-        throw new Error(`Server returned unexpected response (status ${res.status}). Could not save publication.`);
-      }
-
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to save product');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok) {
+        throw new Error(parsed.message || 'Failed to save product');
       }
 
       showToast(`Publication ${isEdit ? 'updated' : 'created'} successfully!`, 'success');
@@ -333,18 +381,13 @@ export const AdminSalesHub: React.FC = () => {
         headers,
         credentials: 'include'
       });
-      const rawText = await res.text();
-      let data: any = {};
-      try {
-        data = JSON.parse(rawText);
-      } catch (_) {}
-
-      if (res.ok && data.success) {
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok) {
         showToast('Publication deleted successfully.', 'success');
         fetchProducts();
         fetchMetrics();
       } else {
-        throw new Error(data.error || 'Failed to delete publication');
+        throw new Error(parsed.message || 'Failed to delete publication');
       }
     } catch (err: any) {
       showToast(err.message || 'Error deleting product', 'error');
@@ -474,12 +517,12 @@ export const AdminSalesHub: React.FC = () => {
         body: JSON.stringify({ action, rejectionReason: reason })
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Verification failed');
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (!parsed.ok) {
+        throw new Error(parsed.message || 'Verification failed');
       }
 
-      showToast(data.message || `Payment ${action === 'APPROVE' ? 'approved' : 'rejected'}.`, 'success');
+      showToast(parsed.data?.message || `Payment ${action === 'APPROVE' ? 'approved' : 'rejected'}.`, 'success');
       setRejectingPaymentId(null);
       setRejectionReasonInput('');
       fetchPendingPayments();
@@ -503,17 +546,19 @@ export const AdminSalesHub: React.FC = () => {
         credentials: 'include',
         body: JSON.stringify({ orderStatus: status, internalNotes: notes })
       });
-      const data = await res.json();
-      if (data.success) {
+      const parsed = await parseSafeJsonResponse<any>(res);
+      if (parsed.ok) {
         showToast('Order status updated.', 'success');
         fetchOrders();
         fetchMetrics();
         if (selectedOrder) {
           setSelectedOrder(prev => prev ? { ...prev, orderStatus: status as any } : null);
         }
+      } else {
+        showToast(parsed.message || 'Failed to update order status', 'error');
       }
     } catch (err: any) {
-      showToast('Failed to update order status', 'error');
+      showToast(err?.message || 'Failed to update order status', 'error');
     } finally {
       setUpdatingOrderStatus(false);
     }
@@ -603,17 +648,26 @@ export const AdminSalesHub: React.FC = () => {
       </div>
 
       {/* Tabs Bar */}
-      <div className="flex flex-wrap gap-2 p-1.5 rounded-xl bg-slate-950 border border-slate-800">
+      <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-slate-950 border border-slate-800">
         {[
-          { id: 'overview', label: 'Dashboard Overview', icon: DollarSign },
-          { id: 'products', label: `Publications Catalog (${products.length})`, icon: Package },
+          { id: 'overview', label: 'Overview', icon: DollarSign },
+          { id: 'products', label: `Catalog (${products.length})`, icon: Package },
           { id: 'orders', label: `Orders (${orders.length})`, icon: ShoppingCart },
-          { id: 'verification', label: `Payment Queue (${pendingPayments.length})`, icon: CheckCircle2 }
+          { id: 'verification', label: `Payment Queue (${pendingPayments.length})`, icon: CheckCircle2 },
+          { id: 'analytics', label: 'Revenue Reports', icon: BarChart3 },
+          { id: 'categories', label: 'Categories', icon: FolderTree },
+          { id: 'coupons', label: 'Coupons', icon: Tag },
+          { id: 'licenses', label: 'Licences', icon: Key },
+          { id: 'versions', label: 'Releases', icon: GitBranch },
+          { id: 'reviews', label: 'Reviews', icon: Star },
+          { id: 'support', label: 'Support & Refunds', icon: LifeBuoy },
+          { id: 'downloads', label: 'Download Logs', icon: Download },
+          { id: 'settings', label: 'Store & Tax', icon: Settings },
         ].map(t => (
           <button
             key={t.id}
             onClick={() => setActiveTab(t.id as any)}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
               activeTab === t.id
                 ? 'bg-amber-500 text-slate-950 shadow-md'
                 : 'text-slate-400 hover:text-white hover:bg-slate-900'
@@ -624,6 +678,20 @@ export const AdminSalesHub: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {/* EXTENDED MARKETPLACE ADMIN MODULES */}
+      {(['analytics', 'categories', 'coupons', 'licenses', 'versions', 'reviews', 'support', 'downloads', 'settings'] as const).includes(activeTab as any) && (
+        <AdminMarketplaceModules
+          section={activeTab as MarketplaceSubSection}
+          products={products.map(p => ({ id: p.id, title: p.title, version: p.version, sku: p.sku }))}
+          onToast={(type, message) => {
+            showToast(message, type);
+            if (activeTab === 'categories' && type === 'success') {
+              void fetchMarketplaceCategories();
+            }
+          }}
+        />
+      )}
 
       {/* SUBTAB 1: OVERVIEW METRICS */}
       {activeTab === 'overview' && (
@@ -953,14 +1021,24 @@ export const AdminSalesHub: React.FC = () => {
                       </td>
                       <td className="py-3 px-4 text-right">
                         <button
-                          onClick={() => {
-                            fetch(`/api/admin/sales/orders/${o.id}`, { headers: { 'Authorization': `Bearer ${localStorage.getItem('token') || ''}` } })
-                              .then(res => res.json())
-                              .then(data => {
-                                if (data.order) setSelectedOrder(data.order);
+                          onClick={async () => {
+                            try {
+                              const headers = await getAuthHeaders(false);
+                              const res = await fetch(`/api/admin/sales/orders/${o.id}`, {
+                                headers,
+                                credentials: 'include',
                               });
+                              const parsed = await parseSafeJsonResponse<any>(res);
+                              if (parsed.ok && parsed.data?.order) {
+                                setSelectedOrder(parsed.data.order);
+                              } else {
+                                showToast(parsed.message || 'Could not load order details.', 'error');
+                              }
+                            } catch (err: any) {
+                              showToast(err?.message || 'Could not load order details.', 'error');
+                            }
                           }}
-                          className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                          className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
                           title="View Order Details"
                         >
                           <Eye className="w-3.5 h-3.5" />
@@ -1197,12 +1275,12 @@ export const AdminSalesHub: React.FC = () => {
                     onChange={e => setEditingProduct({ ...editingProduct, category: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
                   >
-                    <option value="Civil Engineering Textbooks">Civil Engineering Textbooks</option>
-                    <option value="Building Construction">Building Construction</option>
-                    <option value="Quantity Surveying & BOQ">Quantity Surveying & BOQ</option>
-                    <option value="Technical School & TVET">Technical School & TVET</option>
-                    <option value="Eurocode & Standards">Eurocode & Standards</option>
-                    <option value="Educational Guides">Educational Guides</option>
+                    {marketplaceCategories.map(cat => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                    {editingProduct.category && !marketplaceCategories.includes(editingProduct.category) && (
+                      <option value={editingProduct.category}>{editingProduct.category}</option>
+                    )}
                   </select>
                 </div>
 
@@ -1289,7 +1367,7 @@ export const AdminSalesHub: React.FC = () => {
                       </span>
                       <input 
                         type="file" 
-                        accept=".pdf,.doc,.docx,.epub" 
+                        accept=".pdf,.doc,.docx,.epub,.zip,.rar,.gz,.json,.html,.php,.js,.ts,.tsx" 
                         onChange={handleProductDigitalFileUpload} 
                         className="hidden" 
                         disabled={uploadingDigitalFile}
@@ -1353,6 +1431,8 @@ export const AdminSalesHub: React.FC = () => {
                   >
                     <option value="PUBLISHED">PUBLISHED (Live in store)</option>
                     <option value="DRAFT">DRAFT (Hidden)</option>
+                    <option value="IN_REVIEW">IN_REVIEW (Pending approval)</option>
+                    <option value="SCHEDULED">SCHEDULED (Auto-publish on date)</option>
                     <option value="ARCHIVED">ARCHIVED</option>
                   </select>
                 </div>
@@ -1376,6 +1456,173 @@ export const AdminSalesHub: React.FC = () => {
                     onChange={e => setEditingProduct({ ...editingProduct, description: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white leading-relaxed"
                   />
+                </div>
+
+                {/* Digital Marketplace, Licensing & Scheduling Metadata */}
+                <div className="sm:col-span-2">
+                  <details className="rounded-2xl bg-slate-950 border border-slate-800 p-4">
+                    <summary className="text-xs font-mono font-bold text-amber-400 cursor-pointer select-none">
+                      Digital Marketplace, Licensing &amp; Scheduling Metadata (Optional)
+                    </summary>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Product Type</label>
+                        <select
+                          value={editingProduct.productType || 'DIGITAL_BOOK'}
+                          onChange={e => setEditingProduct({ ...editingProduct, productType: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+                        >
+                          <option value="DIGITAL_BOOK">Digital Book / Textbook / Manual</option>
+                          <option value="WEBSITE_TEMPLATE">Website Template / HTML5</option>
+                          <option value="WORDPRESS_THEME">WordPress Theme</option>
+                          <option value="WORDPRESS_PLUGIN">WordPress Plugin</option>
+                          <option value="BUILDER_TEMPLATE">Visual Site Builder Template</option>
+                          <option value="UI_COMPONENT">Reusable UI Component / Block</option>
+                          <option value="CODE_SCRIPT">PHP / React / Script Package</option>
+                          <option value="SOFTWARE_EXTENSION">Software Tool / Extension</option>
+                          <option value="BUSINESS_RESOURCE">Engineering BOQ / Spreadsheet / Kit</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Version</label>
+                        <input
+                          type="text"
+                          value={editingProduct.version || '1.0.0'}
+                          onChange={e => setEditingProduct({ ...editingProduct, version: e.target.value })}
+                          placeholder="1.0.0"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Compatibility</label>
+                        <input
+                          type="text"
+                          value={editingProduct.compatibility || ''}
+                          onChange={e => setEditingProduct({ ...editingProduct, compatibility: e.target.value })}
+                          placeholder="e.g. WordPress 6.5+, PHP 8.2, React 19, PDF Reader"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Live Demo / Preview URL</label>
+                        <input
+                          type="url"
+                          value={editingProduct.liveDemoUrl || ''}
+                          onChange={e => setEditingProduct({ ...editingProduct, liveDemoUrl: e.target.value })}
+                          placeholder="https://demo.example.com"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Update Policy</label>
+                        <input
+                          type="text"
+                          value={editingProduct.updatePolicy || '12 months free updates'}
+                          onChange={e => setEditingProduct({ ...editingProduct, updatePolicy: e.target.value })}
+                          placeholder="12 months free updates"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Download Limit per Order</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000}
+                          value={editingProduct.downloadLimit ?? 5}
+                          onChange={e => setEditingProduct({ ...editingProduct, downloadLimit: parseInt(e.target.value, 10) || 5 })}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-2">
+                        <input
+                          id="licence-required-toggle"
+                          type="checkbox"
+                          checked={Boolean(editingProduct.licenceRequired)}
+                          onChange={e => setEditingProduct({
+                            ...editingProduct,
+                            licenceRequired: e.target.checked,
+                            defaultLicenceType: e.target.checked
+                              ? (editingProduct.defaultLicenceType && editingProduct.defaultLicenceType !== 'NONE' ? editingProduct.defaultLicenceType : 'SINGLE_SITE')
+                              : 'NONE',
+                          })}
+                          className="rounded border-slate-700 bg-slate-900 text-amber-500"
+                        />
+                        <label htmlFor="licence-required-toggle" className="text-xs text-slate-300 font-mono">
+                          Auto-issue Licence Key on verified payment
+                        </label>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Default Licence Tier</label>
+                        <select
+                          value={editingProduct.defaultLicenceType || 'NONE'}
+                          onChange={e => setEditingProduct({ ...editingProduct, defaultLicenceType: e.target.value })}
+                          disabled={!editingProduct.licenceRequired}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-white disabled:opacity-40"
+                        >
+                          <option value="NONE">NONE</option>
+                          <option value="SINGLE_SITE">SINGLE_SITE (1 domain)</option>
+                          <option value="MULTI_SITE">MULTI_SITE (5 domains)</option>
+                          <option value="EXTENDED">EXTENDED (25 domains)</option>
+                          <option value="AGENCY">AGENCY (Unlimited / 100)</option>
+                          <option value="LIFETIME">LIFETIME</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Scheduled Publish Date (for SCHEDULED)</label>
+                        <input
+                          type="datetime-local"
+                          value={editingProduct.scheduledPublishAt ? String(editingProduct.scheduledPublishAt).slice(0, 16) : ''}
+                          onChange={e => setEditingProduct({ ...editingProduct, scheduledPublishAt: e.target.value ? new Date(e.target.value).toISOString() : undefined })}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">File SHA-256 Checksum (Optional)</label>
+                        <input
+                          type="text"
+                          value={editingProduct.fileSha256 || ''}
+                          onChange={e => setEditingProduct({ ...editingProduct, fileSha256: e.target.value.trim() })}
+                          placeholder="64-character hex checksum"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Screenshot URLs (one per line or comma-separated)</label>
+                        <textarea
+                          rows={2}
+                          value={Array.isArray(editingProduct.screenshots) ? editingProduct.screenshots.join('\n') : ''}
+                          onChange={e => setEditingProduct({
+                            ...editingProduct,
+                            screenshots: e.target.value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean),
+                          })}
+                          placeholder="https://.../screen-1.png"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">Changelog / Release Notes</label>
+                        <textarea
+                          rows={2}
+                          value={editingProduct.changelog || ''}
+                          onChange={e => setEditingProduct({ ...editingProduct, changelog: e.target.value })}
+                          placeholder="v1.0.0 — Initial verified release"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+                        />
+                      </div>
+                    </div>
+                  </details>
                 </div>
               </div>
 

@@ -83,10 +83,12 @@ import {
   FileDown,
   Smartphone,
   Compass,
-  Lock
+  Lock,
+  Rocket
 } from 'lucide-react';
 import AdminSalesHub from './AdminSalesHub.tsx';
 import AdminAuthorizedStaffEmails from './AdminAuthorizedStaffEmails.tsx';
+import { AdminPublishingControlCenter } from './AdminPublishingControlCenter.tsx';
 import { 
   User, 
   Project, 
@@ -2220,6 +2222,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       title: '08. Website Content Manager',
       icon: Globe,
       items: [
+        { id: 'publishing-control-center', label: 'Publishing & Netlify Deploy Hub', icon: Rocket },
         { id: 'cms-overview', label: 'Website Content Overview', icon: Globe },
         { id: 'cms-pages', label: 'Pages & Sections Studio', icon: Globe },
         { id: 'universal-builder', label: 'Visual Site Builder & Exporter', icon: LayoutDashboard },
@@ -3412,6 +3415,11 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         {/* QUOTE REQUESTS & LEADS MANAGEMENT */}
         {activeAdminTab === 'quote-requests' && (
           <AdminQuoteRequests />
+        )}
+
+        {/* CENTRALIZED PUBLISHING & NETLIFY DEPLOYMENT HUB */}
+        {activeAdminTab === 'publishing-control-center' && (
+          <AdminPublishingControlCenter onNavigateTab={(tabId) => setActiveAdminTab(tabId)} />
         )}
 
         {/* WEBSITE MANAGEMENT — 16-SECTION CMS SUITE */}

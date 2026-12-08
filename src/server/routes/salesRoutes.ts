@@ -28,72 +28,202 @@ import {
   isValidPublicationFileId,
   streamPublicationFileToResponse,
 } from '../publicationUploadService.ts';
+import { getOrInitPool } from '../../db/index.ts';
+import {
+  hasActiveDatabase,
+  normalizeJsonField,
+  normalizeStringArray,
+  parseOptionalTimestamp,
+  parseSafeInt,
+} from '../publishingContract.ts';
+import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
+import {
+  evaluateCouponCode,
+  getMarketplaceStoreSettings,
+  issueLicensesAndCountSalesForVerifiedOrder,
+} from './marketplaceRoutes.ts';
+
+function stripPrivateProductFields(row: any) {
+  if (!row || typeof row !== 'object') return row;
+  const { digitalFileUrl: _d1, digital_file_url: _d2, ...safe } = row;
+  return {
+    ...safe,
+    productType: row.productType ?? row.product_type ?? 'DIGITAL_BOOK',
+    version: row.version ?? '1.0.0',
+    changelog: row.changelog ?? null,
+    compatibility: row.compatibility ?? null,
+    techSpecs: row.techSpecs ?? row.tech_specs ?? {},
+    screenshots: Array.isArray(row.screenshots) ? row.screenshots : [],
+    liveDemoUrl: row.liveDemoUrl ?? row.live_demo_url ?? null,
+    licenceRequired: Boolean(row.licenceRequired ?? row.licence_required ?? false),
+    defaultLicenceType: row.defaultLicenceType ?? row.default_licence_type ?? 'NONE',
+    licenceOptions: Array.isArray(row.licenceOptions ?? row.licence_options)
+      ? (row.licenceOptions ?? row.licence_options)
+      : [],
+    updatePolicy: row.updatePolicy ?? row.update_policy ?? '12 months free updates',
+    downloadLimit: Number(row.downloadLimit ?? row.download_limit ?? 5),
+    fileSha256: row.fileSha256 ?? row.file_sha256 ?? null,
+    salesCount: Number(row.salesCount ?? row.sales_count ?? 0),
+    ratingAvg: Number(row.ratingAvg ?? row.rating_avg ?? 0),
+    ratingCount: Number(row.ratingCount ?? row.rating_count ?? 0),
+    hasDigitalPackage: Boolean(row.digitalFileUrl || row.digital_file_url || row.digitalFileName || row.digital_file_name),
+  };
+}
+
+function mapRawDbProduct(r: any, includePrivateUrl = false) {
+  const mapped: any = {
+    id: r.id,
+    sku: r.sku,
+    title: r.title,
+    slug: r.slug,
+    description: r.description,
+    shortDescription: r.short_description,
+    category: r.category,
+    yearLevel: r.year_level,
+    subject: r.subject,
+    format: r.format,
+    price: Number(r.price || 0),
+    compareAtPrice: r.compare_at_price !== null && r.compare_at_price !== undefined ? Number(r.compare_at_price) : null,
+    coverImage: r.cover_image,
+    previewPdfUrl: r.preview_pdf_url,
+    digitalFileName: r.digital_file_name,
+    digitalFileSizeMb: r.digital_file_size_mb,
+    stockQuantity: r.stock_quantity,
+    trackInventory: Boolean(r.track_inventory),
+    isbn: r.isbn,
+    author: r.author,
+    publisher: r.publisher,
+    publicationYear: r.publication_year,
+    pagesCount: r.pages_count,
+    language: r.language,
+    status: r.status,
+    featured: Boolean(r.featured),
+    tags: Array.isArray(r.tags) ? r.tags : [],
+    displayOrder: Number(r.display_order || 1),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    productType: r.product_type || 'DIGITAL_BOOK',
+    version: r.version || '1.0.0',
+    changelog: r.changelog || null,
+    compatibility: r.compatibility || null,
+    techSpecs: r.tech_specs && typeof r.tech_specs === 'object' ? r.tech_specs : {},
+    screenshots: Array.isArray(r.screenshots) ? r.screenshots : [],
+    liveDemoUrl: r.live_demo_url || null,
+    licenceRequired: Boolean(r.licence_required),
+    defaultLicenceType: r.default_licence_type || 'NONE',
+    licenceOptions: Array.isArray(r.licence_options) ? r.licence_options : [],
+    updatePolicy: r.update_policy || '12 months free updates',
+    downloadLimit: Number(r.download_limit || 5),
+    fileSha256: r.file_sha256 || null,
+    reviewStatus: r.review_status || 'APPROVED',
+    scheduledPublishAt: r.scheduled_publish_at || null,
+    publishedAt: r.published_at || null,
+    publishedBy: r.published_by || null,
+    salesCount: Number(r.sales_count || 0),
+    ratingAvg: Number(r.rating_avg || 0),
+    ratingCount: Number(r.rating_count || 0),
+    hasDigitalPackage: Boolean(r.digital_file_url || r.digital_file_name),
+  };
+  if (includePrivateUrl) {
+    mapped.digitalFileUrl = r.digital_file_url || null;
+  }
+  return mapped;
+}
 
 export function setupSalesRoutes(app: express.Express) {
   // =========================================================================
   // 1. PUBLIC PRODUCT CATALOGUE
   // =========================================================================
 
-  // List published products with search, filtering, and sorting
+  // List published products with search, filtering, and sorting (NEVER exposes digitalFileUrl!)
   app.get('/api/sales/products', async (req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       const search = ((req.query.search as string) || '').trim().toLowerCase();
       const category = (req.query.category as string) || '';
+      const productType = (req.query.productType as string) || '';
       const yearLevel = (req.query.yearLevel as string) || '';
       const subject = (req.query.subject as string) || '';
       const format = (req.query.format as string) || '';
-      const sort = (req.query.sort as string) || 'featured'; // 'featured', 'price-asc', 'price-desc', 'newest', 'title'
-      const page = Math.max(1, parseInt((req.query.page as string) || '1', 10));
-      const limit = Math.min(50, Math.max(1, parseInt((req.query.limit as string) || '12', 10)));
+      const featuredOnly = req.query.featured === 'true';
+      const minPrice = req.query.minPrice !== undefined && req.query.minPrice !== '' ? Number(req.query.minPrice) : null;
+      const maxPrice = req.query.maxPrice !== undefined && req.query.maxPrice !== '' ? Number(req.query.maxPrice) : null;
+      const sort = (req.query.sort as string) || 'featured';
+      const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
+      const limit = Math.min(50, Math.max(1, parseInt((req.query.limit as string) || '12', 10) || 12));
       const offset = (page - 1) * limit;
 
-      if (!db) {
-        return res.json({ success: true, products: [], total: 0, page, pages: 0 });
+      const activePool = getOrInitPool();
+      if (!activePool) {
+        return res.json({ success: true, products: [], total: 0, page, limit, pages: 0 });
       }
 
-      let conditions: any[] = [eq(salesProducts.status, 'PUBLISHED')];
+      await ensureSalesTables();
+      // Auto-publish any due SCHEDULED products
+      await activePool
+        .query(
+          `UPDATE sales_products
+           SET status = 'PUBLISHED', published_at = COALESCE(published_at, now()), scheduled_publish_at = NULL, updated_at = now()
+           WHERE status = 'SCHEDULED' AND scheduled_publish_at IS NOT NULL AND scheduled_publish_at <= now()`
+        )
+        .catch(() => {});
+
+      const rawRes = await activePool.query(`SELECT * FROM sales_products WHERE status = 'PUBLISHED'`);
+      let allProducts = rawRes.rows.map((r: any) => mapRawDbProduct(r, false));
 
       if (category && category !== 'ALL') {
-        conditions.push(eq(salesProducts.category, category));
+        allProducts = allProducts.filter((p: any) => String(p.category || '').toLowerCase() === category.toLowerCase());
       }
-
+      if (productType && productType !== 'ALL') {
+        allProducts = allProducts.filter((p: any) => String(p.productType || '').toUpperCase() === productType.toUpperCase());
+      }
       if (yearLevel && yearLevel !== 'ALL') {
-        conditions.push(eq(salesProducts.yearLevel, yearLevel));
+        allProducts = allProducts.filter((p: any) => p.yearLevel === yearLevel);
       }
-
       if (subject && subject !== 'ALL') {
-        conditions.push(eq(salesProducts.subject, subject));
+        allProducts = allProducts.filter((p: any) => p.subject === subject);
       }
-
       if (format && format !== 'ALL') {
-        conditions.push(eq(salesProducts.format, format));
+        allProducts = allProducts.filter((p: any) => p.format === format);
+      }
+      if (featuredOnly) {
+        allProducts = allProducts.filter((p: any) => p.featured);
+      }
+      if (minPrice !== null && Number.isFinite(minPrice)) {
+        allProducts = allProducts.filter((p: any) => p.price >= minPrice);
+      }
+      if (maxPrice !== null && Number.isFinite(maxPrice)) {
+        allProducts = allProducts.filter((p: any) => p.price <= maxPrice);
       }
 
-      let allProducts = await db.select().from(salesProducts).where(and(...conditions));
-
-      // Client-search filter for rich multi-field matching
       if (search) {
-        allProducts = allProducts.filter((p: any) => 
+        allProducts = allProducts.filter((p: any) =>
           p.title?.toLowerCase().includes(search) ||
           p.description?.toLowerCase().includes(search) ||
           p.shortDescription?.toLowerCase().includes(search) ||
+          p.category?.toLowerCase().includes(search) ||
           p.author?.toLowerCase().includes(search) ||
+          p.compatibility?.toLowerCase().includes(search) ||
           p.sku?.toLowerCase().includes(search) ||
-          p.isbn?.toLowerCase().includes(search)
+          p.isbn?.toLowerCase().includes(search) ||
+          (Array.isArray(p.tags) && p.tags.some((t: any) => String(t).toLowerCase().includes(search)))
         );
       }
 
-      // Sorting
       if (sort === 'price-asc') {
         allProducts.sort((a: any, b: any) => a.price - b.price);
       } else if (sort === 'price-desc') {
         allProducts.sort((a: any, b: any) => b.price - a.price);
       } else if (sort === 'newest') {
         allProducts.sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      } else if (sort === 'bestselling') {
+        // Strictly ordered by REAL verified salesCount from VERIFIED_PAID orders!
+        allProducts.sort((a: any, b: any) => (b.salesCount - a.salesCount) || (b.featured ? 1 : 0) - (a.featured ? 1 : 0));
+      } else if (sort === 'rating') {
+        allProducts.sort((a: any, b: any) => (b.ratingAvg - a.ratingAvg) || (b.ratingCount - a.ratingCount));
       } else if (sort === 'title') {
         allProducts.sort((a: any, b: any) => a.title.localeCompare(b.title));
       } else {
-        // Featured then display order
         allProducts.sort((a: any, b: any) => {
           if (a.featured && !b.featured) return -1;
           if (!a.featured && b.featured) return 1;
@@ -102,7 +232,7 @@ export function setupSalesRoutes(app: express.Express) {
       }
 
       const total = allProducts.length;
-      const paginated = allProducts.slice(offset, offset + limit);
+      const paginated = allProducts.slice(offset, offset + limit).map(stripPrivateProductFields);
 
       res.json({
         success: true,
@@ -119,19 +249,28 @@ export function setupSalesRoutes(app: express.Express) {
   });
 
   // Get distinct categories, year levels, and subjects
-  app.get('/api/sales/categories', async (req, res) => {
+  app.get('/api/sales/categories', async (_req, res) => {
     try {
-      if (!db) return res.json({ success: true, categories: [], yearLevels: [], subjects: [] });
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const activePool = getOrInitPool();
+      if (!activePool) {
+        return res.json({ success: true, categories: [], yearLevels: [], subjects: [] });
+      }
+      await ensureSalesTables();
 
-      const products = await db.select({
-        category: salesProducts.category,
-        yearLevel: salesProducts.yearLevel,
-        subject: salesProducts.subject
-      }).from(salesProducts).where(eq(salesProducts.status, 'PUBLISHED'));
+      const [prodRes, mcRes] = await Promise.all([
+        activePool.query(`SELECT category, year_level, subject FROM sales_products WHERE status = 'PUBLISHED'`),
+        activePool.query(`SELECT name FROM marketplace_categories WHERE is_active = TRUE ORDER BY display_order ASC`).catch(() => ({ rows: [] })),
+      ]);
 
-      const categories = Array.from(new Set(products.map((p: any) => p.category).filter(Boolean)));
-      const yearLevels = Array.from(new Set(products.map((p: any) => p.yearLevel).filter(Boolean)));
-      const subjects = Array.from(new Set(products.map((p: any) => p.subject).filter(Boolean)));
+      const categories = Array.from(
+        new Set([
+          ...prodRes.rows.map((p: any) => p.category).filter(Boolean),
+          ...mcRes.rows.map((c: any) => c.name).filter(Boolean),
+        ])
+      );
+      const yearLevels = Array.from(new Set(prodRes.rows.map((p: any) => p.year_level).filter(Boolean)));
+      const subjects = Array.from(new Set(prodRes.rows.map((p: any) => p.subject).filter(Boolean)));
 
       res.json({
         success: true,
@@ -144,28 +283,37 @@ export function setupSalesRoutes(app: express.Express) {
     }
   });
 
-  // Single Product Details
+  // Single Product Details (ONLY published products publicly; NEVER returns digitalFileUrl)
   app.get('/api/sales/products/:slugOrId', async (req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const activePool = getOrInitPool();
+      if (!activePool) {
+        return res.status(404).json({ success: false, error: 'Product not found' });
+      }
+      await ensureSalesTables();
       const { slugOrId } = req.params;
       const isNumeric = /^\d+$/.test(slugOrId);
 
-      let productQuery;
-      if (isNumeric) {
-        productQuery = await db.select().from(salesProducts).where(eq(salesProducts.id, parseInt(slugOrId, 10))).limit(1);
-      } else {
-        productQuery = await db.select().from(salesProducts).where(eq(salesProducts.slug, slugOrId)).limit(1);
-      }
+      const q = isNumeric
+        ? await activePool.query(`SELECT * FROM sales_products WHERE id = $1 AND status = 'PUBLISHED' LIMIT 1`, [parseInt(slugOrId, 10)])
+        : await activePool.query(`SELECT * FROM sales_products WHERE slug = $1 AND status = 'PUBLISHED' LIMIT 1`, [slugOrId]);
 
-      if (productQuery.length === 0) {
+      if (q.rows.length === 0) {
         return res.status(404).json({ success: false, error: 'Product not found' });
       }
 
-      const product = productQuery[0];
-      // Hide sensitive private file url from public view
-      const { digitalFileUrl, ...safeProduct } = product;
+      const safeProduct = mapRawDbProduct(q.rows[0], false);
+      const relatedRes = await activePool.query(
+        `SELECT * FROM sales_products WHERE status = 'PUBLISHED' AND id <> $1 AND category = $2 ORDER BY featured DESC, sales_count DESC LIMIT 4`,
+        [safeProduct.id, safeProduct.category]
+      );
 
-      res.json({ success: true, product: safeProduct });
+      res.json({
+        success: true,
+        product: safeProduct,
+        relatedProducts: relatedRes.rows.map((r: any) => mapRawDbProduct(r, false)),
+      });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
     }
@@ -252,12 +400,34 @@ export function setupSalesRoutes(app: express.Express) {
         }
       }
 
-      const calculatedGrandTotal = calculatedSubtotal + calculatedDeliveryFee;
+      // Server-authoritative coupon & tax evaluation
+      const couponCodeRaw = typeof req.body?.couponCode === 'string' ? req.body.couponCode.trim() : '';
+      let appliedCouponCode: string | null = null;
+      let appliedDiscount = 0;
+      if (couponCodeRaw) {
+        const cartCategories = dbProducts.map((p: any) => p.category).filter(Boolean);
+        const evalRes = await evaluateCouponCode({
+          code: couponCodeRaw,
+          subtotalXaf: calculatedSubtotal,
+          categories: cartCategories,
+        });
+        if (!evalRes.valid) {
+          return res.status(400).json({ success: false, error: evalRes.message });
+        }
+        appliedCouponCode = evalRes.code;
+        appliedDiscount = evalRes.discountAmount;
+      }
+
+      const marketSettings = await getMarketplaceStoreSettings();
+      const taxRatePercent = Math.max(0, Math.min(50, Number(marketSettings.taxRatePercent || 0)));
+      const taxableBase = Math.max(0, calculatedSubtotal - appliedDiscount);
+      const calculatedTaxAmount = taxRatePercent > 0 ? Math.round((taxableBase * taxRatePercent) / 100) : 0;
+      const calculatedGrandTotal = Math.max(0, taxableBase + calculatedTaxAmount + calculatedDeliveryFee);
       const isFreeOrder = calculatedGrandTotal === 0;
 
       // Unique human-readable order reference and cryptographic access token
       const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-      const orderReference = `KRR-ORD-2026-${randomSuffix}`;
+      const orderReference = `KRR-ORD-${new Date().getFullYear()}-${randomSuffix}`;
       const accessToken = `krr_token_${crypto.randomBytes(16).toString('hex')}`;
 
       // Insert order in database (Free items are automatically verified and completed)
@@ -273,7 +443,7 @@ export function setupSalesRoutes(app: express.Express) {
         deliveryMethod: selectedDelivery,
         subtotal: calculatedSubtotal,
         deliveryFee: calculatedDeliveryFee,
-        taxAmount: 0,
+        taxAmount: calculatedTaxAmount,
         grandTotal: calculatedGrandTotal,
         currency: 'XAF',
         orderStatus: isFreeOrder ? 'COMPLETED' : 'PENDING',
@@ -282,10 +452,24 @@ export function setupSalesRoutes(app: express.Express) {
       }).returning();
 
       const newOrder = insertedOrder[0];
+      const activePool = getOrInitPool();
+      if (activePool && (appliedCouponCode || appliedDiscount > 0)) {
+        await activePool.query(
+          `UPDATE sales_orders SET coupon_code = $1, discount_amount = $2, payment_provider = $3 WHERE id = $4`,
+          [appliedCouponCode, appliedDiscount, paymentMethod || 'MTN_MOMO', newOrder.id]
+        ).catch(() => {});
+        if (appliedCouponCode) {
+          await activePool.query(
+            `UPDATE marketplace_coupons SET used_count = used_count + 1 WHERE UPPER(code) = UPPER($1)`,
+            [appliedCouponCode]
+          ).catch(() => {});
+        }
+      }
 
       // Insert line items
       for (const item of validatedLineItems) {
-        await db.insert(salesOrderItems).values({
+        const cartMatch = items.find((ci: any) => Number(ci.productId) === item.productId);
+        const insItem = await db.insert(salesOrderItems).values({
           orderId: newOrder.id,
           productId: item.productId,
           productTitle: item.productTitle,
@@ -295,7 +479,19 @@ export function setupSalesRoutes(app: express.Express) {
           quantity: item.quantity,
           totalPrice: item.totalPrice,
           digitalFileUrl: item.digitalFileUrl
-        });
+        }).returning();
+        if (activePool && insItem[0]?.id && cartMatch?.licenceType) {
+          await activePool.query(
+            `UPDATE sales_order_items SET licence_type = $1 WHERE id = $2`,
+            [String(cartMatch.licenceType).toUpperCase().slice(0, 32), insItem[0].id]
+          ).catch(() => {});
+        }
+      }
+
+      if (isFreeOrder) {
+        await issueLicensesAndCountSalesForVerifiedOrder(newOrder.id).catch((e) =>
+          console.warn('[FREE_ORDER_LICENSE_WARN]', e?.message || e)
+        );
       }
 
       // Fetch payment instructions from site settings
@@ -552,9 +748,15 @@ export function setupSalesRoutes(app: express.Express) {
         customerNotified: true
       }).where(eq(salesPayments.orderId, order.id));
 
+      const issuedLicenses = await issueLicensesAndCountSalesForVerifiedOrder(order.id).catch((e) => {
+        console.warn('[FAST_UNLOCK_LICENSE_WARN]', e?.message || e);
+        return [];
+      });
+
       res.json({
         success: true,
-        message: `Order ${orderRef} approved & unlocked. Digital textbook downloads are now active.`,
+        message: `Order ${orderRef} approved & unlocked.${issuedLicenses.length > 0 ? ` ${issuedLicenses.length} licence key(s) generated.` : ''}`,
+        issuedLicensesCount: issuedLicenses.length,
         order: {
           ...order,
           paymentStatus: 'VERIFIED_PAID',
@@ -649,6 +851,36 @@ export function setupSalesRoutes(app: express.Express) {
 
       if (!digitalUrl) {
         return res.status(404).json({ success: false, error: 'No digital file is associated with this product' });
+      }
+
+      // Enforce per-order download limit for non-admin customers
+      if (!isVerifiedAdmin) {
+        const activePool = getOrInitPool();
+        let downloadLimit = 5;
+        if (activePool) {
+          try {
+            const limRes = await activePool.query(
+              `SELECT COALESCE(oi.download_limit, p.download_limit, 5)::int AS lim
+               FROM sales_order_items oi
+               LEFT JOIN sales_products p ON p.id = oi.product_id
+               WHERE oi.id = $1 LIMIT 1`,
+              [item.id]
+            );
+            if (limRes.rows.length > 0 && limRes.rows[0].lim !== null) {
+              downloadLimit = Number(limRes.rows[0].lim);
+            }
+          } catch {
+            // fallback to default limit 5
+          }
+        }
+        const currentCount = Number(item.downloadCount || 0);
+        if (downloadLimit > 0 && currentCount >= downloadLimit) {
+          return res.status(403).json({
+            success: false,
+            code: 'DOWNLOAD_LIMIT_REACHED',
+            error: `Download limit reached (${currentCount}/${downloadLimit}). Please open a support ticket with your order reference if you need additional downloads.`
+          });
+        }
       }
 
       // Log download event
@@ -915,7 +1147,15 @@ export function setupSalesRoutes(app: express.Express) {
   // Admin Product List
   app.get('/api/admin/sales/products', requireStaffOrAdmin, async (req, res) => {
     try {
-      const products = await db.select().from(salesProducts).orderBy(salesProducts.displayOrder, desc(salesProducts.createdAt));
+      const activePool = getOrInitPool();
+      if (!activePool) {
+        return res.json({ success: true, products: [] });
+      }
+      await ensureSalesTables();
+      const rows = await activePool.query(
+        'SELECT * FROM sales_products ORDER BY display_order ASC, created_at DESC'
+      );
+      const products = rows.rows.map((r: any) => mapRawDbProduct(r, true));
       res.json({ success: true, products });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -1052,6 +1292,65 @@ export function setupSalesRoutes(app: express.Express) {
         inserted = await db.insert(salesProducts).values(productValues).returning();
       }
 
+      // Persist extended Digital Bookshop Marketplace fields (strictly additive columns)
+      const activePool = getOrInitPool();
+      if (activePool && inserted?.[0]?.id) {
+        const safeProductStatus = String(data.status || 'PUBLISHED').toUpperCase();
+        await activePool.query(
+          `UPDATE sales_products SET
+            product_type = $1,
+            version = $2,
+            changelog = $3,
+            compatibility = $4,
+            tech_specs = $5::jsonb,
+            screenshots = $6::jsonb,
+            live_demo_url = $7,
+            licence_required = $8,
+            default_licence_type = $9,
+            licence_options = $10::jsonb,
+            update_policy = $11,
+            download_limit = $12,
+            file_sha256 = $13,
+            scheduled_publish_at = $14,
+            published_at = CASE WHEN $15 = 'PUBLISHED' THEN COALESCE(published_at, now()) ELSE published_at END,
+            published_by = CASE WHEN $15 = 'PUBLISHED' THEN $16 ELSE published_by END
+           WHERE id = $17`,
+          [
+            String(data.productType || 'DIGITAL_BOOK').toUpperCase().slice(0, 40),
+            String(data.version || '1.0.0').trim().slice(0, 32),
+            data.changelog ? String(data.changelog).trim() : null,
+            data.compatibility ? String(data.compatibility).trim().slice(0, 240) : null,
+            JSON.stringify(normalizeJsonField(data.techSpecs, {})),
+            JSON.stringify(normalizeStringArray(data.screenshots)),
+            data.liveDemoUrl ? String(data.liveDemoUrl).trim() : null,
+            Boolean(data.licenceRequired),
+            String(data.defaultLicenceType || (data.licenceRequired ? 'SINGLE_SITE' : 'NONE')).toUpperCase().slice(0, 32),
+            JSON.stringify(normalizeJsonField(data.licenceOptions, [])),
+            String(data.updatePolicy || '12 months free updates').trim().slice(0, 160),
+            Math.max(1, Math.min(100, parseSafeInt(data.downloadLimit, 5) ?? 5)),
+            data.fileSha256 ? String(data.fileSha256).trim().slice(0, 128) : null,
+            parseOptionalTimestamp(data.scheduledPublishAt),
+            safeProductStatus,
+            req.dbUser?.email || 'Admin',
+            inserted[0].id,
+          ]
+        ).catch((e: any) => console.warn('[PRODUCT_EXT_FIELDS_WARN]', e?.message || e));
+      }
+
+      await recordPublishingOperation({
+        moduleType: 'product',
+        entityId: inserted[0]?.id,
+        entitySlug: inserted[0]?.slug,
+        entityTitle: data.title.trim(),
+        action: String(data.status || 'PUBLISHED').toUpperCase() === 'PUBLISHED' ? 'PUBLISH' : 'SAVE_DRAFT',
+        status:
+          String(data.status || 'PUBLISHED').toUpperCase() === 'PUBLISHED'
+            ? 'PUBLISHED_TO_DATABASE'
+            : String(data.status || 'DRAFT').toUpperCase(),
+        scheduledFor: data.scheduledPublishAt || null,
+        performedBy: req.dbUser?.email || 'Admin',
+      });
+
       // Safe Audit Log
       try {
         await db.insert(auditLogs).values({
@@ -1139,6 +1438,81 @@ export function setupSalesRoutes(app: express.Express) {
         await ensureSalesTables();
         updated = await db.update(salesProducts).set(updateValues).where(eq(salesProducts.id, id)).returning();
       }
+
+      // Persist extended Digital Bookshop Marketplace fields when supplied
+      const activePoolUpd = getOrInitPool();
+      if (activePoolUpd && updated?.[0]?.id) {
+        const hasExt =
+          data.productType !== undefined ||
+          data.version !== undefined ||
+          data.changelog !== undefined ||
+          data.compatibility !== undefined ||
+          data.techSpecs !== undefined ||
+          data.screenshots !== undefined ||
+          data.liveDemoUrl !== undefined ||
+          data.licenceRequired !== undefined ||
+          data.defaultLicenceType !== undefined ||
+          data.downloadLimit !== undefined ||
+          data.updatePolicy !== undefined ||
+          data.fileSha256 !== undefined ||
+          data.scheduledPublishAt !== undefined;
+        if (hasExt) {
+          await activePoolUpd.query(
+            `UPDATE sales_products SET
+              product_type = COALESCE($1, product_type),
+              version = COALESCE($2, version),
+              changelog = CASE WHEN $3::boolean THEN $4 ELSE changelog END,
+              compatibility = CASE WHEN $5::boolean THEN $6 ELSE compatibility END,
+              tech_specs = CASE WHEN $7::boolean THEN $8::jsonb ELSE tech_specs END,
+              screenshots = CASE WHEN $9::boolean THEN $10::jsonb ELSE screenshots END,
+              live_demo_url = CASE WHEN $11::boolean THEN $12 ELSE live_demo_url END,
+              licence_required = CASE WHEN $13::boolean THEN $14 ELSE licence_required END,
+              default_licence_type = COALESCE($15, default_licence_type),
+              update_policy = COALESCE($16, update_policy),
+              download_limit = COALESCE($17, download_limit),
+              file_sha256 = CASE WHEN $18::boolean THEN $19 ELSE file_sha256 END,
+              scheduled_publish_at = CASE WHEN $20::boolean THEN $21::timestamp ELSE scheduled_publish_at END
+             WHERE id = $22`,
+            [
+              data.productType !== undefined ? String(data.productType).toUpperCase().slice(0, 40) : null,
+              data.version !== undefined ? String(data.version).trim().slice(0, 32) : null,
+              data.changelog !== undefined,
+              data.changelog ? String(data.changelog).trim() : null,
+              data.compatibility !== undefined,
+              data.compatibility ? String(data.compatibility).trim().slice(0, 240) : null,
+              data.techSpecs !== undefined,
+              JSON.stringify(normalizeJsonField(data.techSpecs, {})),
+              data.screenshots !== undefined,
+              JSON.stringify(normalizeStringArray(data.screenshots)),
+              data.liveDemoUrl !== undefined,
+              data.liveDemoUrl ? String(data.liveDemoUrl).trim() : null,
+              data.licenceRequired !== undefined,
+              Boolean(data.licenceRequired),
+              data.defaultLicenceType !== undefined ? String(data.defaultLicenceType).toUpperCase().slice(0, 32) : null,
+              data.updatePolicy !== undefined ? String(data.updatePolicy).trim().slice(0, 160) : null,
+              data.downloadLimit !== undefined ? Math.max(1, Math.min(100, parseSafeInt(data.downloadLimit, 5) ?? 5)) : null,
+              data.fileSha256 !== undefined,
+              data.fileSha256 ? String(data.fileSha256).trim().slice(0, 128) : null,
+              data.scheduledPublishAt !== undefined,
+              parseOptionalTimestamp(data.scheduledPublishAt),
+              id,
+            ]
+          ).catch((e: any) => console.warn('[PRODUCT_UPD_EXT_WARN]', e?.message || e));
+        }
+      }
+
+      await recordPublishingOperation({
+        moduleType: 'product',
+        entityId: id,
+        entitySlug: updated[0]?.slug,
+        entityTitle: updated[0]?.title || data.title || `Product #${id}`,
+        action: String(data.status || '').toUpperCase() === 'PUBLISHED' ? 'UPDATE_PUBLISHED' : 'SAVE_DRAFT',
+        status:
+          String(updated[0]?.status || '').toUpperCase() === 'PUBLISHED'
+            ? 'PUBLISHED_TO_DATABASE'
+            : String(updated[0]?.status || 'DRAFT').toUpperCase(),
+        performedBy: req.dbUser?.email || 'Admin',
+      });
 
       // Safe Audit Log
       try {
@@ -1314,6 +1688,11 @@ export function setupSalesRoutes(app: express.Express) {
           orderStatus: order.deliveryMethod === 'DIGITAL_DOWNLOAD' ? 'COMPLETED' : 'PROCESSING',
           updatedAt: now
         }).where(eq(salesOrders.id, order.id));
+
+        // Automatically generate unique licence keys (for licensed products) & update real sales_count
+        await issueLicensesAndCountSalesForVerifiedOrder(order.id).catch((e) =>
+          console.warn('[VERIFY_PAYMENT_LICENSE_WARN]', e?.message || e)
+        );
 
         // Audit Log
         await db.insert(auditLogs).values({

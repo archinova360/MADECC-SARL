@@ -766,7 +766,7 @@ export const Tenders: React.FC<Props> = ({ onNavigateToTab }) => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-mono text-slate-300 mb-1">Attach Technical Dossier (PDF / ZIP)</label>
+                  <label className="block text-xs font-mono text-slate-300 mb-1">Attach Technical Dossier (PDF, DOCX, ZIP, GPG, Images, CAD)</label>
                   <label className="px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-amber-500/50 text-slate-300 text-xs font-medium cursor-pointer inline-flex items-center gap-2 transition-colors">
                     {uploadingEoi ? (
                       <Loader2 className="w-4 h-4 text-amber-400 animate-spin" />
@@ -774,12 +774,12 @@ export const Tenders: React.FC<Props> = ({ onNavigateToTab }) => {
                       <Upload className="w-4 h-4 text-amber-400" />
                     )}
                     <span>{uploadingEoi ? 'Uploading Technical Dossier...' : 'Upload File'}</span>
-                    <input 
-                      type="file" 
-                      accept=".pdf,.zip,.rar,.docx,.doc" 
+                    <input
+                      type="file"
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.tar,.gz,.7z,.rar,.gpg,.pgp,.asc,.sig,.png,.jpg,.jpeg,.webp,.dwg,.dxf"
                       disabled={uploadingEoi}
-                      className="hidden" 
-                      onChange={handleFileUpload} 
+                      className="hidden"
+                      onChange={handleFileUpload}
                     />
                   </label>
 

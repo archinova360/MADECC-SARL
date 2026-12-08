@@ -43,6 +43,10 @@ import {
   PublicationUploadProgress,
   uploadPublicationAsset,
 } from '../lib/publicationUpload.ts';
+import {
+  SAFE_ADMIN_DOCUMENT_ACCEPT,
+  SAFE_ADMIN_IMAGE_ACCEPT,
+} from '../lib/directMediaUpload.ts';
 
 interface Product {
   id: number;
@@ -1314,7 +1318,7 @@ export const AdminSalesHub: React.FC = () => {
                       {uploadingImage && imageUploadProgress ? `${imageUploadProgress.percent}%` : uploadingImage ? '...' : 'Upload'}
                       <input
                         type="file"
-                        accept="image/*"
+                        accept={SAFE_ADMIN_IMAGE_ACCEPT}
                         onChange={handleProductImageUpload}
                         className="hidden"
                         disabled={uploadingImage}
@@ -1345,7 +1349,7 @@ export const AdminSalesHub: React.FC = () => {
 
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] font-mono text-slate-400">Secured Digital PDF Book File</label>
+                    <label className="text-[11px] font-mono text-slate-400">Secured Digital Product File (PDF, DOCX, ZIP, GPG, Images, CAD)</label>
                     <span className="text-[10px] font-mono text-amber-400/90">Max 500 MB</span>
                   </div>
                   <div className="flex gap-2">
@@ -1353,7 +1357,7 @@ export const AdminSalesHub: React.FC = () => {
                       type="text"
                       value={editingProduct.digitalFileUrl || ''}
                       onChange={e => setEditingProduct({ ...editingProduct, digitalFileUrl: e.target.value })}
-                      placeholder="https://.../textbook.pdf or upload below"
+                      placeholder="https://.../publication.pdf or upload below"
                       className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white font-mono"
                     />
                     <label className={`px-3 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded-xl text-xs font-mono shrink-0 flex items-center gap-1.5 transition-colors ${uploadingDigitalFile ? 'opacity-70 cursor-wait' : 'cursor-pointer'}`}>
@@ -1363,13 +1367,13 @@ export const AdminSalesHub: React.FC = () => {
                           ? `${digitalUploadProgress.percent}%`
                           : uploadingDigitalFile
                             ? 'Uploading...'
-                            : 'Upload PDF'}
+                            : 'Upload File'}
                       </span>
-                      <input 
-                        type="file" 
-                        accept=".pdf,.doc,.docx,.epub,.zip,.rar,.gz,.json,.html,.php,.js,.ts,.tsx" 
-                        onChange={handleProductDigitalFileUpload} 
-                        className="hidden" 
+                      <input
+                        type="file"
+                        accept={SAFE_ADMIN_DOCUMENT_ACCEPT}
+                        onChange={handleProductDigitalFileUpload}
+                        className="hidden"
                         disabled={uploadingDigitalFile}
                       />
                     </label>

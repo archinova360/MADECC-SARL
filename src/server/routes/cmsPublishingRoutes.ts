@@ -24,6 +24,8 @@ import {
   apiPaymentTransactions,
 } from '../../db/schema.ts';
 import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
+import { ensureMediaStorageTables } from '../../db/ensureMediaStorageTables.ts';
+import { sendPublishError, isRetryableSchemaOrConnError } from '../publishingContract.ts';
 import { getSiteSettings, upsertSiteSettings } from '../../db/ensureSiteSettings.ts';
 import { requireStaffOrAdmin, requireAdmin } from '../../middleware/auth.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
@@ -897,7 +899,20 @@ export function setupCmsPublishingRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Invalid or unsafe replacement media URL.' });
       }
 
-      const existing = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+      await Promise.all([
+        ensureCmsTables().catch(() => {}),
+        ensureMediaStorageTables().catch(() => {}),
+      ]);
+
+      let existing: any[];
+      try {
+        existing = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+      } catch (qErr: any) {
+        if (!isRetryableSchemaOrConnError(qErr).retryable) throw qErr;
+        await ensureCmsTables(true).catch(() => {});
+        await ensureMediaStorageTables(true).catch(() => {});
+        existing = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+      }
       if (existing.length === 0) return res.status(404).json({ error: 'Media asset not found.' });
       const oldUrl = existing[0].fileUrl;
 
@@ -954,7 +969,8 @@ export function setupCmsPublishingRoutes(app: express.Express) {
 
       res.json({ success: true, media: updated[0], updatedRefsCount });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[CMS_MEDIA_REPLACE_ERROR]', error?.cause?.message || error?.message);
+      return sendPublishError(res, error);
     }
   });
 

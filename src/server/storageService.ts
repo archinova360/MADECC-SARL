@@ -26,11 +26,20 @@ const BLOCKED_EXTENSIONS = new Set([
 ]);
 
 const ALLOWED_EXTENSIONS = new Set([
-  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.tiff', '.svg', '.ico',
+  // Images & brand graphics
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff', '.svg', '.ico', '.heic', '.heif',
+  // Video
   '.mp4', '.webm', '.mov', '.m4v', '.avi', '.mkv',
-  '.mp3', '.wav', '.ogg', '.m4a', '.aac',
-  '.pdf', '.doc', '.docx', '.epub', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv', '.vtt',
-  '.zip',
+  // Audio
+  '.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac',
+  // Documents & Office
+  '.pdf', '.doc', '.docx', '.epub', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv', '.md', '.vtt', '.rtf', '.odt', '.ods', '.odp',
+  // Archives
+  '.zip', '.tar', '.gz', '.tgz', '.bz2', '.7z', '.rar',
+  // Cryptographic / OpenPGP Signatures & Keys (public/armored/encrypted)
+  '.gpg', '.pgp', '.asc', '.sig',
+  // Engineering / CAD / Geospatial / Structured Data
+  '.dwg', '.dxf', '.ifc', '.step', '.stp', '.json', '.xml', '.yaml', '.yml', '.kml', '.geojson',
 ]);
 
 const ALLOWED_MIME_PREFIXES = ['image/', 'video/', 'audio/'];
@@ -43,13 +52,122 @@ const ALLOWED_EXACT_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/rtf',
+  'text/rtf',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
   'text/plain',
   'text/csv',
+  'application/csv',
+  'text/markdown',
+  'text/x-markdown',
   'text/vtt',
+  'application/json',
+  'application/geo+json',
+  'application/xml',
+  'text/xml',
+  'text/yaml',
+  'application/yaml',
+  'application/x-yaml',
+  'application/vnd.google-earth.kml+xml',
   'application/zip',
+  'application/x-zip',
   'application/x-zip-compressed',
+  'multipart/x-zip',
+  'application/x-tar',
+  'application/gzip',
+  'application/x-gzip',
+  'application/x-compressed',
+  'application/x-bzip2',
+  'application/x-7z-compressed',
+  'application/x-rar-compressed',
+  'application/vnd.rar',
+  'application/pgp',
+  'application/pgp-encrypted',
+  'application/x-pgp-encrypted',
+  'application/pgp-signature',
+  'application/pgp-keys',
+  'application/acad',
+  'application/x-acad',
+  'application/autocad_dwg',
+  'image/vnd.dwg',
+  'image/vnd.dxf',
+  'application/dxf',
   'application/octet-stream',
+  'binary/octet-stream',
 ]);
+
+const RAW_BINARY_EXTENSIONS = new Set([
+  '.zip', '.tar', '.gz', '.tgz', '.bz2', '.7z', '.rar',
+  '.gpg', '.pgp', '.asc', '.sig',
+  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.odt', '.ods', '.odp', '.rtf', '.epub',
+  '.txt', '.csv', '.md', '.vtt',
+  '.dwg', '.dxf', '.ifc', '.step', '.stp',
+  '.json', '.xml', '.yaml', '.yml', '.kml', '.geojson',
+]);
+
+/**
+ * Selects the safest Cloudinary resource_type so archives (ZIP/7Z/TAR/GZ/RAR),
+ * OpenPGP files (GPG/PGP/ASC/SIG), Office docs (DOCX/XLSX/PPTX), and CAD drawings
+ * upload reliably as `raw` instead of failing image/auto format detection.
+ */
+export function getCloudinaryResourceTypeForFile(
+  filename?: string | null,
+  mimeType?: string | null,
+  resolvedCategory?: 'image' | 'video' | 'audio' | 'document' | 'logo'
+): 'image' | 'video' | 'raw' | 'auto' {
+  const ext = path.extname(String(filename || '')).toLowerCase();
+  const mime = String(mimeType || '').toLowerCase().split(';')[0].trim();
+
+  if (resolvedCategory === 'video' || resolvedCategory === 'audio' || mime.startsWith('video/') || mime.startsWith('audio/')) {
+    return 'video';
+  }
+  if (ext && RAW_BINARY_EXTENSIONS.has(ext)) {
+    return 'raw';
+  }
+  if (ext === '.pdf' || mime === 'application/pdf') {
+    return 'auto';
+  }
+  if (
+    resolvedCategory === 'document' ||
+    mime.includes('zip') ||
+    mime.includes('pgp') ||
+    mime.includes('gzip') ||
+    mime.includes('tar') ||
+    mime.includes('rar') ||
+    mime.includes('7z') ||
+    mime.includes('word') ||
+    mime.includes('excel') ||
+    mime.includes('spreadsheet') ||
+    mime.includes('powerpoint') ||
+    mime.includes('presentation') ||
+    mime.includes('opendocument')
+  ) {
+    return 'raw';
+  }
+  if (mime.startsWith('image/') || resolvedCategory === 'image' || resolvedCategory === 'logo') {
+    return 'image';
+  }
+  return 'raw';
+}
+
+export function isInlinePreviewableMime(mimeType?: string | null, filename?: string | null): boolean {
+  const mime = String(mimeType || '').toLowerCase().split(';')[0].trim();
+  const ext = path.extname(String(filename || '')).toLowerCase();
+  if (RAW_BINARY_EXTENSIONS.has(ext)) {
+    return false;
+  }
+  return (
+    mime === 'application/pdf' ||
+    mime === 'text/plain' ||
+    mime === 'text/vtt' ||
+    ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/bmp'].includes(mime) ||
+    ['video/mp4', 'video/webm', 'video/quicktime'].includes(mime) ||
+    ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/mp4', 'audio/aac', 'audio/flac'].includes(mime)
+  );
+}
 
 export function sanitizeUploadFolder(rawFolder?: string | null, defaultFolder = 'madecc'): string {
   const cleaned = String(rawFolder || '')
@@ -83,16 +201,16 @@ export function validateMediaFileDescriptor(input: {
   if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
     return {
       valid: false,
-      error: `Unsupported file extension "${ext}". Supported formats: JPG, PNG, WebP, SVG, MP4, WebM, MOV, MP3, WAV, PDF, EPUB, Office docs, VTT.`,
+      error: `Unsupported file extension "${ext}". Supported formats: JPG, PNG, WebP, GIF, AVIF, SVG, HEIC, MP4, WebM, MOV, MP3, WAV, FLAC, PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, ODT, ODS, RTF, EPUB, TXT, CSV, MD, VTT, ZIP, TAR, GZ, 7Z, RAR, GPG, PGP, ASC, SIG, DWG, DXF, IFC, STEP, JSON, XML, YAML.`,
       resolvedCategory: 'document',
     };
   }
 
-  if (mimeType && mimeType !== 'application/octet-stream') {
+  if (mimeType && mimeType !== 'application/octet-stream' && mimeType !== 'binary/octet-stream') {
     const isMimeAllowed =
       ALLOWED_MIME_PREFIXES.some((p) => mimeType.startsWith(p)) ||
       ALLOWED_EXACT_MIMES.has(mimeType);
-    if (!isMimeAllowed) {
+    if (!isMimeAllowed && !(ext && ALLOWED_EXTENSIONS.has(ext))) {
       return {
         valid: false,
         error: `Unsupported MIME type "${mimeType}".`,
@@ -104,9 +222,19 @@ export function validateMediaFileDescriptor(input: {
   let resolvedCategory: 'image' | 'video' | 'audio' | 'document' | 'logo' = 'image';
   if (mimeType.startsWith('video/') || /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(ext)) {
     resolvedCategory = 'video';
-  } else if (mimeType.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac)$/i.test(ext)) {
+  } else if (mimeType.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(ext)) {
     resolvedCategory = 'audio';
-  } else if (mimeType === 'application/pdf' || mimeType === 'application/epub+zip' || /\.(pdf|doc|docx|epub|xls|xlsx|ppt|pptx|txt|csv|vtt|zip)$/i.test(ext)) {
+  } else if (
+    mimeType === 'application/pdf' ||
+    mimeType === 'application/epub+zip' ||
+    mimeType.includes('zip') ||
+    mimeType.includes('pgp') ||
+    mimeType.includes('gzip') ||
+    mimeType.includes('rar') ||
+    mimeType.includes('7z') ||
+    ext === '.pdf' ||
+    RAW_BINARY_EXTENSIONS.has(ext)
+  ) {
     resolvedCategory = 'document';
   } else if (input.fileType === 'logo') {
     resolvedCategory = 'logo';
@@ -788,6 +916,16 @@ export function isVerifiedCloudAssetUrl(rawUrl: string | null | undefined): bool
     ) {
       return true;
     }
+    for (const rawBase of [process.env.MADECC_STORAGE_SERVER_URL, process.env.MADECC_STORAGE_PUBLIC_BASE_URL]) {
+      if (rawBase && rawBase.trim()) {
+        try {
+          const baseParsed = new URL(rawBase.trim());
+          if (parsed.origin === baseParsed.origin) return true;
+        } catch {
+          // Ignore malformed optional storage URL
+        }
+      }
+    }
     return false;
   } catch {
     return false;
@@ -798,8 +936,8 @@ export function isSafePublicHttpsMediaUrl(rawUrl: string | null | undefined): bo
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('/uploads/')) {
-    return !isServerlessRuntime();
+  if (trimmed.startsWith('/uploads/') || trimmed.startsWith('/api/media/deliver/')) {
+    return trimmed.startsWith('/api/media/deliver/') ? true : !isServerlessRuntime();
   }
   try {
     const parsed = new URL(trimmed);
@@ -1016,6 +1154,85 @@ function detectMimeFromMagicBytes(buf: Buffer, urlPath: string, contentTypeHeade
   if (trimmedHead.startsWith('webvtt')) {
     return { valid: true, detectedMime: 'text/vtt' };
   }
+  // ZIP / DOCX / XLSX / PPTX / EPUB (PK\x03\x04 or empty PK\x05\x06)
+  if (
+    buf.length >= 4 &&
+    buf[0] === 0x50 &&
+    buf[1] === 0x4b &&
+    ((buf[2] === 0x03 && buf[3] === 0x04) || (buf[2] === 0x05 && buf[3] === 0x06))
+  ) {
+    const lowPath = urlPath.toLowerCase();
+    if (lowPath.endsWith('.docx')) {
+      return { valid: true, detectedMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+    }
+    if (lowPath.endsWith('.xlsx')) {
+      return { valid: true, detectedMime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+    }
+    if (lowPath.endsWith('.pptx')) {
+      return { valid: true, detectedMime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+    }
+    if (lowPath.endsWith('.epub')) {
+      return { valid: true, detectedMime: 'application/epub+zip' };
+    }
+    return { valid: true, detectedMime: 'application/zip' };
+  }
+  // 7-Zip: 37 7A BC AF 27 1C
+  if (buf.length >= 6 && buf[0] === 0x37 && buf[1] === 0x7a && buf[2] === 0xbc && buf[3] === 0xaf && buf[4] === 0x27 && buf[5] === 0x1c) {
+    return { valid: true, detectedMime: 'application/x-7z-compressed' };
+  }
+  // RAR: Rar!
+  if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'Rar!') {
+    return { valid: true, detectedMime: 'application/vnd.rar' };
+  }
+  // BZIP2: BZh
+  if (buf.length >= 3 && buf.subarray(0, 3).toString('ascii') === 'BZh') {
+    return { valid: true, detectedMime: 'application/x-bzip2' };
+  }
+  // POSIX TAR: ustar at offset 257
+  if (buf.length >= 262 && buf.subarray(257, 262).toString('ascii') === 'ustar') {
+    return { valid: true, detectedMime: 'application/x-tar' };
+  }
+  // BMP / TIFF / FLAC / RTF / AutoCAD DWG
+  if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d && /\.bmp$/i.test(urlPath)) {
+    return { valid: true, detectedMime: 'image/bmp' };
+  }
+  if (buf.length >= 4 && ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) || (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a))) {
+    return { valid: true, detectedMime: 'image/tiff' };
+  }
+  if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'fLaC') {
+    return { valid: true, detectedMime: 'audio/flac' };
+  }
+  if (trimmedHead.startsWith('{\\rtf')) {
+    return { valid: true, detectedMime: 'application/rtf' };
+  }
+  if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'AC10' && /\.dwg$/i.test(urlPath)) {
+    return { valid: true, detectedMime: 'image/vnd.dwg' };
+  }
+  // GZIP: 1F 8B
+  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+    return { valid: true, detectedMime: 'application/gzip' };
+  }
+  // ASCII-armored OpenPGP / GPG (.asc / .gpg / .pgp / .sig)
+  if (
+    trimmedHead.startsWith('-----begin pgp message-----') ||
+    trimmedHead.startsWith('-----begin pgp public key block-----') ||
+    trimmedHead.startsWith('-----begin pgp signature-----') ||
+    trimmedHead.startsWith('-----begin pgp signed message-----')
+  ) {
+    return { valid: true, detectedMime: 'application/pgp-encrypted' };
+  }
+  // Binary OpenPGP packet header (.gpg / .pgp / .sig): high bit set (0x80..0xFF)
+  if (buf.length >= 2 && (buf[0] & 0x80) !== 0 && /\.(gpg|pgp|sig)$/i.test(urlPath)) {
+    return { valid: true, detectedMime: 'application/pgp-encrypted' };
+  }
+  // Legacy MS Office OLE2 (.doc / .xls / .ppt): D0 CF 11 E0 A1 B1 1A E1
+  if (buf.length >= 8 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0) {
+    return { valid: true, detectedMime: 'application/msword' };
+  }
+  // Plain text / CSV / Markdown / CAD / XML / YAML / GeoJSON / KML
+  if (/\.(txt|csv|md|dxf|ifc|step|stp|json|geojson|xml|kml|yaml|yml)$/i.test(urlPath)) {
+    return { valid: true, detectedMime: contentTypeHeader || 'text/plain' };
+  }
 
   return {
     valid: false,
@@ -1133,17 +1350,24 @@ export async function uploadBufferToCloudStorage(
     mimeType: string;
     folder?: string;
     resourceType?: 'image' | 'video' | 'raw' | 'auto';
+    fileType?: string;
+    category?: string;
+    performedBy?: string | null;
   }
 ): Promise<{
   fileUrl: string;
-  storageProvider: 'cloudinary' | 'supabase';
+  storageProvider: 'cloudinary' | 'supabase' | 'madecc_library';
   publicId: string;
+  verifiedBytes?: number;
+  sha256Checksum?: string;
+  storageNode?: string;
+  fallbackFrom?: string | null;
 }> {
   const safeFolder = sanitizeUploadFolder(opts.folder, 'madecc/cms_media');
-  const isVideo = opts.mimeType.startsWith('video/');
-  const isImage = opts.mimeType.startsWith('image/');
-  const resourceType = opts.resourceType || (isVideo ? 'video' : isImage ? 'image' : 'auto');
+  const resourceType = opts.resourceType || getCloudinaryResourceTypeForFile(opts.filename, opts.mimeType);
+  const fallbackChain: Array<{ provider: string; ok: boolean; reason?: string }> = [];
 
+  // Tier 1 (Primary): Cloudinary
   let cloudinaryErr: any = null;
   if (isCloudinaryConfigured()) {
     try {
@@ -1168,40 +1392,80 @@ export async function uploadBufferToCloudStorage(
           fileUrl: uploaded.secure_url || uploaded.url,
           storageProvider: 'cloudinary',
           publicId: uploaded.public_id || '',
+          verifiedBytes: Number(uploaded.bytes || buffer.length),
+          fallbackFrom: null,
         };
       }
-    } catch (err) {
+      fallbackChain.push({ provider: 'cloudinary', ok: false, reason: 'Empty response URL' });
+    } catch (err: any) {
       cloudinaryErr = err;
+      fallbackChain.push({ provider: 'cloudinary', ok: false, reason: err?.message || 'Upload error' });
       console.warn('[STORAGE_BUFFER_CLOUDINARY_WARN]', err);
     }
+  } else {
+    fallbackChain.push({ provider: 'cloudinary', ok: false, reason: 'Not configured' });
   }
 
+  // Tier 2 (Secondary): Supabase Storage
+  let supabaseErr: any = null;
   if (isSupabaseConfigured()) {
-    const { createClient } = await import('@supabase/supabase-js');
-    const supabase = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
-    const bucketName = process.env.SUPABASE_BUCKET || 'madecc-assets';
-    const objectPath = `${safeFolder}/${Date.now()}-${opts.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    const { error } = await supabase.storage
-      .from(bucketName)
-      .upload(objectPath, buffer, {
-        contentType: opts.mimeType || 'application/octet-stream',
-        cacheControl: '3600',
-        upsert: true,
-      });
-    if (!error) {
-      const { data } = supabase.storage.from(bucketName).getPublicUrl(objectPath);
-      return {
-        fileUrl: data.publicUrl,
-        storageProvider: 'supabase',
-        publicId: `${bucketName}/${objectPath}`,
-      };
+    try {
+      const { createClient } = await import('@supabase/supabase-js');
+      const supabase = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+      const bucketName = process.env.SUPABASE_BUCKET || 'madecc-assets';
+      const objectPath = `${safeFolder}/${Date.now()}-${opts.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const { error } = await supabase.storage
+        .from(bucketName)
+        .upload(objectPath, buffer, {
+          contentType: opts.mimeType || 'application/octet-stream',
+          cacheControl: '3600',
+          upsert: true,
+        });
+      if (!error) {
+        const { data } = supabase.storage.from(bucketName).getPublicUrl(objectPath);
+        return {
+          fileUrl: data.publicUrl,
+          storageProvider: 'supabase',
+          publicId: `${bucketName}/${objectPath}`,
+          verifiedBytes: buffer.length,
+          fallbackFrom: isCloudinaryConfigured() ? 'cloudinary' : null,
+        };
+      }
+      supabaseErr = error;
+      fallbackChain.push({ provider: 'supabase', ok: false, reason: error.message });
+    } catch (err: any) {
+      supabaseErr = err;
+      fallbackChain.push({ provider: 'supabase', ok: false, reason: err?.message || 'Upload error' });
+      console.warn('[STORAGE_BUFFER_SUPABASE_WARN]', err);
     }
-    throw new Error(`Supabase fallback upload failed: ${error.message}`);
+  } else {
+    fallbackChain.push({ provider: 'supabase', ok: false, reason: 'Not configured' });
   }
 
-  throw new Error(
-    cloudinaryErr?.message || 'No cloud storage provider succeeded for remote ingestion.'
-  );
+  // Tier 3 (Tertiary Persistent Fallback): Existing MADECC Group Media Library (200 GB quota enforced)
+  const { storeInMadeccLibrary } = await import('./mediaStorageQuotaService.ts');
+  const fallbackFrom = supabaseErr ? 'supabase' : cloudinaryErr ? 'cloudinary' : 'cloud_unconfigured';
+  const stored = await storeInMadeccLibrary({
+    buffer,
+    filename: opts.filename,
+    mimeType: opts.mimeType,
+    folder: safeFolder,
+    fileType: opts.fileType,
+    category: opts.category,
+    fallbackFrom,
+    fallbackChain,
+    performedBy: opts.performedBy,
+  });
+
+  return {
+    fileUrl: stored.fileUrl,
+    storageProvider: 'madecc_library',
+    publicId: stored.publicId,
+    verifiedBytes: stored.verifiedBytes,
+    sha256Checksum: stored.sha256Checksum,
+    storageNode: stored.storageNode,
+    fallbackFrom: stored.fallbackFrom,
+  };
 }
 
 export async function getCloudinary() {
@@ -1228,8 +1492,29 @@ export async function deleteFileFromCloud(
 ) {
   if (!fileUrl && !explicitPublicId) return;
 
+  // 0. MADECC-owned self-hosted storage node clean-up (reclaims real physical bytes)
+  if (explicitPublicId && explicitPublicId.startsWith('madecc_node:')) {
+    try {
+      const { deleteFromMadeccStorageNode } = await import('./mediaStorageQuotaService.ts');
+      const key = explicitPublicId.slice('madecc_node:'.length);
+      const ok = await deleteFromMadeccStorageNode(key);
+      console.log(`[STORAGE_DELETE] MADECC storage node delete key=${key}, ok=${ok}`);
+    } catch (err) {
+      console.error('[STORAGE_DELETE_ERROR] Error deleting from MADECC storage node:', err);
+    }
+    return;
+  }
+
   // 1. Cloudinary asset clean-up
-  if ((fileUrl && fileUrl.includes('cloudinary.com')) || (explicitPublicId && !fileUrl?.includes('supabase.co'))) {
+  if (
+    (fileUrl && fileUrl.includes('cloudinary.com')) ||
+    (explicitPublicId &&
+      !explicitPublicId.startsWith('local:') &&
+      !explicitPublicId.startsWith('madecc_node:') &&
+      !fileUrl?.includes('supabase.co') &&
+      !fileUrl?.startsWith('/uploads/') &&
+      !fileUrl?.startsWith('/api/media/deliver/'))
+  ) {
     try {
       const { cloudinary, cloudName, apiKey, apiSecret } = await getCloudinary();
       if (cloudName && apiKey && apiSecret) {
@@ -1249,7 +1534,7 @@ export async function deleteFileFromCloud(
               }
               const fileWithExt = remainingParts.join('/');
               const lastDotIndex = fileWithExt.lastIndexOf('.');
-              publicId = lastDotIndex !== -1 ? fileWithExt.substring(0, lastDotIndex) : fileWithExt;
+              publicId = lastDotIndex !== -1 && resourceType !== 'raw' ? fileWithExt.substring(0, lastDotIndex) : fileWithExt;
             }
           }
         }
@@ -1267,7 +1552,7 @@ export async function deleteFileFromCloud(
       console.error('[STORAGE_DELETE_ERROR] Error deleting from Cloudinary:', err);
     }
   }
-  // 2. Supabase Storage clean-up
+  // 2. Supabase Storage clean-up (primary or dedicated MADECC library bucket)
   else if (fileUrl && fileUrl.includes('supabase.co') && process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
     try {
       const { createClient } = await import('@supabase/supabase-js');
@@ -1294,17 +1579,21 @@ export async function deleteFileFromCloud(
       console.error('[STORAGE_DELETE_ERROR] Error deleting from Supabase:', err);
     }
   }
-  // 3. Local disk clean-up fallback
-  else if (fileUrl && fileUrl.startsWith('/uploads/')) {
+  // 3. Local disk / mounted volume clean-up fallback
+  else if ((fileUrl && fileUrl.startsWith('/uploads/')) || explicitPublicId?.startsWith('local:')) {
     try {
-      const filename = path.basename(fileUrl);
+      const filename = explicitPublicId?.startsWith('local:')
+        ? path.basename(explicitPublicId.slice('local:'.length))
+        : path.basename(fileUrl || '');
+      const customDir = String(process.env.MADECC_MEDIA_STORAGE_DIR || '').trim();
       const candidates = [
-        path.join(process.cwd(), fileUrl),
+        ...(customDir ? [path.join(path.resolve(customDir), filename)] : []),
+        path.join(process.cwd(), 'uploads', filename),
         path.join(os.tmpdir(), 'madecc_uploads', filename),
         path.join(os.tmpdir(), filename),
       ];
       for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) {
+        if (filename && fs.existsSync(candidate)) {
           fs.unlinkSync(candidate);
           console.log(`[STORAGE_DELETE] Deleted local file: ${candidate}`);
         }

@@ -28,7 +28,7 @@ import { SiteSettings } from '../types.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
 import { getAuthToken } from '../lib/firebase.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
-import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
+import { uploadMediaAssetDirect, SAFE_ADMIN_IMAGE_ACCEPT } from '../lib/directMediaUpload.ts';
 import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
 import CmsMediaLibrary from './CmsMediaLibrary.tsx';
 
@@ -279,7 +279,7 @@ export default function CmsSiteSettings() {
                     <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold rounded-lg border border-slate-700 cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
                       {uploadingAsset === 'logoUrl' ? 'Uploading...' : 'Upload Logo'}
-                      <input type="file" accept="image/*" className="hidden" onChange={e => handleAssetUpload(e, 'logoUrl')} disabled={uploadingAsset !== null} />
+                      <input type="file" accept={SAFE_ADMIN_IMAGE_ACCEPT} className="hidden" onChange={e => handleAssetUpload(e, 'logoUrl')} disabled={uploadingAsset !== null} />
                     </label>
                     <button
                       type="button"
@@ -311,7 +311,7 @@ export default function CmsSiteSettings() {
                     <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold rounded-lg border border-slate-700 cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
                       {uploadingAsset === 'faviconUrl' ? 'Uploading...' : 'Upload Favicon'}
-                      <input type="file" accept="image/*" className="hidden" onChange={e => handleAssetUpload(e, 'faviconUrl')} disabled={uploadingAsset !== null} />
+                      <input type="file" accept={SAFE_ADMIN_IMAGE_ACCEPT} className="hidden" onChange={e => handleAssetUpload(e, 'faviconUrl')} disabled={uploadingAsset !== null} />
                     </label>
                     <button
                       type="button"

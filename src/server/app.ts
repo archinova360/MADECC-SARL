@@ -19,6 +19,7 @@ import { ensureIntegrationsTables } from '../db/ensureIntegrationsTables.ts';
 import { ensurePublishingTables } from '../db/ensurePublishingTables.ts';
 import { ensureApiPlatformTables } from '../db/ensureApiPlatformTables.ts';
 import { ensureSustainabilityTables } from '../db/ensureSustainabilityTables.ts';
+import { ensureMediaStorageTables } from '../db/ensureMediaStorageTables.ts';
 import { mapPostgresError } from './publishingContract.ts';
 import { generateCsrfToken, validateCsrfToken } from './csrfService.ts';
 import { buildCorsHeadersForOrigin } from './corsOrigins.ts';
@@ -79,6 +80,7 @@ export async function getApp(): Promise<express.Express> {
       await ensurePublishingTables();
       await ensureApiPlatformTables();
       await ensureSustainabilityTables();
+      await ensureMediaStorageTables();
       if (!process.env.NETLIFY) {
         await seedDatabase();
       } else {
@@ -113,9 +115,21 @@ export async function getApp(): Promise<express.Express> {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(), payment=()');
+    const extraStorageOrigins: string[] = [];
+    for (const rawOriginEnv of [process.env.MADECC_STORAGE_SERVER_URL, process.env.MADECC_STORAGE_PUBLIC_BASE_URL]) {
+      if (rawOriginEnv) {
+        try {
+          const parsedOrigin = new URL(rawOriginEnv.trim()).origin;
+          if (!extraStorageOrigins.includes(parsedOrigin)) extraStorageOrigins.push(parsedOrigin);
+        } catch {
+          // Ignore malformed optional storage URL
+        }
+      }
+    }
+    const extraOriginClause = extraStorageOrigins.length > 0 ? ` ${extraStorageOrigins.join(' ')}` : '';
     res.setHeader(
       'Content-Security-Policy',
-      "frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.ai.studio; base-uri 'self'; object-src 'none'; media-src 'self' blob: https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://vjs.zencdn.net https://cdn.jsdelivr.net https://assets.mixkit.co; connect-src 'self' ws: wss: https://api.cloudinary.com https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.google-analytics.com https://rdap.org;"
+      `frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.ai.studio; base-uri 'self'; object-src 'none'; media-src 'self' blob: https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://vjs.zencdn.net https://cdn.jsdelivr.net https://assets.mixkit.co${extraOriginClause}; connect-src 'self' ws: wss: https://api.cloudinary.com https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.google-analytics.com https://rdap.org${extraOriginClause};`
     );
     const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
     if (isHttps) {
@@ -363,7 +377,14 @@ export async function getApp(): Promise<express.Express> {
     next();
   });
 
-  // Serve static uploads directory across local disk and serverless writable tmp directories
+  // Serve static uploads directory across optional mounted persistent volume, local disk, and tmp directories
+  const customMountedDir = String(process.env.MADECC_MEDIA_STORAGE_DIR || '').trim();
+  if (customMountedDir) {
+    const resolvedMount = path.resolve(customMountedDir);
+    if (fs.existsSync(resolvedMount)) {
+      app.use('/uploads', express.static(resolvedMount));
+    }
+  }
   const uploadsDir = path.join(process.cwd(), 'uploads');
   if (fs.existsSync(uploadsDir)) {
     app.use('/uploads', express.static(uploadsDir));
@@ -377,6 +398,7 @@ export async function getApp(): Promise<express.Express> {
   app.get('/uploads/:filename', (req, res, next) => {
     const filename = path.basename(req.params.filename);
     const candidatePaths = [
+      ...(customMountedDir ? [path.join(path.resolve(customMountedDir), filename)] : []),
       path.join(process.cwd(), 'uploads', filename),
       path.join(os.tmpdir(), 'madecc_uploads', filename),
       path.join(os.tmpdir(), filename)

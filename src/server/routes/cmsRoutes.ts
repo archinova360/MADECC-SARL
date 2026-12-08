@@ -18,9 +18,11 @@ import { sanitizeCmsPagePayload } from '../cmsSanitizer.ts';
 import { processDueCmsSchedules, ensureCoreCmsPagesExist } from './cmsPublishingRoutes.ts';
 import { ALL_PUBLIC_PAGE_TEMPLATES } from '../cmsDefaultPages.ts';
 import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
+import { ensureMediaStorageTables } from '../../db/ensureMediaStorageTables.ts';
 import { publicationHistory } from '../../db/schema.ts';
 import {
   hasActiveDatabase,
+  isRetryableSchemaOrConnError,
   normalizeJsonField,
   normalizeStringArray,
   parseOptionalTimestamp,
@@ -30,6 +32,30 @@ import {
   sendPublishSuccess,
 } from '../publishingContract.ts';
 import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
+
+async function withMediaSchemaSelfHeal<T>(operation: () => T): Promise<Awaited<T>> {
+  await Promise.all([
+    ensureCmsTables().catch(() => {}),
+    ensureMediaStorageTables().catch(() => {}),
+  ]);
+  try {
+    return await operation();
+  } catch (err: any) {
+    const check = isRetryableSchemaOrConnError(err);
+    if (!check.retryable) throw err;
+    console.warn(
+      `[CMS_SCHEMA_SELF_HEAL] Retrying after ${check.pgCode || 'transient'} error:`,
+      err?.cause?.message || err?.message
+    );
+    if (check.isSchemaError) {
+      await ensureCmsTables(true).catch(() => {});
+      await ensureMediaStorageTables(true).catch(() => {});
+    } else {
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    return await operation();
+  }
+}
 
   async function ensureFaqDefaults() {
     const existingCats = await db.select().from(faqCategories);
@@ -711,16 +737,19 @@ export function setupCmsRoutes(app: express.Express) {
     if (!title || !category) return res.status(400).json({ error: 'Missing title or category field' });
     const finalImageUrl = (imageUrl && imageUrl.trim()) ? imageUrl.trim() : (videoUrl || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?q=80&w=1200');
     try {
-      const result = await db.insert(galleryItems).values({ 
-        title, 
-        imageUrl: finalImageUrl, 
-        videoUrl: videoUrl || null,
-        category 
-      }).returning();
+      const result = await withMediaSchemaSelfHeal(() =>
+        db.insert(galleryItems).values({ 
+          title, 
+          imageUrl: finalImageUrl, 
+          videoUrl: videoUrl || null,
+          category 
+        }).returning()
+      );
       await logAudit(req.dbUser.uid, req.dbUser.email, 'ADD_GALLERY', `Added item to gallery: ${title}`);
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[GALLERY_CREATE_ERROR]', error?.cause?.message || error?.message);
+      return sendPublishError(res, error);
     }
   });
 
@@ -1466,7 +1495,9 @@ export function setupCmsRoutes(app: express.Express) {
   app.get('/api/cms/media', async (req, res) => {
     try {
       const { category, fileType, search } = req.query;
-      let items = await db.select().from(mediaLibrary).orderBy(desc(mediaLibrary.createdAt));
+      let items = await withMediaSchemaSelfHeal(() =>
+        db.select().from(mediaLibrary).orderBy(desc(mediaLibrary.createdAt))
+      );
 
       // Auto-seed initial media assets if empty
       if (items.length === 0) {
@@ -1567,7 +1598,8 @@ export function setupCmsRoutes(app: express.Express) {
 
       res.json({ success: true, media: filtered, total: filtered.length });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[CMS_MEDIA_LIST_ERROR]', error?.cause?.message || error?.message);
+      return sendPublishError(res, error);
     }
   });
 
@@ -1595,17 +1627,35 @@ export function setupCmsRoutes(app: express.Express) {
         else resolvedProvider = 'external_https';
       }
 
+      const numericFileSize = Math.max(0, Number(data.fileSize) || 0);
+      const { classifyMediaProvider, checkMadeccLibraryQuota, recordMediaUploadEvent, syncStorageThresholdAlerts } =
+        await import('../mediaStorageQuotaService.ts');
+      const canonicalTier = classifyMediaProvider(resolvedProvider, fileUrl, data.storageTier);
+
+      if (!hasActiveDatabase()) {
+        return sendPublishError(
+          res,
+          'DATABASE_URL is not configured in this environment. Connect Neon PostgreSQL to save media assets.',
+          503,
+          'DATABASE_NOT_CONFIGURED'
+        );
+      }
+
       // Deduplicate by fileUrl so repeated uploads/registrations do not duplicate rows
-      const existingRows = await db
-        .select()
-        .from(mediaLibrary)
-        .where(eq(mediaLibrary.fileUrl, fileUrl))
-        .limit(1);
+      // (Auto-ensures schema columns & retries once on missing columns or transient Neon wakeup)
+      const existingRows = await withMediaSchemaSelfHeal(() =>
+        db
+          .select()
+          .from(mediaLibrary)
+          .where(eq(mediaLibrary.fileUrl, fileUrl))
+          .limit(1)
+      );
 
       if (existingRows.length > 0) {
         const cur = existingRows[0];
-        const updated = await db
-          .update(mediaLibrary)
+        const updated = await withMediaSchemaSelfHeal(() =>
+          db
+            .update(mediaLibrary)
           .set({
             title: data.title || cur.title,
             altText: data.altText || cur.altText,
@@ -1615,49 +1665,115 @@ export function setupCmsRoutes(app: express.Express) {
             folder: data.folder || cur.folder,
             category: data.category || cur.category,
             storageProvider: resolvedProvider || cur.storageProvider,
+            storageTier: canonicalTier,
+            verifiedBytes: Number(data.verifiedBytes) > 0 ? Number(data.verifiedBytes) : numericFileSize > 0 ? numericFileSize : cur.verifiedBytes,
+            fallbackFrom: data.fallbackFrom !== undefined ? (data.fallbackFrom || null) : cur.fallbackFrom,
+            sha256Checksum: data.sha256Checksum ? String(data.sha256Checksum).trim().toLowerCase().slice(0, 64) : cur.sha256Checksum,
+            accessLevel:
+              data.isPublic === false || String(data.accessLevel || '').toLowerCase() === 'private'
+                ? 'private'
+                : data.isPublic === true || String(data.accessLevel || '').toLowerCase() === 'public'
+                  ? 'public'
+                  : cur.accessLevel,
+            isPublic:
+              data.isPublic !== undefined
+                ? Boolean(data.isPublic)
+                : data.accessLevel !== undefined
+                  ? String(data.accessLevel).toLowerCase() !== 'private'
+                  : cur.isPublic,
+            storageNode: data.storageNode ? String(data.storageNode).slice(0, 120) : cur.storageNode,
+            sizeVerifiedAt: Number(data.verifiedBytes) > 0 ? new Date() : cur.sizeVerifiedAt,
             publicId: data.publicId || cur.publicId,
-            fileSize: Number(data.fileSize) > 0 ? Number(data.fileSize) : cur.fileSize,
+            fileSize: numericFileSize > 0 ? numericFileSize : cur.fileSize,
             uploadStatus: data.uploadStatus || 'COMPLETED',
             uploadCompletedAt: new Date(),
             fileFingerprint: data.fileFingerprint || cur.fileFingerprint,
             updatedAt: new Date(),
           })
-          .where(eq(mediaLibrary.id, cur.id))
-          .returning();
+            .where(eq(mediaLibrary.id, cur.id))
+            .returning()
+        );
 
+        void syncStorageThresholdAlerts().catch(() => {});
         return res.json({ success: true, media: updated[0], deduplicated: true });
       }
 
-      const inserted = await db.insert(mediaLibrary).values({
-        title: data.title,
-        filename: data.filename || data.title.toLowerCase().replace(/[^a-z0-9.]+/g, '-'),
-        fileUrl,
-        fileType: data.fileType || 'image',
-        mimeType: data.mimeType || 'image/jpeg',
-        fileSize: Number(data.fileSize) || 0,
-        dimensions: data.dimensions || null,
-        altText: data.altText || data.title,
-        caption: data.caption || null,
-        description: data.description || null,
-        creditSource: data.creditSource || null,
-        folder: data.folder || 'Root',
-        subtitlesUrl: data.subtitlesUrl || null,
-        transcript: data.transcript || null,
-        thumbnailUrl: data.thumbnailUrl || null,
-        durationSeconds: data.durationSeconds ? Number(data.durationSeconds) : null,
-        isPublic: data.isPublic !== undefined ? Boolean(data.isPublic) : true,
-        category: data.category || 'General',
-        tags: data.tags || [],
-        usedIn: data.usedIn || [],
-        status: data.status || 'ACTIVE',
-        storageProvider: resolvedProvider,
-        publicId: data.publicId || null,
-        uploadStatus: data.uploadStatus || 'COMPLETED',
-        uploadCompletedAt: data.uploadCompletedAt ? new Date(data.uploadCompletedAt) : new Date(),
-        ownerUserId: req.dbUser?.id || null,
-        fileFingerprint: data.fileFingerprint || null,
-        uploadedBy: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Media Admin'
-      }).returning();
+      // Enforce hard 200 GB quota when registering a new asset stored in MADECC Media Library (Tier 3)
+      if (canonicalTier === 'madecc_library' && String(data.uploadStatus || 'COMPLETED').toUpperCase() !== 'FAILED') {
+        const quota = await checkMadeccLibraryQuota(Number(data.verifiedBytes) || numericFileSize);
+        if (!quota.allowed) {
+          await recordMediaUploadEvent({
+            filename: data.filename || data.title,
+            mimeType: data.mimeType || 'application/octet-stream',
+            fileType: data.fileType || 'image',
+            category: data.category || 'General',
+            fileSize: Number(data.verifiedBytes) || numericFileSize,
+            attemptedProvider: 'madecc_library',
+            resolvedProvider: null,
+            status: quota.code === 'PERSISTENT_STORAGE_NOT_PROVISIONED' ? 'FAILED' : 'REJECTED_QUOTA',
+            errorCode: quota.code,
+            errorMessage: quota.error,
+            performedBy: req.dbUser?.email || 'Admin',
+          });
+          return res.status(quota.code === 'PERSISTENT_STORAGE_NOT_PROVISIONED' ? 503 : 507).json({
+            success: false,
+            code: quota.code,
+            error: quota.error,
+            quota: {
+              usedBytes: quota.usedBytes,
+              allocatedQuotaBytes: quota.allocatedQuotaBytes,
+              remainingBytes: quota.remainingBytes,
+              usagePercent: quota.usagePercent,
+            },
+          });
+        }
+      }
+
+      const inserted = await withMediaSchemaSelfHeal(() =>
+        db.insert(mediaLibrary).values({
+          title: data.title,
+          filename: data.filename || data.title.toLowerCase().replace(/[^a-z0-9.]+/g, '-'),
+          fileUrl,
+          fileType: data.fileType || 'image',
+          mimeType: data.mimeType || 'application/octet-stream',
+          fileSize: numericFileSize,
+          dimensions: data.dimensions || null,
+          altText: data.altText || data.title,
+          caption: data.caption || null,
+          description: data.description || null,
+          creditSource: data.creditSource || null,
+          folder: data.folder || 'Root',
+          subtitlesUrl: data.subtitlesUrl || null,
+          transcript: data.transcript || null,
+          thumbnailUrl: data.thumbnailUrl || null,
+          durationSeconds: data.durationSeconds ? Number(data.durationSeconds) : null,
+          isPublic:
+            data.isPublic !== undefined
+              ? Boolean(data.isPublic)
+              : String(data.accessLevel || '').toLowerCase() !== 'private',
+          accessLevel:
+            data.isPublic === false || String(data.accessLevel || '').toLowerCase() === 'private'
+              ? 'private'
+              : 'public',
+          category: data.category || 'General',
+          tags: Array.isArray(data.tags) ? data.tags : [],
+          usedIn: Array.isArray(data.usedIn) ? data.usedIn : [],
+          status: data.status || 'ACTIVE',
+          storageProvider: resolvedProvider,
+          storageTier: canonicalTier,
+          verifiedBytes: Number(data.verifiedBytes) > 0 ? Number(data.verifiedBytes) : numericFileSize > 0 ? numericFileSize : null,
+          fallbackFrom: data.fallbackFrom ? String(data.fallbackFrom) : null,
+          sha256Checksum: data.sha256Checksum ? String(data.sha256Checksum).trim().toLowerCase().slice(0, 64) : null,
+          storageNode: data.storageNode ? String(data.storageNode).slice(0, 120) : null,
+          sizeVerifiedAt: Number(data.verifiedBytes) > 0 || numericFileSize > 0 ? new Date() : null,
+          publicId: data.publicId || null,
+          uploadStatus: data.uploadStatus || 'COMPLETED',
+          uploadCompletedAt: data.uploadCompletedAt ? new Date(data.uploadCompletedAt) : new Date(),
+          ownerUserId: req.dbUser?.id || null,
+          fileFingerprint: data.fileFingerprint || null,
+          uploadedBy: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Media Admin'
+        }).returning()
+      );
 
       await db.insert(cmsActivityLogs).values({
         module: 'MEDIA_LIBRARY',
@@ -1665,12 +1781,20 @@ export function setupCmsRoutes(app: express.Express) {
         recordId: String(inserted[0].id),
         recordTitle: inserted[0].title,
         performedBy: req.dbUser?.email || 'Admin',
-        details: `Added media asset "${inserted[0].title}" (${inserted[0].fileType}, provider=${resolvedProvider})`
+        details: `Added media asset "${inserted[0].title}" (${inserted[0].fileType}, provider=${resolvedProvider}, tier=${canonicalTier}${data.fallbackFrom ? `, fallback_from=${data.fallbackFrom}` : ''})`
       }).catch(e => console.warn('[CMS_LOG]', e));
+
+      // Re-evaluate 70/80/90/95/100% storage threshold alerts non-blockingly
+      void syncStorageThresholdAlerts().catch(() => {});
 
       res.json({ success: true, media: inserted[0] });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[CMS_MEDIA_REGISTER_ERROR]', {
+        pgCode: error?.code || error?.cause?.code,
+        cause: error?.cause?.message,
+        message: error?.message,
+      });
+      return sendPublishError(res, error);
     }
   });
 
@@ -1678,7 +1802,9 @@ export function setupCmsRoutes(app: express.Express) {
     try {
       const id = Number(req.params.id);
       const data = req.body;
-      const existing = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+      const existing = await withMediaSchemaSelfHeal(() =>
+        db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1)
+      );
       if (existing.length === 0) {
         return res.status(404).json({ error: 'Media asset not found' });
       }
@@ -1696,7 +1822,18 @@ export function setupCmsRoutes(app: express.Express) {
           transcript: data.transcript !== undefined ? data.transcript : cur.transcript,
           thumbnailUrl: data.thumbnailUrl !== undefined ? data.thumbnailUrl : cur.thumbnailUrl,
           durationSeconds: data.durationSeconds !== undefined ? (data.durationSeconds ? Number(data.durationSeconds) : null) : cur.durationSeconds,
-          isPublic: data.isPublic !== undefined ? Boolean(data.isPublic) : cur.isPublic,
+          isPublic:
+            data.isPublic !== undefined
+              ? Boolean(data.isPublic)
+              : data.accessLevel !== undefined
+                ? String(data.accessLevel).toLowerCase() !== 'private'
+                : cur.isPublic,
+          accessLevel:
+            data.isPublic === false || String(data.accessLevel || '').toLowerCase() === 'private'
+              ? 'private'
+              : data.isPublic === true || String(data.accessLevel || '').toLowerCase() === 'public'
+                ? 'public'
+                : cur.accessLevel,
           category: data.category !== undefined ? data.category : cur.category,
           tags: data.tags !== undefined ? data.tags : cur.tags,
           usedIn: data.usedIn !== undefined ? data.usedIn : cur.usedIn,
@@ -1708,7 +1845,8 @@ export function setupCmsRoutes(app: express.Express) {
 
       res.json({ success: true, media: updated[0] });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[CMS_MEDIA_UPDATE_ERROR]', error?.cause?.message || error?.message);
+      return sendPublishError(res, error);
     }
   });
 
@@ -1716,7 +1854,9 @@ export function setupCmsRoutes(app: express.Express) {
     try {
       const id = Number(req.params.id);
       const force = String(req.query.force || '') === 'true';
-      const existing = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+      const existing = await withMediaSchemaSelfHeal(() =>
+        db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1)
+      );
       if (existing.length === 0) {
         return res.status(404).json({ error: 'Media asset not found' });
       }
@@ -1753,10 +1893,35 @@ export function setupCmsRoutes(app: express.Express) {
 
       const deleted = await db.delete(mediaLibrary).where(eq(mediaLibrary.id, id)).returning();
 
-      // Clean up underlying Cloudinary / Supabase / local object
+      // Clean up underlying Cloudinary / Supabase / MADECC-owned storage object to reclaim real storage
       void deleteFileFromCloud(asset.fileUrl, (asset as any).publicId).catch((e) =>
         console.warn('[MEDIA_CLOUD_DELETE_WARN]', e)
       );
+
+      // Re-evaluate threshold alert state & record deletion in media_access_logs
+      void import('../mediaStorageQuotaService.ts')
+        .then(({ syncStorageThresholdAlerts, recordMediaAccessLog }) =>
+          Promise.all([
+            syncStorageThresholdAlerts(),
+            recordMediaAccessLog({
+              mediaId: id,
+              filename: asset.filename || asset.title,
+              action: 'DELETE',
+              accessLevel:
+                asset.isPublic === false || String((asset as any).accessLevel || '').toLowerCase() === 'private'
+                  ? 'private'
+                  : 'public',
+              actorEmail: req.dbUser?.email || 'Admin',
+              clientIp: String(req.ip || req.headers['x-forwarded-for'] || '').split(',')[0].trim(),
+              statusCode: 200,
+              bytesServed: Number((asset as any).verifiedBytes || asset.fileSize || 0),
+              storageProvider: asset.storageProvider || null,
+              userAgent: String(req.headers['user-agent'] || ''),
+              reason: `Deleted media asset #${id}${force ? ' (forced)' : ''}`,
+            }),
+          ])
+        )
+        .catch(() => {});
 
       await db.insert(cmsActivityLogs).values({
         module: 'MEDIA_LIBRARY',
@@ -1769,7 +1934,8 @@ export function setupCmsRoutes(app: express.Express) {
 
       res.json({ success: true, message: 'Media asset deleted successfully' });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[CMS_MEDIA_DELETE_ERROR]', error?.cause?.message || error?.message);
+      return sendPublishError(res, error);
     }
   });
 
@@ -1815,18 +1981,21 @@ export function setupCmsRoutes(app: express.Express) {
     const { title, subtitle, imageUrl, videoUrl, displayOrder, active } = req.body;
     if (!title || !imageUrl) return res.status(400).json({ error: 'Title and image are required' });
     try {
-      const result = await db.insert(heroBanners).values({
-        title,
-        subtitle,
-        imageUrl,
-        videoUrl: videoUrl || null,
-        displayOrder: displayOrder ? parseInt(displayOrder) : 0,
-        active: active !== false,
-      }).returning();
+      const result = await withMediaSchemaSelfHeal(() =>
+        db.insert(heroBanners).values({
+          title,
+          subtitle,
+          imageUrl,
+          videoUrl: videoUrl || null,
+          displayOrder: displayOrder ? parseInt(displayOrder) : 0,
+          active: active !== false,
+        }).returning()
+      );
       await logAudit(req.dbUser.uid, req.dbUser.email, 'CREATE_BANNER', `Created banner: ${title}`);
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[BANNER_CREATE_ERROR]', error?.cause?.message || error?.message);
+      return sendPublishError(res, error);
     }
   });
 
@@ -1897,18 +2066,21 @@ export function setupCmsRoutes(app: express.Express) {
       if (!name || !role || !specialization) {
         return res.status(400).json({ error: 'Name, role, and specialization are required' });
       }
-      const inserted = await db.insert(teamMembers).values({
-        name,
-        role,
-        specialization,
-        image: image || null,
-        email: email || null,
-      }).returning();
+      const inserted = await withMediaSchemaSelfHeal(() =>
+        db.insert(teamMembers).values({
+          name,
+          role,
+          specialization,
+          image: image || null,
+          email: email || null,
+        }).returning()
+      );
 
       await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'CREATE_TEAM_MEMBER', `Created team member: ${name} (${role})`);
       res.json(inserted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[TEAM_CREATE_ERROR]', error?.cause?.message || error?.message);
+      return sendPublishError(res, error);
     }
   });
 
@@ -1979,17 +2151,20 @@ export function setupCmsRoutes(app: express.Express) {
       if (!title || !fileUrl) {
         return res.status(400).json({ error: 'Title and fileUrl are required' });
       }
-      const inserted = await db.insert(companyDocuments).values({
-        title,
-        fileUrl,
-        docType: docType || 'general',
-        version: version || '1.0',
-      }).returning();
+      const inserted = await withMediaSchemaSelfHeal(() =>
+        db.insert(companyDocuments).values({
+          title,
+          fileUrl,
+          docType: docType || 'general',
+          version: version || '1.0',
+        }).returning()
+      );
 
       await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'UPLOAD_DOCUMENT', `Uploaded company document: ${title}`);
       res.json(inserted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      console.error('[DOC_CREATE_ERROR]', error?.cause?.message || error?.message);
+      return sendPublishError(res, error);
     }
   });
 

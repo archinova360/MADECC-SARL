@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, integer, bigint, boolean, numeric, json, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, serial, text, timestamp, integer, bigint, boolean, numeric, doublePrecision, json, jsonb } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 
 // 1. Users table (Admin, Staff, Clients)
@@ -1635,6 +1635,14 @@ export const mediaLibrary = pgTable('media_library', {
   usedIn: json('used_in'), // Array of strings describing usage
   status: text('status').default('ACTIVE').notNull(), // ACTIVE, ARCHIVED
   storageProvider: text('storage_provider').default('cloudinary').notNull(),
+  storageTier: text('storage_tier'), // cloudinary, supabase, madecc_library, external_url (additive nullable)
+  verifiedBytes: bigint('verified_bytes', { mode: 'number' }), // Verified stored bytes after provider HEAD/stat
+  fallbackFrom: text('fallback_from'), // Upstream provider that failed before fallback succeeded
+  sizeVerifiedAt: timestamp('size_verified_at'),
+  sha256Checksum: text('sha256_checksum'), // Verified SHA-256 digest of stored bytes
+  accessLevel: text('access_level'), // public | private
+  storageNode: text('storage_node'), // MADECC-owned node hostname/ID
+  backupVerifiedAt: timestamp('backup_verified_at'),
   publicId: text('public_id'),
   uploadStatus: text('upload_status').default('COMPLETED').notNull(), // PENDING, VERIFIED, COMPLETED, FAILED
   uploadCompletedAt: timestamp('upload_completed_at'),
@@ -1672,6 +1680,113 @@ export const uploadSessions = pgTable('upload_sessions', {
   completedAt: timestamp('completed_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+// =========================================================================
+// 67C. MEDIA STORAGE CONFIG (200 GB ALLOCATION & ALERT THRESHOLDS)
+// =========================================================================
+export const mediaStorageConfig = pgTable('media_storage_config', {
+  id: integer('id').primaryKey().default(1),
+  libraryName: text('library_name').notNull().default('MADECC Group Media Library'),
+  previousQuotaBytes: bigint('previous_quota_bytes', { mode: 'number' }).notNull().default(10737418240),
+  allocatedQuotaBytes: bigint('allocated_quota_bytes', { mode: 'number' }).notNull().default(214748364800),
+  singleFileMaxBytes: bigint('single_file_max_bytes', { mode: 'number' }).notNull().default(10737418240),
+  filesystemOverheadReserveBytes: bigint('filesystem_overhead_reserve_bytes', { mode: 'number' }).notNull().default(16106127360),
+  alertThresholdMonitoring: integer('alert_threshold_monitoring').notNull().default(70),
+  alertThresholdWarning: integer('alert_threshold_warning').notNull().default(80),
+  alertThresholdHigh: integer('alert_threshold_high').notNull().default(90),
+  alertThresholdCritical: integer('alert_threshold_critical').notNull().default(95),
+  alertThresholdFull: integer('alert_threshold_full').notNull().default(100),
+  lastAlertLevel: text('last_alert_level').default('NORMAL'),
+  lastAlertPercent: doublePrecision('last_alert_percent').default(0),
+  lastAlertNotifiedAt: timestamp('last_alert_notified_at'),
+  preferredOrder: jsonb('preferred_order').notNull().default(['cloudinary', 'supabase', 'madecc_library']),
+  persistentBackendMode: text('persistent_backend_mode').default('madecc_owned'),
+  backupScheduleCron: text('backup_schedule_cron').notNull().default('0 2 * * *'),
+  backupRetentionDays: integer('backup_retention_days').notNull().default(30),
+  backupEnabled: boolean('backup_enabled').notNull().default(true),
+  backupTargetLabel: text('backup_target_label').default('Separate MADECC Backup Volume'),
+  updatedBy: text('updated_by').default('MADECC Storage Upgrade'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+// =========================================================================
+// 67D. MEDIA UPLOAD EVENTS (REAL FAILURES, FALLBACKS & QUOTA REJECTIONS)
+// =========================================================================
+export const mediaUploadEvents = pgTable('media_upload_events', {
+  id: serial('id').primaryKey(),
+  filename: text('filename').notNull(),
+  mimeType: text('mime_type'),
+  fileType: text('file_type').default('image'),
+  category: text('category').default('General'),
+  fileSize: bigint('file_size', { mode: 'number' }).notNull().default(0),
+  attemptedProvider: text('attempted_provider').notNull(),
+  resolvedProvider: text('resolved_provider'),
+  status: text('status').notNull().default('FAILED'), // FAILED, FALLBACK_SUCCESS, REJECTED_QUOTA, REJECTED_VALIDATION
+  errorCode: text('error_code'),
+  errorMessage: text('error_message'),
+  fallbackChain: jsonb('fallback_chain'),
+  performedBy: text('performed_by'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// =========================================================================
+// 67E. MEDIA STORAGE ALERTS (70 / 80 / 90 / 95 / 100% AUDIT LOG)
+// =========================================================================
+export const mediaStorageAlerts = pgTable('media_storage_alerts', {
+  id: serial('id').primaryKey(),
+  level: text('level').notNull(), // MONITORING, WARNING, HIGH_WARNING, CRITICAL, FULL
+  thresholdPercent: integer('threshold_percent').notNull(),
+  usagePercent: doublePrecision('usage_percent').notNull(),
+  usedBytes: bigint('used_bytes', { mode: 'number' }).notNull().default(0),
+  quotaBytes: bigint('quota_bytes', { mode: 'number' }).notNull().default(214748364800),
+  message: text('message').notNull(),
+  emailNotified: boolean('email_notified').notNull().default(false),
+  acknowledged: boolean('acknowledged').notNull().default(false),
+  acknowledgedBy: text('acknowledged_by'),
+  acknowledgedAt: timestamp('acknowledged_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// =========================================================================
+// 67F. MEDIA ACCESS & DELIVERY AUDIT LOGS
+// =========================================================================
+export const mediaAccessLogs = pgTable('media_access_logs', {
+  id: serial('id').primaryKey(),
+  mediaId: integer('media_id'),
+  filename: text('filename'),
+  action: text('action').notNull(), // DELIVER, DOWNLOAD, SIGNED_URL, ACCESS_DENIED, INTEGRITY_CHECK, UPLOAD, DELETE
+  accessLevel: text('access_level').default('public'),
+  actorEmail: text('actor_email'),
+  ipHash: text('ip_hash'),
+  statusCode: integer('status_code').notNull().default(200),
+  bytesServed: bigint('bytes_served', { mode: 'number' }).notNull().default(0),
+  storageProvider: text('storage_provider'),
+  userAgent: text('user_agent'),
+  reason: text('reason'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// =========================================================================
+// 67G. MEDIA BACKUP SNAPSHOTS & RECOVERY TESTS (SEPARATE FROM 200 GB QUOTA)
+// =========================================================================
+export const mediaBackupRuns = pgTable('media_backup_runs', {
+  id: serial('id').primaryKey(),
+  snapshotId: text('snapshot_id').notNull().unique(),
+  backendMode: text('backend_mode').notNull(),
+  backupLocation: text('backup_location').notNull(),
+  status: text('status').notNull().default('COMPLETED'),
+  filesBackedUp: integer('files_backed_up').notNull().default(0),
+  backupBytes: bigint('backup_bytes', { mode: 'number' }).notNull().default(0),
+  manifestSha256: text('manifest_sha256'),
+  verifiedOk: boolean('verified_ok').notNull().default(false),
+  restoreTestedAt: timestamp('restore_tested_at'),
+  restoreTestStatus: text('restore_test_status'),
+  restoreTestDetails: text('restore_test_details'),
+  triggeredBy: text('triggered_by').default('Admin'),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
 // =========================================================================

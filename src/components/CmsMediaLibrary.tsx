@@ -21,6 +21,21 @@ import {
   Replace,
   AlertTriangle,
   HardDrive,
+  ChevronDown,
+  ChevronUp,
+  Bell,
+  Cloud,
+  Database,
+  ShieldAlert,
+  ShieldCheck,
+  Clock,
+  XCircle,
+  Lock,
+  Globe,
+  Download,
+  Archive,
+  KeyRound,
+  Activity,
 } from 'lucide-react';
 import { MediaItem } from '../types.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
@@ -31,10 +46,22 @@ import {
   uploadMediaAssetDirect,
   ingestRemoteMediaUrl,
   fetchUploadCapabilities,
+  fetchMediaStorageOverview,
+  acknowledgeMediaStorageAlert,
+  triggerMediaLibraryBackup,
+  testMediaLibraryRecovery,
+  saveMediaBackupSchedule,
+  verifyMediaAssetChecksum,
+  createPrivateMediaSignedUrl,
+  isPreviewableClientMedia,
   formatBytes,
   formatEta,
   formatSpeed,
+  SAFE_ADMIN_ALL_ACCEPT,
+  SAFE_ADMIN_SUPPORTED_FORMATS_LABEL,
+  DirectUploadResult,
   UploadCapabilities,
+  MediaStorageOverviewData,
 } from '../lib/directMediaUpload.ts';
 
 interface CmsMediaLibraryProps {
@@ -65,7 +92,7 @@ export default function CmsMediaLibrary({
     file: File;
     title: string;
     previewUrl: string | null;
-    kind: 'image' | 'video' | 'document';
+    kind: 'image' | 'video' | 'audio' | 'document';
     status: 'queued' | 'uploading' | 'paused' | 'verifying' | 'completed' | 'error' | 'cancelled';
     percent: number;
     loadedBytes: number;
@@ -76,14 +103,31 @@ export default function CmsMediaLibrary({
     error?: string;
     duplicateMatch?: MediaItem | null;
     resultUrl?: string;
+    uploadedResult?: DirectUploadResult;
   }
 
   const [capabilities, setCapabilities] = useState<UploadCapabilities | null>(null);
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(false);
+  const [storageOverview, setStorageOverview] = useState<MediaStorageOverviewData | null>(null);
+  const [storageOverviewLoading, setStorageOverviewLoading] = useState(false);
+  const [storageDetailsOpen, setStorageDetailsOpen] = useState(false);
+  const [storageDetailTab, setStorageDetailTab] = useState<
+    'file_type' | 'category' | 'provider' | 'recent' | 'failed' | 'alerts' | 'backups' | 'access_logs'
+  >('provider');
+  const [acknowledgingAlertId, setAcknowledgingAlertId] = useState<number | null>(null);
+  const [backupRunning, setBackupRunning] = useState(false);
+  const [backupTestingKey, setBackupTestingKey] = useState<string | null>(null);
+  const [backupSavingSchedule, setBackupSavingSchedule] = useState(false);
+  const [backupCronInput, setBackupCronInput] = useState('0 2 * * *');
+  const [backupRetentionInput, setBackupRetentionInput] = useState(30);
+  const [backupEnabledInput, setBackupEnabledInput] = useState(true);
+  const [verifyingAssetId, setVerifyingAssetId] = useState<number | null>(null);
+  const [signingAssetId, setSigningAssetId] = useState<number | null>(null);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadCategory, setUploadCategory] = useState(initialFilterType === 'video' ? 'Hero Media' : 'General');
   const [uploadFolder, setUploadFolder] = useState(initialFilterType === 'video' ? 'Videos' : 'Root');
+  const [uploadAccessLevel, setUploadAccessLevel] = useState<'public' | 'private'>('public');
   const [uploadAltText, setUploadAltText] = useState('');
   const [uploadCaption, setUploadCaption] = useState('');
   const [uploadDescription, setUploadDescription] = useState('');
@@ -162,8 +206,162 @@ export default function CmsMediaLibrary({
     }
   };
 
+  const loadStorageOverview = async (refresh = false) => {
+    if (isPickerMode) return;
+    setStorageOverviewLoading(true);
+    try {
+      const token = await getAuthToken();
+      const data = await fetchMediaStorageOverview({ authToken: token, refresh });
+      if (data) {
+        setStorageOverview(data);
+        setBackupCronInput(data.backups.scheduleCron || '0 2 * * *');
+        setBackupRetentionInput(data.backups.retentionDays || 30);
+        setBackupEnabledInput(data.backups.enabled !== false);
+      }
+    } finally {
+      setStorageOverviewLoading(false);
+    }
+  };
+
+  const handleRunBackup = async () => {
+    setBackupRunning(true);
+    try {
+      const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
+      const res = await triggerMediaLibraryBackup({ authToken: token, csrfHeaders: csrf });
+      if (res.success && res.snapshot) {
+        showNotice(
+          'success',
+          `Backup ${res.snapshot.snapshotId} completed (${res.snapshot.filesBackedUp} file(s), ${formatBytes(res.snapshot.backupBytes)}, SHA-256 manifest verified).`
+        );
+        await loadStorageOverview(true);
+      } else {
+        showNotice('error', res.error || 'Backup run failed.');
+      }
+    } finally {
+      setBackupRunning(false);
+    }
+  };
+
+  const handleTestRecovery = async (backupRunId: number, mode: 'verify' | 'restore') => {
+    const key = `${backupRunId}:${mode}`;
+    setBackupTestingKey(key);
+    try {
+      const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
+      const res = await testMediaLibraryRecovery(backupRunId, mode, { authToken: token, csrfHeaders: csrf });
+      if (res.success) {
+        showNotice('success', res.details || `Backup ${mode} passed.`);
+      } else {
+        showNotice('error', res.error || res.details || `Backup ${mode} reported issues.`);
+      }
+      await loadStorageOverview(false);
+    } finally {
+      setBackupTestingKey(null);
+    }
+  };
+
+  const handleSaveBackupSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBackupSavingSchedule(true);
+    try {
+      const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
+      const res = await saveMediaBackupSchedule(
+        {
+          cron: backupCronInput.trim() || '0 2 * * *',
+          retentionDays: Math.max(1, Number(backupRetentionInput) || 30),
+          enabled: backupEnabledInput,
+        },
+        { authToken: token, csrfHeaders: csrf }
+      );
+      if (res.success) {
+        showNotice('success', 'Backup schedule configuration saved.');
+        await loadStorageOverview(false);
+      } else {
+        showNotice('error', res.error || 'Failed to save backup schedule.');
+      }
+    } finally {
+      setBackupSavingSchedule(false);
+    }
+  };
+
+  const handleVerifyIntegrity = async (item: MediaItem) => {
+    setVerifyingAssetId(item.id);
+    try {
+      const token = await getAuthToken();
+      const res = await verifyMediaAssetChecksum(item.id, { authToken: token });
+      if (res.verified && res.integrityOk) {
+        showNotice(
+          'success',
+          `SHA-256 verified OK for "${item.title}" (${res.sha256 ? res.sha256.slice(0, 16) + '...' : 'ok'}, ${formatBytes(res.bytes)}).`
+        );
+        void loadStorageOverview(false);
+      } else {
+        showNotice('error', res.reason || `Could not verify checksum for "${item.title}".`);
+      }
+    } finally {
+      setVerifyingAssetId(null);
+    }
+  };
+
+  const handleCopySignedUrl = async (item: MediaItem) => {
+    setSigningAssetId(item.id);
+    try {
+      const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
+      const res = await createPrivateMediaSignedUrl(item.id, {
+        ttlSeconds: 900,
+        download: false,
+        authToken: token,
+        csrfHeaders: csrf,
+      });
+      if (res.success && res.signedUrl) {
+        const absolute = `${window.location.origin}${res.signedUrl}`;
+        await navigator.clipboard.writeText(absolute).catch(() => {});
+        showNotice(
+          'success',
+          `Expiring 15-minute signed URL copied for "${item.title}" (expires ${res.expiresAt ? new Date(res.expiresAt).toLocaleTimeString() : 'in 15m'}).`
+        );
+      } else {
+        showNotice('error', res.error || 'Failed to generate signed URL.');
+      }
+    } finally {
+      setSigningAssetId(null);
+    }
+  };
+
+  const handleAcknowledgeAlert = async (alertId: number) => {
+    setAcknowledgingAlertId(alertId);
+    try {
+      const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
+      const ok = await acknowledgeMediaStorageAlert(alertId, { authToken: token, csrfHeaders: csrf });
+      if (ok) {
+        setStorageOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                alerts: prev.alerts.map((a) =>
+                  a.id === alertId
+                    ? { ...a, acknowledged: true, acknowledgedAt: new Date().toISOString() }
+                    : a
+                ),
+              }
+            : prev
+        );
+        showNotice('success', 'Storage alert acknowledged.');
+      }
+    } finally {
+      setAcknowledgingAlertId(null);
+    }
+  };
+
   useEffect(() => {
     loadCapabilities(false);
+    if (!isPickerMode) {
+      loadStorageOverview(false);
+    }
     return () => {
       previewUrlsRef.current.forEach((u) => {
         try {
@@ -222,7 +420,10 @@ export default function CmsMediaLibrary({
 
     const newItems: QueuedUploadItem[] = incoming.map((file) => {
       const isVid = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(file.name);
-      const isImg = file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|avif|svg)$/i.test(file.name);
+      const isAud = file.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(file.name);
+      const isImg =
+        file.type.startsWith('image/') ||
+        /\.(jpg|jpeg|png|webp|gif|avif|bmp|tif|tiff|svg|ico|heic|heif)$/i.test(file.name);
       let previewUrl: string | null = null;
       if (isImg || isVid) {
         previewUrl = URL.createObjectURL(file);
@@ -238,7 +439,7 @@ export default function CmsMediaLibrary({
         file,
         title: file.name.replace(/\.[^/.]+$/, ''),
         previewUrl,
-        kind: isVid ? 'video' : isImg ? 'image' : 'document',
+        kind: isVid ? 'video' : isAud ? 'audio' : isImg ? 'image' : 'document',
         status: 'queued',
         percent: 0,
         loadedBytes: 0,
@@ -317,66 +518,115 @@ export default function CmsMediaLibrary({
     };
 
     try {
-      setUploadQueue((prev) =>
-        prev.map((q) =>
-          q.id === item.id ? { ...q, status: 'uploading', error: undefined, stageLabel: 'Signing upload ticket...' } : q
-        )
-      );
+      let directRes: DirectUploadResult;
+      if (item.uploadedResult?.url) {
+        directRes = item.uploadedResult;
+        setUploadQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id
+              ? {
+                  ...q,
+                  status: 'verifying',
+                  percent: 97,
+                  error: undefined,
+                  stageLabel: 'Retrying database registration (reusing uploaded file)...',
+                }
+              : q
+          )
+        );
+      } else {
+        setUploadQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id ? { ...q, status: 'uploading', error: undefined, stageLabel: 'Signing upload ticket...' } : q
+          )
+        );
 
-      const directRes = await uploadMediaAssetDirect({
-        file: item.file,
-        folder: `madecc/cms_media/${uploadFolder.toLowerCase()}`,
-        fileType: uploadCategory === 'Logos' ? 'logo' : undefined,
-        authToken,
-        csrfHeaders: csrf,
-        useCmsEndpoint: true,
-        signal: controller.signal,
-        shouldPause: () => pausedIdsRef.current.has(item.id),
-        waitWhilePaused: () =>
-          new Promise<'resume' | 'abort'>((resolve) => {
+        directRes = await uploadMediaAssetDirect({
+          file: item.file,
+          folder: `madecc/cms_media/${uploadFolder.toLowerCase()}`,
+          fileType: uploadCategory === 'Logos' ? 'logo' : undefined,
+          category: uploadCategory,
+          accessLevel: uploadAccessLevel,
+          authToken,
+          csrfHeaders: csrf,
+          useCmsEndpoint: true,
+          signal: controller.signal,
+          shouldPause: () => pausedIdsRef.current.has(item.id),
+          waitWhilePaused: () =>
+            new Promise<'resume' | 'abort'>((resolve) => {
+              setUploadQueue((prev) =>
+                prev.map((q) => (q.id === item.id ? { ...q, status: 'paused' } : q))
+              );
+              pauseResolversRef.current.set(item.id, resolve);
+            }),
+          onProgress: (p) => {
             setUploadQueue((prev) =>
-              prev.map((q) => (q.id === item.id ? { ...q, status: 'paused' } : q))
+              prev.map((q) =>
+                q.id === item.id
+                  ? {
+                      ...q,
+                      status: p.stage === 'paused' ? 'paused' : p.stage === 'verifying' ? 'verifying' : 'uploading',
+                      percent: p.percent,
+                      loadedBytes: p.loadedBytes,
+                      speedBytesPerSec: p.speedBytesPerSec,
+                      etaSeconds: p.etaSeconds,
+                      stageLabel: p.label,
+                      chunkText:
+                        p.chunkIndex && p.totalChunks ? `Chunk ${p.chunkIndex}/${p.totalChunks}` : undefined,
+                    }
+                  : q
+              )
             );
-            pauseResolversRef.current.set(item.id, resolve);
-          }),
-        onProgress: (p) => {
-          setUploadQueue((prev) =>
-            prev.map((q) =>
-              q.id === item.id
-                ? {
-                    ...q,
-                    status: p.stage === 'paused' ? 'paused' : p.stage === 'verifying' ? 'verifying' : 'uploading',
-                    percent: p.percent,
-                    loadedBytes: p.loadedBytes,
-                    speedBytesPerSec: p.speedBytesPerSec,
-                    etaSeconds: p.etaSeconds,
-                    stageLabel: p.label,
-                    chunkText:
-                      p.chunkIndex && p.totalChunks ? `Chunk ${p.chunkIndex}/${p.totalChunks}` : undefined,
-                  }
-                : q
-            )
-          );
-          if (totalCount === 1) {
-            setUploadProgress(p.percent);
-            setUploadStatusLabel(p.label);
-          }
-        },
-      });
+            if (totalCount === 1) {
+              setUploadProgress(p.percent);
+              setUploadStatusLabel(p.label);
+            }
+          },
+        });
+      }
 
       const mimeType = directRes.mimeType || item.file.type || 'application/octet-stream';
+      const fileNameLower = (directRes.filename || item.file.name || '').toLowerCase();
       const resolvedTitle = resolveItemTitle();
-      let finalFileType: 'image' | 'video' | 'document' | 'logo' = 'image';
-      if (mimeType.startsWith('video/')) finalFileType = 'video';
-      else if (uploadCategory === 'Logos') finalFileType = 'logo';
-      else if (mimeType.includes('pdf') || mimeType.includes('doc') || item.kind === 'document') {
+      let finalFileType: 'image' | 'video' | 'audio' | 'document' | 'logo' = 'image';
+      if (mimeType.startsWith('video/') || item.kind === 'video') {
+        finalFileType = 'video';
+      } else if (mimeType.startsWith('audio/') || item.kind === 'audio') {
+        finalFileType = 'audio';
+      } else if (uploadCategory === 'Logos' && (mimeType.startsWith('image/') || item.kind === 'image')) {
+        finalFileType = 'logo';
+      } else if (
+        item.kind === 'document' ||
+        mimeType === 'application/octet-stream' ||
+        mimeType.includes('pdf') ||
+        mimeType.includes('doc') ||
+        mimeType.includes('sheet') ||
+        mimeType.includes('presentation') ||
+        mimeType.includes('zip') ||
+        mimeType.includes('gzip') ||
+        mimeType.includes('tar') ||
+        mimeType.includes('rar') ||
+        mimeType.includes('7z') ||
+        mimeType.includes('pgp') ||
+        mimeType.includes('epub') ||
+        mimeType.startsWith('text/') ||
+        /\.(pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub|txt|csv|md|vtt|zip|tar|gz|tgz|bz2|7z|rar|gpg|pgp|asc|sig|dwg|dxf|ifc|step|stp|json|xml|ya?ml|kml|geojson)$/i.test(
+          fileNameLower
+        )
+      ) {
         finalFileType = 'document';
       }
 
       setUploadQueue((prev) =>
         prev.map((q) =>
           q.id === item.id
-            ? { ...q, status: 'verifying', percent: 97, stageLabel: 'Saving asset metadata in Neon DB...' }
+            ? {
+                ...q,
+                status: 'verifying',
+                percent: 97,
+                uploadedResult: directRes,
+                stageLabel: 'Saving asset metadata in Neon DB...',
+              }
             : q
         )
       );
@@ -390,7 +640,13 @@ export default function CmsMediaLibrary({
           fileUrl: directRes.url,
           fileType: finalFileType,
           mimeType,
-          fileSize: directRes.fileSize || item.file.size,
+          fileSize: directRes.verifiedBytes || directRes.fileSize || item.file.size,
+          verifiedBytes: directRes.verifiedBytes || directRes.fileSize || item.file.size,
+          fallbackFrom: directRes.fallbackFrom || undefined,
+          sha256Checksum: directRes.sha256Checksum || undefined,
+          storageNode: directRes.storageNode || undefined,
+          accessLevel: directRes.accessLevel || uploadAccessLevel,
+          isPublic: (directRes.accessLevel || uploadAccessLevel) !== 'private',
           dimensions: directRes.dimensions,
           storageProvider: directRes.storageProvider,
           publicId: directRes.publicId || '',
@@ -433,8 +689,10 @@ export default function CmsMediaLibrary({
             : q
         )
       );
+      void loadStorageOverview(false);
       return true;
     } catch (err: any) {
+      void loadStorageOverview(false);
       const isAbort = err?.name === 'AbortError';
       setUploadQueue((prev) =>
         prev.map((q) =>
@@ -494,6 +752,7 @@ export default function CmsMediaLibrary({
     setUploadTranscript('');
     setUploadDurationSeconds('');
     setUploadUrlDirect('');
+    setUploadAccessLevel('public');
     setUploadError('');
     setUploadProgress(0);
     setUploadStatusLabel('');
@@ -604,6 +863,8 @@ export default function CmsMediaLibrary({
           description: uploadDescription,
           creditSource: uploadCreditSource,
           folder: uploadFolder,
+          accessLevel: uploadAccessLevel,
+          isPublic: uploadAccessLevel !== 'private',
           thumbnailUrl: uploadThumbnailUrl || undefined,
           subtitlesUrl: uploadSubtitlesUrl || undefined,
           transcript: uploadTranscript || undefined,
@@ -725,6 +986,7 @@ export default function CmsMediaLibrary({
 
       setDeleteConfirmModal(null);
       setMediaList((prev) => prev.filter((m) => m.id !== item.id));
+      void loadStorageOverview(false);
       showNotice('success', `Deleted "${item.title}" from Media Library.`);
     } catch (err: any) {
       showNotice('error', err.message || 'Failed to delete media asset.');
@@ -810,6 +1072,7 @@ export default function CmsMediaLibrary({
         `Asset replaced cleanly (${res.updatedRefsCount || 0} hero banner reference(s) updated).`
       );
       fetchMedia();
+      void loadStorageOverview(false);
     } catch (err: any) {
       showNotice('error', err.message || 'Failed to replace asset.');
     } finally {
@@ -858,11 +1121,14 @@ export default function CmsMediaLibrary({
 
         <div className="flex items-center gap-3">
           <button
-            onClick={() => fetchMedia()}
+            onClick={() => {
+              fetchMedia();
+              void loadStorageOverview(true);
+            }}
             className="p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg transition-colors border border-slate-700"
-            title="Refresh Media"
+            title="Refresh Media & Storage Telemetry"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-amber-500' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${loading || storageOverviewLoading ? 'animate-spin text-amber-500' : ''}`} />
           </button>
 
           <button
@@ -874,6 +1140,720 @@ export default function CmsMediaLibrary({
           </button>
         </div>
       </div>
+
+      {/* Integrated 200 GB Real-Time Storage Capacity Overview (Existing MADECC Media Library) */}
+      {!isPickerMode && (
+        <div className="mt-4 rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-3" id="madecc-storage-overview">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                <HardDrive className="w-4 h-4 text-amber-500" />
+                Storage Overview — 200 GB MADECC-Owned Allocation
+                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  10 GB → 200 GB (+190 GB)
+                </span>
+                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  MADECC-Owned · Self-Hosted Only
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Preferred fallback order: <span className="text-slate-200 font-medium">1. Cloudinary</span> →{' '}
+                <span className="text-slate-200 font-medium">2. Supabase Storage</span> →{' '}
+                <span className="text-amber-300 font-medium">3. MADECC-Owned Media Library (200 GB usable quota)</span>
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => loadStorageOverview(true)}
+                disabled={storageOverviewLoading}
+                className="text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3 h-3 ${storageOverviewLoading ? 'animate-spin text-amber-400' : ''}`} />
+                Sync Telemetry
+              </button>
+              <button
+                type="button"
+                onClick={() => setStorageDetailsOpen((v) => !v)}
+                className="text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 flex items-center gap-1.5"
+              >
+                {storageDetailsOpen ? (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" /> Hide Breakdowns
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" /> View Breakdowns &amp; Logs
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {storageOverview ? (
+            <>
+              {/* Threshold Alert Banner (70 / 80 / 90 / 95 / 100%) */}
+              {storageOverview.madeccLibrary.alert.level !== 'NORMAL' && (
+                <div
+                  className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+                    storageOverview.madeccLibrary.alert.level === 'FULL' ||
+                    storageOverview.madeccLibrary.alert.level === 'CRITICAL'
+                      ? 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                      : storageOverview.madeccLibrary.alert.level === 'HIGH_WARNING'
+                        ? 'bg-orange-500/15 border-orange-500/40 text-orange-200'
+                        : storageOverview.madeccLibrary.alert.level === 'WARNING'
+                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                          : 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                  }`}
+                >
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="flex-1">
+                    <div className="font-bold">{storageOverview.madeccLibrary.alert.label}</div>
+                    <p className="text-[11px] opacity-90 mt-0.5">{storageOverview.madeccLibrary.alert.message}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Honest Physical Backend Provisioning Notice (never hides unprovisioned external storage) */}
+              {storageOverview.madeccLibrary.backend.provisioningRequired && (
+                <div className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                  <div>
+                    <span className="font-semibold text-amber-300">Physical Storage Verification Notice: </span>
+                    {storageOverview.madeccLibrary.backend.statusNote}
+                  </div>
+                </div>
+              )}
+
+              {/* 3 Distinct Provider Capacity Cards (Zero double-counting across providers) */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 tabular-nums">
+                {/* Card 1: MADECC-Owned Media Library 200 GB Allocation */}
+                <div className="rounded-lg bg-slate-900 border border-slate-800 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <HardDrive className="w-3.5 h-3.5 text-amber-400" />
+                      MADECC-Owned Library (Tier 3)
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                        storageOverview.madeccLibrary.alert.uploadsBlocked
+                          ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                          : storageOverview.madeccLibrary.backend.meetsFull200GbUsable
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      }`}
+                    >
+                      {storageOverview.madeccLibrary.alert.uploadsBlocked
+                        ? 'FULL (100%)'
+                        : storageOverview.madeccLibrary.backend.meetsFull200GbUsable
+                          ? '200 GB Verified'
+                          : storageOverview.madeccLibrary.backend.mode === 'ephemeral_blocked'
+                            ? 'Server Required'
+                            : 'Quota Set · Needs Disk'}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between text-xs">
+                    <span className="text-white font-bold">
+                      {formatBytes(storageOverview.madeccLibrary.usedBytes)}{' '}
+                      <span className="text-slate-400 font-normal">
+                        / {formatBytes(storageOverview.madeccLibrary.allocatedQuotaBytes)}
+                      </span>
+                    </span>
+                    <span className="font-mono text-[11px] text-amber-300">
+                      {storageOverview.madeccLibrary.usagePercent.toFixed(2)}%
+                    </span>
+                  </div>
+                  <progress
+                    value={Math.min(100, storageOverview.madeccLibrary.usagePercent)}
+                    max={100}
+                    aria-label="MADECC Media Library 200 GB usage"
+                    className={`w-full h-2 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-800 ${
+                      storageOverview.madeccLibrary.usagePercent >= 95
+                        ? '[&::-webkit-progress-value]:bg-rose-500 [&::-moz-progress-bar]:bg-rose-500'
+                        : storageOverview.madeccLibrary.usagePercent >= 90
+                          ? '[&::-webkit-progress-value]:bg-orange-500 [&::-moz-progress-bar]:bg-orange-500'
+                          : storageOverview.madeccLibrary.usagePercent >= 80
+                            ? '[&::-webkit-progress-value]:bg-amber-500 [&::-moz-progress-bar]:bg-amber-500'
+                            : '[&::-webkit-progress-value]:bg-emerald-500 [&::-moz-progress-bar]:bg-emerald-500'
+                    }`}
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Remaining: {formatBytes(storageOverview.madeccLibrary.remainingBytes)}</span>
+                    <span>{storageOverview.madeccLibrary.fileCount} file(s)</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 space-y-0.5">
+                    <div className="truncate" title={storageOverview.madeccLibrary.backend.locationLabel}>
+                      Node: {storageOverview.madeccLibrary.backend.label}
+                    </div>
+                    {storageOverview.madeccLibrary.backend.physicalTotalBytes !== null && (
+                      <div>
+                        Physical: {formatBytes(storageOverview.madeccLibrary.backend.physicalTotalBytes)} · Usable after{' '}
+                        {formatBytes(storageOverview.madeccLibrary.backend.fsOverheadReserveBytes)} reserve:{' '}
+                        <strong className={storageOverview.madeccLibrary.backend.meetsFull200GbUsable ? 'text-emerald-300' : 'text-amber-300'}>
+                          {storageOverview.madeccLibrary.backend.usableCapacityAfterOverheadBytes !== null
+                            ? formatBytes(storageOverview.madeccLibrary.backend.usableCapacityAfterOverheadBytes)
+                            : '0 B'}
+                        </strong>
+                        {storageOverview.madeccLibrary.backend.missingPhysicalBytesFor200Gb > 0 && (
+                          <span className="text-amber-400">
+                            {' '}({formatBytes(storageOverview.madeccLibrary.backend.missingPhysicalBytesFor200Gb)} short)
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div className="text-slate-500">
+                      Backups (separate from 200 GB):{' '}
+                      {storageOverview.madeccLibrary.backend.backup.separateFromLibrary
+                        ? `${formatBytes(storageOverview.backups.totalBackupBytesSeparate)} (${storageOverview.backups.runsCount} snapshot(s))`
+                        : 'Not mounted yet'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Card 2: Cloudinary Primary CDN */}
+                <div className="rounded-lg bg-slate-900 border border-slate-800 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Cloud className="w-3.5 h-3.5 text-sky-400" />
+                      Cloudinary CDN (Tier 1)
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                      {storageOverview.providers.cloudinary.configured
+                        ? storageOverview.providers.cloudinary.plan
+                        : 'Unconfigured'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-200">
+                    Library assets:{' '}
+                    <strong className="text-white">
+                      {formatBytes(storageOverview.providers.cloudinary.libraryBytes)}
+                    </strong>{' '}
+                    <span className="text-slate-400">
+                      ({storageOverview.providers.cloudinary.libraryFileCount} files)
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Account total:{' '}
+                    {storageOverview.providers.cloudinary.accountStorageUsageBytes !== null
+                      ? formatBytes(storageOverview.providers.cloudinary.accountStorageUsageBytes)
+                      : 'Unavailable'}
+                    {storageOverview.providers.cloudinary.creditsUsagePercent !== null
+                      ? ` · ${storageOverview.providers.cloudinary.creditsUsagePercent.toFixed(1)}% credits`
+                      : ''}
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    Single-file cap: {formatBytes(storageOverview.providers.cloudinary.imageMaxBytes)} img/doc ·{' '}
+                    {formatBytes(storageOverview.providers.cloudinary.videoMaxBytes)} video
+                  </div>
+                </div>
+
+                {/* Card 3: Supabase Secondary Storage */}
+                <div className="rounded-lg bg-slate-900 border border-slate-800 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Database className="w-3.5 h-3.5 text-emerald-400" />
+                      Supabase Storage (Tier 2)
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                        storageOverview.providers.supabase.probeStatus === 'verified'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : storageOverview.providers.supabase.configured
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                      }`}
+                    >
+                      {storageOverview.providers.supabase.probeStatus === 'verified'
+                        ? 'Live'
+                        : storageOverview.providers.supabase.configured
+                          ? 'Probe Error'
+                          : 'Unconfigured'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-200">
+                    Library assets:{' '}
+                    <strong className="text-white">
+                      {formatBytes(storageOverview.providers.supabase.libraryBytes)}
+                    </strong>{' '}
+                    <span className="text-slate-400">
+                      ({storageOverview.providers.supabase.libraryFileCount} files)
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate" title={storageOverview.providers.supabase.probeError || ''}>
+                    Bucket: {storageOverview.providers.supabase.bucketName || '—'}
+                    {storageOverview.providers.supabase.probeError
+                      ? ` (${storageOverview.providers.supabase.probeError})`
+                      : ''}
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    Max single file:{' '}
+                    {storageOverview.providers.supabase.effectiveMaxBytes > 0
+                      ? formatBytes(storageOverview.providers.supabase.effectiveMaxBytes)
+                      : 'Unavailable'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick KPI Totals Strip */}
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] text-slate-400 pt-1 border-t border-slate-800/80 tabular-nums">
+                <span>
+                  Active Files: <strong className="text-white">{storageOverview.totals.totalActiveFiles}</strong>
+                </span>
+                <span>
+                  Managed Footprint:{' '}
+                  <strong className="text-white">
+                    {formatBytes(storageOverview.totals.totalManagedCloudAndLibraryBytes)}
+                  </strong>
+                </span>
+                <span>
+                  External HTTPS Refs:{' '}
+                  <strong className="text-slate-200">
+                    {storageOverview.providers.externalUrl.libraryFileCount} (
+                    {formatBytes(storageOverview.providers.externalUrl.libraryBytes)})
+                  </strong>
+                </span>
+                <span>
+                  Private: <strong className="text-slate-200">{storageOverview.totals.privateFilesCount}</strong>
+                </span>
+                <span>
+                  SHA-256 Verified: <strong className="text-emerald-300">{storageOverview.totals.checksumVerifiedCount}</strong>
+                </span>
+                <span>
+                  Fallbacks: <strong className="text-amber-300">{storageOverview.totals.fallbackUploadsCount}</strong>
+                </span>
+                <span>
+                  Failed:{' '}
+                  <strong
+                    className={
+                      storageOverview.totals.failedUploadsCount > 0 ? 'text-rose-400' : 'text-emerald-400'
+                    }
+                  >
+                    {storageOverview.totals.failedUploadsCount}
+                  </strong>
+                </span>
+                <span className="text-[10px] text-slate-500 ml-auto">
+                  Alerts at {storageOverview.thresholds.monitoring}% / {storageOverview.thresholds.warning}% /{' '}
+                  {storageOverview.thresholds.high}% / {storageOverview.thresholds.critical}% /{' '}
+                  {storageOverview.thresholds.full}%
+                </span>
+              </div>
+
+              {/* Expandable Detailed Breakdowns, Recent Uploads, Failed Uploads, Alert Audit Log, Backups & Access Logs */}
+              {storageDetailsOpen && (
+                <div className="pt-3 border-t border-slate-800 space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'provider', label: 'By Provider' },
+                        { id: 'file_type', label: 'By File Type' },
+                        { id: 'category', label: 'By Category' },
+                        { id: 'recent', label: `Recent Uploads (${storageOverview.recentUploads.length})` },
+                        { id: 'failed', label: `Failed Uploads (${storageOverview.failedUploads.length})` },
+                        { id: 'alerts', label: `Alerts (${storageOverview.alerts.length})` },
+                        { id: 'backups', label: `Backups & Recovery (${storageOverview.backups.runsCount})` },
+                        { id: 'access_logs', label: `Access Logs (${storageOverview.accessLogs.length})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setStorageDetailTab(tab.id)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                          storageDetailTab === tab.id
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {storageDetailTab === 'provider' && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs tabular-nums">
+                        <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="py-1.5 pr-3">Storage Provider</th>
+                            <th className="py-1.5 px-3">Files</th>
+                            <th className="py-1.5 px-3">Tracked Size</th>
+                            <th className="py-1.5 px-3">Share</th>
+                            <th className="py-1.5 pl-3">Counts vs 200 GB</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60">
+                          {storageOverview.breakdownByProvider.map((row) => (
+                            <tr key={row.provider}>
+                              <td className="py-2 pr-3 font-medium text-slate-200">{row.label}</td>
+                              <td className="py-2 px-3 text-slate-300">{row.fileCount}</td>
+                              <td className="py-2 px-3 text-white font-semibold">{formatBytes(row.bytes)}</td>
+                              <td className="py-2 px-3 text-slate-400">{row.sharePercent.toFixed(1)}%</td>
+                              <td className="py-2 pl-3">
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                                    row.countsTowardMadecc200Gb
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-slate-800 text-slate-400'
+                                  }`}
+                                >
+                                  {row.countsTowardMadecc200Gb ? 'YES (Own Quota)' : 'NO (Separate)'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {storageDetailTab === 'file_type' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 tabular-nums">
+                      {storageOverview.breakdownByFileType.length === 0 ? (
+                        <p className="text-xs text-slate-400 col-span-full">No verified media records found.</p>
+                      ) : (
+                        storageOverview.breakdownByFileType.map((row) => (
+                          <div key={row.fileType} className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-semibold uppercase text-white">{row.fileType}</span>
+                              <span className="text-slate-300 font-mono">{formatBytes(row.bytes)}</span>
+                            </div>
+                            <progress
+                              value={Math.min(100, row.sharePercent)}
+                              max={100}
+                              aria-label={`${row.fileType} storage share`}
+                              className="w-full h-1.5 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-800 [&::-webkit-progress-value]:bg-amber-500 [&::-moz-progress-bar]:bg-amber-500"
+                            />
+                            <div className="flex items-center justify-between text-[10px] text-slate-400">
+                              <span>{row.fileCount} file(s) · {row.sharePercent.toFixed(1)}%</span>
+                              <span>MADECC Lib: {formatBytes(row.madeccLibraryBytes)}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {storageDetailTab === 'category' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 tabular-nums">
+                      {storageOverview.breakdownByCategory.length === 0 ? (
+                        <p className="text-xs text-slate-400 col-span-full">No verified media records found.</p>
+                      ) : (
+                        storageOverview.breakdownByCategory.map((row) => (
+                          <div key={row.category} className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-semibold text-white truncate">{row.category}</span>
+                              <span className="text-slate-300 font-mono">{formatBytes(row.bytes)}</span>
+                            </div>
+                            <progress
+                              value={Math.min(100, row.sharePercent)}
+                              max={100}
+                              aria-label={`${row.category} storage share`}
+                              className="w-full h-1.5 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-800 [&::-webkit-progress-value]:bg-sky-500 [&::-moz-progress-bar]:bg-sky-500"
+                            />
+                            <div className="flex items-center justify-between text-[10px] text-slate-400">
+                              <span>{row.fileCount} file(s) · {row.sharePercent.toFixed(1)}%</span>
+                              <span>MADECC Lib: {formatBytes(row.madeccLibraryBytes)}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {storageDetailTab === 'recent' && (
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/70 text-xs">
+                      {storageOverview.recentUploads.length === 0 ? (
+                        <p className="text-slate-400 py-3">No recent verified uploads yet.</p>
+                      ) : (
+                        storageOverview.recentUploads.map((u) => (
+                          <div key={u.id} className="py-2 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="font-medium text-white truncate flex items-center gap-1.5">
+                                <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+                                {u.title}
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {u.fileType.toUpperCase()} · {u.category} · {new Date(u.createdAt).toLocaleString()}
+                                {u.fallbackFrom ? ` · Fallback from ${u.fallbackFrom}` : ''}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                                {u.canonicalProvider}
+                              </span>
+                              <span className="text-slate-200 font-semibold">{formatBytes(u.fileSize)}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {storageDetailTab === 'failed' && (
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/70 text-xs">
+                      {storageOverview.failedUploads.length === 0 ? (
+                        <p className="text-emerald-400/90 py-3 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> No failed or quota-rejected uploads recorded.
+                        </p>
+                      ) : (
+                        storageOverview.failedUploads.map((f) => (
+                          <div key={`${f.source}-${f.id}`} className="py-2 space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-rose-200 truncate flex items-center gap-1.5">
+                                <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                {f.filename}
+                              </span>
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 shrink-0">
+                                {f.status}{f.errorCode ? ` · ${f.errorCode}` : ''}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-300">{f.errorMessage || 'Upload failed.'}</div>
+                            <div className="text-[10px] text-slate-500 tabular-nums">
+                              Attempted: {f.attemptedProvider} · Size: {formatBytes(f.fileSize)} ·{' '}
+                              {new Date(f.createdAt).toLocaleString()}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {storageDetailTab === 'alerts' && (
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/70 text-xs">
+                      {storageOverview.alerts.length === 0 ? (
+                        <p className="text-slate-400 py-3 flex items-center gap-1.5">
+                          <Bell className="w-3.5 h-3.5" /> No threshold alerts triggered yet (thresholds: 70%, 80%, 90%, 95%, 100%).
+                        </p>
+                      ) : (
+                        storageOverview.alerts.map((a) => (
+                          <div key={a.id} className="py-2 flex items-start justify-between gap-3">
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
+                                  {a.level} ({a.thresholdPercent}%)
+                                </span>
+                                <span className="text-[10px] text-slate-400">
+                                  {new Date(a.createdAt).toLocaleString()}
+                                  {a.emailNotified ? ' · Admin Email Sent' : ''}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-200">{a.message}</p>
+                            </div>
+                            {!a.acknowledged ? (
+                              <button
+                                type="button"
+                                disabled={acknowledgingAlertId === a.id}
+                                onClick={() => handleAcknowledgeAlert(a.id)}
+                                className="text-[10px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 shrink-0"
+                              >
+                                {acknowledgingAlertId === a.id ? 'Saving...' : 'Acknowledge'}
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-emerald-400 shrink-0">Acknowledged</span>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                  {storageDetailTab === 'backups' && (
+                    <div className="space-y-3 text-xs">
+                      <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-white flex items-center gap-1.5">
+                            <Archive className="w-3.5 h-3.5 text-emerald-400" />
+                            Separate Backup Allocation (Excluded from 200 GB Library Quota)
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            {storageOverview.madeccLibrary.backend.backup.separateFromLibrary
+                              ? `Mounted at ${storageOverview.madeccLibrary.backend.backup.backupLocation} · ${formatBytes(storageOverview.backups.totalBackupBytesSeparate)} used across ${storageOverview.backups.runsCount} snapshot(s).`
+                              : `No separate backup volume mounted yet. Recommended dedicated backup disk: ${formatBytes(storageOverview.upgradeSummary.recommendedSeparateBackupBytes)} (set MADECC_MEDIA_BACKUP_DIR or connect MADECC_STORAGE_SERVER_URL).`}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleRunBackup}
+                          disabled={backupRunning}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-[11px] shrink-0 flex items-center gap-1.5"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          {backupRunning ? 'Running Snapshot...' : 'Run Backup Now'}
+                        </button>
+                      </div>
+
+                      <form
+                        onSubmit={handleSaveBackupSchedule}
+                        className="p-3 rounded-lg bg-slate-900 border border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-2 items-end"
+                      >
+                        <div>
+                          <label className="block text-[10px] uppercase text-slate-400 mb-1">Schedule (Cron)</label>
+                          <input
+                            type="text"
+                            value={backupCronInput}
+                            onChange={(e) => setBackupCronInput(e.target.value)}
+                            className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
+                            placeholder="0 2 * * *"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase text-slate-400 mb-1">Retention (Days)</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={3650}
+                            value={backupRetentionInput}
+                            onChange={(e) => setBackupRetentionInput(Number(e.target.value))}
+                            className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 text-[11px] text-slate-200 pb-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={backupEnabledInput}
+                            onChange={(e) => setBackupEnabledInput(e.target.checked)}
+                            className="rounded border-slate-700 bg-slate-950"
+                          />
+                          Automated Daily Backups
+                        </label>
+                        <button
+                          type="submit"
+                          disabled={backupSavingSchedule}
+                          className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] font-semibold"
+                        >
+                          {backupSavingSchedule ? 'Saving...' : 'Save Schedule'}
+                        </button>
+                      </form>
+
+                      <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/70">
+                        {storageOverview.backups.runs.length === 0 ? (
+                          <p className="text-slate-400 py-3">
+                            No backup snapshots recorded yet. Run a snapshot once a separate backup disk or MADECC storage server is attached.
+                          </p>
+                        ) : (
+                          storageOverview.backups.runs.map((run) => (
+                            <div key={run.id} className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="font-mono text-[11px] text-white flex flex-wrap items-center gap-1.5">
+                                  <span>{run.snapshotId}</span>
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                      run.verifiedOk
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : 'bg-rose-500/20 text-rose-300'
+                                    }`}
+                                  >
+                                    {run.verifiedOk ? 'SHA-256 OK' : run.status}
+                                  </span>
+                                  {run.restoreTestStatus && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                                      {run.restoreTestStatus}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-400 truncate">
+                                  {run.filesBackedUp} file(s) · {formatBytes(run.backupBytes)} ·{' '}
+                                  {new Date(run.createdAt).toLocaleString()}
+                                  {run.manifestSha256 ? ` · Manifest: ${run.manifestSha256.slice(0, 14)}…` : ''}
+                                </div>
+                                {run.restoreTestDetails && (
+                                  <div className="text-[10px] text-slate-500">{run.restoreTestDetails}</div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={backupTestingKey !== null}
+                                  onClick={() => handleTestRecovery(run.id, 'verify')}
+                                  className="text-[10px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700"
+                                >
+                                  {backupTestingKey === `${run.id}:verify` ? 'Verifying...' : 'Verify SHA-256'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={backupTestingKey !== null}
+                                  onClick={() => handleTestRecovery(run.id, 'restore')}
+                                  className="text-[10px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                                >
+                                  {backupTestingKey === `${run.id}:restore` ? 'Restoring...' : 'Test Restore'}
+                                </button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {storageDetailTab === 'access_logs' && (
+                    <div className="max-h-60 overflow-x-auto overflow-y-auto text-xs tabular-nums">
+                      {storageOverview.accessLogs.length === 0 ? (
+                        <p className="text-slate-400 py-3 flex items-center gap-1.5">
+                          <Activity className="w-3.5 h-3.5" /> No media delivery, download, or integrity audit entries recorded yet.
+                        </p>
+                      ) : (
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                            <tr>
+                              <th className="py-1.5 pr-2">Action</th>
+                              <th className="py-1.5 px-2">File</th>
+                              <th className="py-1.5 px-2">Access</th>
+                              <th className="py-1.5 px-2">Actor</th>
+                              <th className="py-1.5 px-2">HTTP</th>
+                              <th className="py-1.5 px-2">Bytes</th>
+                              <th className="py-1.5 pl-2">Time</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/60">
+                            {storageOverview.accessLogs.map((log) => (
+                              <tr key={log.id}>
+                                <td className="py-1.5 pr-2 font-mono text-[10px] text-amber-300">{log.action}</td>
+                                <td className="py-1.5 px-2 text-slate-200 truncate max-w-[160px]" title={log.filename || ''}>
+                                  {log.filename || (log.mediaId ? `#${log.mediaId}` : '—')}
+                                </td>
+                                <td className="py-1.5 px-2">
+                                  <span
+                                    className={`text-[9px] font-mono px-1.5 py-0.5 rounded uppercase ${
+                                      log.accessLevel === 'private'
+                                        ? 'bg-rose-500/20 text-rose-300'
+                                        : 'bg-slate-800 text-slate-300'
+                                    }`}
+                                  >
+                                    {log.accessLevel}
+                                  </span>
+                                </td>
+                                <td className="py-1.5 px-2 text-slate-400 truncate max-w-[130px]">
+                                  {log.actorEmail || 'public'}
+                                </td>
+                                <td className="py-1.5 px-2 font-mono">
+                                  <span className={log.statusCode >= 400 ? 'text-rose-400' : 'text-emerald-400'}>
+                                    {log.statusCode}
+                                  </span>
+                                </td>
+                                <td className="py-1.5 px-2 text-slate-300">
+                                  {log.bytesServed > 0 ? formatBytes(log.bytesServed) : '—'}
+                                </td>
+                                <td className="py-1.5 pl-2 text-slate-500 whitespace-nowrap">
+                                  {new Date(log.createdAt).toLocaleString()}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-slate-400">
+              {storageOverviewLoading
+                ? 'Calculating real-time Neon DB usage & probing storage providers...'
+                : 'Sign in with Staff/Admin privileges to load live 200 GB storage telemetry.'}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Filter & Search Toolbar */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 py-4">
@@ -948,15 +1928,27 @@ export default function CmsMediaLibrary({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 mt-2">
           {displayedMedia.map((item) => {
-            const isVideo =
-              item.fileType === 'video' || item.fileUrl?.endsWith('.mp4') || item.fileUrl?.endsWith('.webm');
+            const mediaKind = isPreviewableClientMedia(item.mimeType, item.filename, item.fileUrl);
+            const isVideo = item.fileType === 'video' || mediaKind.kind === 'video';
+            const isAudio = item.fileType === 'audio' || mediaKind.kind === 'audio';
+            const isNonPreviewable = mediaKind.kind === 'non_previewable' || mediaKind.kind === 'pdf';
+            const isPrivate =
+              item.isPublic === false || String(item.accessLevel || '').toLowerCase() === 'private';
+            const deliverUrl = `/api/media/deliver/${item.id}`;
+            const downloadUrl = `/api/media/deliver/${item.id}?download=1`;
+            const isMadeccOwnedAsset =
+              item.storageProvider === 'madecc_library' ||
+              item.storageTier === 'madecc_library' ||
+              String(item.publicId || '').startsWith('madecc_node:') ||
+              String(item.publicId || '').startsWith('local:') ||
+              String(item.fileUrl || '').startsWith('/uploads/');
 
             return (
               <div
                 key={item.id}
                 className="group relative bg-slate-950 border border-slate-800 hover:border-amber-500/50 rounded-xl overflow-hidden transition-all shadow-md flex flex-col justify-between"
               >
-                {/* Thumbnail / Video Preview Frame */}
+                {/* Thumbnail / Honest Format Preview Frame */}
                 <div className="relative aspect-video bg-slate-900 overflow-hidden flex items-center justify-center">
                   {isVideo ? (
                     <div className="relative w-full h-full flex items-center justify-center bg-slate-900 group-hover:scale-105 transition-transform duration-500">
@@ -980,6 +1972,37 @@ export default function CmsMediaLibrary({
                         VIDEO {item.durationSeconds ? `• ${item.durationSeconds}s` : ''}
                       </span>
                     </div>
+                  ) : isAudio ? (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-3 gap-2 bg-slate-900 text-center">
+                      <span className="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-mono text-[10px] font-bold">
+                        {mediaKind.badge}
+                      </span>
+                      <audio controls preload="metadata" src={isPrivate ? deliverUrl : item.fileUrl} className="w-full h-8" />
+                    </div>
+                  ) : isNonPreviewable ? (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-3 gap-1.5 bg-slate-900 text-center">
+                      {mediaKind.badge.startsWith('ARCHIVE') ? (
+                        <Archive className="w-7 h-7 text-amber-400" />
+                      ) : mediaKind.badge.startsWith('PGP') ? (
+                        <KeyRound className="w-7 h-7 text-emerald-400" />
+                      ) : (
+                        <FileText className="w-7 h-7 text-sky-400" />
+                      )}
+                      <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 font-mono text-[10px] font-bold">
+                        {mediaKind.badge}
+                      </span>
+                      <p className="text-[10px] text-slate-400 leading-tight max-w-[180px]">
+                        {mediaKind.kind === 'pdf'
+                          ? 'PDF document — open or download safely'
+                          : 'Preview unavailable — download safely via central delivery'}
+                      </p>
+                      <a
+                        href={downloadUrl}
+                        className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-400 hover:text-amber-300"
+                      >
+                        <Download className="w-3 h-3" /> Safe Download
+                      </a>
+                    </div>
                   ) : (
                     <img
                       src={getOptimizedImageUrl(item.fileUrl, 400, 75)}
@@ -988,6 +2011,15 @@ export default function CmsMediaLibrary({
                       loading="lazy"
                       referrerPolicy="no-referrer"
                     />
+                  )}
+
+                  {isPrivate && (
+                    <span
+                      className="absolute bottom-2 left-2 px-1.5 py-0.5 bg-rose-600/90 text-white font-mono text-[9px] font-bold rounded flex items-center gap-1"
+                      title="Private asset — requires signed expiring URL or Staff/Admin auth"
+                    >
+                      <Lock className="w-2.5 h-2.5" /> PRIVATE
+                    </span>
                   )}
 
                   <span className="absolute top-2 right-2 px-2 py-0.5 bg-slate-900/80 backdrop-blur-sm border border-slate-700 text-slate-300 font-mono text-[10px] rounded">
@@ -1004,6 +2036,14 @@ export default function CmsMediaLibrary({
                     <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5" title={item.altText || ''}>
                       {item.altText || item.filename}
                     </p>
+                    <div className="flex items-center gap-2 mt-1 text-[10px] text-slate-500 font-mono">
+                      {item.fileSize ? <span>{formatBytes(Number(item.fileSize))}</span> : null}
+                      {item.sha256Checksum && (
+                        <span className="text-emerald-400/80 truncate" title={`SHA-256: ${item.sha256Checksum}`}>
+                          SHA-256:{item.sha256Checksum.slice(0, 8)}…
+                        </span>
+                      )}
+                    </div>
                     {item.creditSource && (
                       <p className="text-[10px] text-slate-500 truncate mt-0.5">Credit: {item.creditSource}</p>
                     )}
@@ -1021,13 +2061,23 @@ export default function CmsMediaLibrary({
                     ) : (
                       <>
                         <button
-                          onClick={() => handleCopyUrl(item.fileUrl, item.id)}
+                          onClick={() =>
+                            isPrivate
+                              ? handleCopySignedUrl(item)
+                              : handleCopyUrl(item.fileUrl, item.id)
+                          }
+                          disabled={signingAssetId === item.id}
                           className="flex items-center gap-1 text-slate-400 hover:text-amber-400 transition-colors text-[11px]"
-                          title="Copy Direct URL"
+                          title={isPrivate ? 'Copy 15-min Expiring Signed URL' : 'Copy Direct URL'}
                         >
                           {copiedId === item.id ? (
                             <>
                               <Check className="w-3.5 h-3.5 text-emerald-400" /> Copied
+                            </>
+                          ) : isPrivate ? (
+                            <>
+                              <KeyRound className="w-3.5 h-3.5 text-amber-400" />{' '}
+                              {signingAssetId === item.id ? 'Signing...' : 'Signed Link'}
                             </>
                           ) : (
                             <>
@@ -1036,7 +2086,25 @@ export default function CmsMediaLibrary({
                           )}
                         </button>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-0.5">
+                          <a
+                            href={downloadUrl}
+                            className="p-1 text-slate-400 hover:text-amber-400 rounded hover:bg-slate-800 transition-colors"
+                            title="Safe Download via Central Delivery"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </a>
+                          {isMadeccOwnedAsset && (
+                            <button
+                              type="button"
+                              disabled={verifyingAssetId === item.id}
+                              onClick={() => handleVerifyIntegrity(item)}
+                              className="p-1 text-slate-400 hover:text-emerald-400 rounded hover:bg-slate-800 transition-colors"
+                              title="Verify Live SHA-256 Checksum"
+                            >
+                              <ShieldCheck className={`w-3.5 h-3.5 ${verifyingAssetId === item.id ? 'animate-pulse text-amber-400' : ''}`} />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleCheckUsage(item)}
                             className="p-1 text-slate-400 hover:text-sky-400 rounded hover:bg-slate-800 transition-colors"
@@ -1132,12 +2200,23 @@ export default function CmsMediaLibrary({
                     </span>
                   </div>
                   <div className="text-slate-400">
-                    Verified max single file:{' '}
+                    MADECC Media Library fallback quota:{' '}
+                    <strong className={storageOverview?.madeccLibrary.alert.uploadsBlocked ? 'text-rose-400' : 'text-emerald-400'}>
+                      {storageOverview
+                        ? `${formatBytes(storageOverview.madeccLibrary.remainingBytes)} free of ${formatBytes(storageOverview.madeccLibrary.allocatedQuotaBytes)} (${storageOverview.madeccLibrary.usagePercent.toFixed(2)}% used)`
+                        : '200 GB total allocation'}
+                    </strong>
+                    {' · '}Single-file direct cap:{' '}
                     <strong className="text-amber-400">{formatBytes(capabilities.overallMaxUploadBytes)}</strong>
-                    {capabilities.supports10Gb
-                      ? ' (10 GB Resumable TUS Active)'
-                      : ' (Direct chunked uploads bypass serverless 4.2 MB limit; 10 GB requires Supabase Pro+ bucket)'}
                   </div>
+                  <div className="text-[10px] text-slate-500">
+                    Automatic upload order: 1. Cloudinary → 2. Supabase Storage → 3. MADECC Media Library (stops at 100% full).
+                  </div>
+                  {storageOverview?.madeccLibrary.alert.uploadsBlocked && (
+                    <p className="text-[10px] text-rose-300 font-semibold">
+                      MADECC Media Library has reached 100% capacity — Tier-3 fallback uploads are currently paused.
+                    </p>
+                  )}
                   {capabilities.limitations.length > 0 && !capabilities.supports10Gb && (
                     <p className="text-[10px] text-amber-300/90 leading-relaxed">
                       {capabilities.limitations[0]}
@@ -1202,7 +2281,7 @@ export default function CmsMediaLibrary({
                   <input
                     type="file"
                     multiple
-                    accept="video/*,image/*,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.vtt,.zip"
+                    accept={SAFE_ADMIN_ALL_ACCEPT}
                     onChange={(e) => {
                       if (e.target.files?.length) {
                         enqueueFiles(e.target.files);
@@ -1211,6 +2290,9 @@ export default function CmsMediaLibrary({
                     }}
                     className="w-full text-xs text-slate-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-amber-400 hover:file:bg-slate-700 bg-slate-900 border border-slate-800 rounded-lg p-2"
                   />
+                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                    Supported: {SAFE_ADMIN_SUPPORTED_FORMATS_LABEL}. Executables and scripts are blocked for security.
+                  </p>
 
                   {/* Multi-File Resumable Upload Queue */}
                   {uploadQueue.length > 0 && (
@@ -1375,6 +2457,48 @@ export default function CmsMediaLibrary({
                     placeholder="e.g., MADECC Site Team"
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-2 text-xs text-white"
                   />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs">
+                <div>
+                  <div className="font-medium text-slate-200 flex items-center gap-1.5">
+                    {uploadAccessLevel === 'private' ? (
+                      <Lock className="w-3.5 h-3.5 text-rose-400" />
+                    ) : (
+                      <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                    )}
+                    Delivery Access Level
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    {uploadAccessLevel === 'private'
+                      ? 'Private — central delivery requires Staff/Admin session or expiring HMAC signed link.'
+                      : 'Public — deliverable across website pages, bookshop & client portals.'}
+                  </p>
+                </div>
+                <div className="flex rounded-md bg-slate-900 p-0.5 border border-slate-800 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setUploadAccessLevel('public')}
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                      uploadAccessLevel === 'public'
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Public
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUploadAccessLevel('private')}
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                      uploadAccessLevel === 'private'
+                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Private
+                  </button>
                 </div>
               </div>
 
@@ -1709,6 +2833,7 @@ export default function CmsMediaLibrary({
                 <label className="block text-slate-400 mb-1">Upload Replacement File (Optional)</label>
                 <input
                   type="file"
+                  accept={SAFE_ADMIN_ALL_ACCEPT}
                   onChange={(e) => setReplaceFile(e.target.files?.[0] || null)}
                   className="w-full bg-slate-950 border border-slate-800 rounded p-2 text-slate-300"
                 />

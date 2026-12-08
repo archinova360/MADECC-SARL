@@ -8,7 +8,12 @@ import {
   logoutUser
 } from '../lib/firebase.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
-import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
+import {
+  uploadMediaAssetDirect,
+  SAFE_ADMIN_ALL_ACCEPT,
+  SAFE_ADMIN_IMAGE_ACCEPT,
+  SAFE_ADMIN_VIDEO_ACCEPT,
+} from '../lib/directMediaUpload.ts';
 import { 
   Building2, 
   Plus, 
@@ -2230,7 +2235,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         { id: 'cms-publishing', label: 'Publishing & Staging Queue', icon: Layers },
         { id: 'cms-human-review', label: 'Human Content Review', icon: ShieldCheck },
         { id: 'cms-revisions', label: 'Content Revision History', icon: GitCompare },
-        { id: 'cms-media', label: 'Media Library (10 GB Direct Upload)', icon: ImageIcon },
+        { id: 'cms-media', label: 'Media Library (200 GB Allocation)', icon: ImageIcon },
         { id: 'cms-videos', label: 'Video Library & Reels', icon: Video },
         { id: 'banners', label: 'Home Hero Sliders', icon: Sliders },
         { id: 'gallery', label: 'Projects Gallery & Portfolio Media', icon: Video },
@@ -4138,7 +4143,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                                 Browse Image
                                 <input 
                                   type="file" 
-                                  accept="image/*" 
+                                  accept={SAFE_ADMIN_IMAGE_ACCEPT}
                                   className="hidden" 
                                   onChange={(e) => handleFileUpload(e, 'projImage')} 
                                   disabled={uploadingFile}
@@ -4203,7 +4208,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                                 Browse Video
                                 <input 
                                   type="file" 
-                                  accept="video/*" 
+                                  accept={SAFE_ADMIN_VIDEO_ACCEPT}
                                   className="hidden" 
                                   onChange={(e) => handleFileUpload(e, 'projVideo')} 
                                   disabled={uploadingFile}
@@ -4571,7 +4576,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                                 Browse Image
                                 <input 
                                   type="file" 
-                                  accept="image/*" 
+                                  accept={SAFE_ADMIN_IMAGE_ACCEPT}
                                   className="hidden" 
                                   onChange={(e) => handleFileUpload(e, 'blogImage')} 
                                   disabled={uploadingFile}
@@ -4636,7 +4641,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                                 Browse Video
                                 <input 
                                   type="file" 
-                                  accept="video/*" 
+                                  accept={SAFE_ADMIN_VIDEO_ACCEPT}
                                   className="hidden" 
                                   onChange={(e) => handleFileUpload(e, 'blogVideo')} 
                                   disabled={uploadingFile}
@@ -5139,7 +5144,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                             <div className="flex items-center gap-3 bg-slate-950/50 border border-slate-800/50 p-3 rounded-lg">
                               <input
                                 type="file"
-                                accept="image/*"
+                                accept={SAFE_ADMIN_IMAGE_ACCEPT}
                                 onChange={(e) => handleFileUpload(e, 'bannerImage')}
                                 className="hidden"
                                 id="banner-image-file-input"
@@ -5267,7 +5272,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                             <div className="flex items-center gap-3 bg-slate-950/50 border border-slate-800/50 p-3 rounded-lg">
                               <input
                                 type="file"
-                                accept="video/*"
+                                accept={SAFE_ADMIN_VIDEO_ACCEPT}
                                 onChange={(e) => handleFileUpload(e, 'bannerVideo')}
                                 className="hidden"
                                 id="banner-video-file-input"
@@ -5467,7 +5472,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                         <div className="flex items-center gap-3">
                           <input
                             type="file"
-                            accept=".pdf,.doc,.docx,.xls,.xlsx,.txt"
+                            accept={SAFE_ADMIN_ALL_ACCEPT}
                             onChange={(e) => handleFileUpload(e, 'docUrl')}
                             className="hidden"
                             id="policy-doc-file-input"
@@ -5720,7 +5725,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                             Browse Image
                             <input 
                               type="file" 
-                              accept="image/*" 
+                              accept={SAFE_ADMIN_IMAGE_ACCEPT}
                               className="hidden" 
                               onChange={(e) => handleFileUpload(e, 'galImage')} 
                               disabled={uploadingFile}
@@ -5781,7 +5786,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                             Browse Video
                             <input 
                               type="file" 
-                              accept="video/*" 
+                              accept={SAFE_ADMIN_VIDEO_ACCEPT}
                               className="hidden" 
                               onChange={(e) => handleFileUpload(e, 'galVideo')} 
                               disabled={uploadingFile}
@@ -6130,7 +6135,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                         <div className="border border-dashed border-slate-800 rounded-xl p-4 text-center bg-slate-950 relative hover:border-slate-750 transition-colors">
                           <input
                             type="file"
-                            accept="image/*"
+                            accept={SAFE_ADMIN_IMAGE_ACCEPT}
                             onChange={(e) => handleFileUpload(e, 'teamImage')}
                             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                           />

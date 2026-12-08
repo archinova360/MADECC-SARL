@@ -1,14 +1,19 @@
 import express from 'express';
 import fs from 'fs';
+import path from 'path';
 import crypto from 'crypto';
+import { Readable } from 'stream';
 import { eq, and, desc } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, pool, getOrInitPool } from '../../db/index.ts';
 import { mediaLibrary, uploadSessions } from '../../db/schema.ts';
-import { requireStaffOrAdmin } from '../../middleware/auth.ts';
+import { ensureMediaStorageTables } from '../../db/ensureMediaStorageTables.ts';
+import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
+import { requireStaffOrAdmin, requireAdmin } from '../../middleware/auth.ts';
 import {
   getCloudinary,
   upload,
   validateMediaFileDescriptor,
+  getCloudinaryResourceTypeForFile,
   sanitizeUploadFolder,
   isSupabaseConfigured,
   isServerlessRuntime,
@@ -18,9 +23,27 @@ import {
   selectUploadProviderForFile,
   createSupabaseSignedUploadTicket,
   verifyUploadedAssetInCloud,
+  isInlinePreviewableMime,
   SERVERLESS_PROXY_MAX_BYTES,
 } from '../storageService.ts';
 import { recordUploadRejectionEvent } from '../securityMonitorService.ts';
+import {
+  getMediaLibraryStorageOverview,
+  acknowledgeStorageAlert,
+  checkMadeccLibraryQuota,
+  storeInMadeccLibrary,
+  fetchFromMadeccStorageNode,
+  verifyMadeccObjectIntegrity,
+  createSignedDeliveryToken,
+  verifySignedDeliveryToken,
+  recordMediaUploadEvent,
+  recordMediaAccessLog,
+  runMediaLibraryBackup,
+  testMediaBackupRecovery,
+  updateMediaBackupSchedule,
+  getMadeccMountedVolumeDir,
+  StorageQuotaError,
+} from '../mediaStorageQuotaService.ts';
 
 // Lightweight sliding-window rate limiter for upload signing / verification
 function createSlidingWindowLimiter(maxRequests: number, windowMs: number, label: string) {
@@ -56,6 +79,22 @@ function createSlidingWindowLimiter(maxRequests: number, windowMs: number, label
 const uploadSignRateLimiter = createSlidingWindowLimiter(60, 5 * 60 * 1000, 'upload signature');
 const uploadVerifyRateLimiter = createSlidingWindowLimiter(120, 5 * 60 * 1000, 'upload verification');
 
+export function normalizeCmsUploadFolder(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string' || !raw.trim()) {
+    return 'madecc/cms_media';
+  }
+  const cleaned = sanitizeUploadFolder(raw, 'root');
+  if (
+    cleaned === 'madecc' ||
+    cleaned === 'madecc/cms_media' ||
+    cleaned.startsWith('madecc/cms_media/') ||
+    cleaned.startsWith('madecc/')
+  ) {
+    return cleaned;
+  }
+  return sanitizeUploadFolder(`madecc/cms_media/${cleaned}`, 'madecc/cms_media');
+}
+
 async function issueUploadTicket(opts: {
   req: any;
   filename: string;
@@ -63,7 +102,8 @@ async function issueUploadTicket(opts: {
   fileSize: number;
   fileType?: string;
   folder: string;
-  preferredProvider?: 'cloudinary' | 'supabase' | 'auto';
+  preferredProvider?: 'cloudinary' | 'supabase' | 'madecc_library' | 'auto';
+  fallbackFrom?: string;
   fileFingerprint?: string;
   isCms: boolean;
 }) {
@@ -75,6 +115,7 @@ async function issueUploadTicket(opts: {
     fileType,
     folder,
     preferredProvider = 'auto',
+    fallbackFrom,
     fileFingerprint,
     isCms,
   } = opts;
@@ -88,7 +129,111 @@ async function issueUploadTicket(opts: {
 
   if (!validation.valid) {
     void recordUploadRejectionEvent(req, new Error(validation.error || 'Invalid file descriptor'));
+    void recordMediaUploadEvent({
+      filename: filename || 'asset.bin',
+      mimeType,
+      fileType: fileType || 'other',
+      fileSize: Number(fileSize) || 0,
+      attemptedProvider: preferredProvider,
+      status: 'REJECTED_VALIDATION',
+      errorCode: 'INVALID_FILE',
+      errorMessage: validation.error,
+      performedBy: req.dbUser?.email || null,
+    });
     return { status: 400, body: { success: false, error: validation.error } };
+  }
+
+  // Helper to issue a Tier-3 MADECC Media Library ticket (strictly enforces 200 GB quota & persistence!)
+  const tryIssueMadeccLibraryTicket = async (upstreamReason?: string) => {
+    const quota = await checkMadeccLibraryQuota(Number(fileSize) || 0);
+    if (!quota.allowed) {
+      void recordMediaUploadEvent({
+        filename: filename || 'asset.bin',
+        mimeType,
+        fileType: validation.resolvedCategory,
+        fileSize: Number(fileSize) || 0,
+        attemptedProvider: 'madecc_library',
+        status: quota.code === 'PERSISTENT_STORAGE_NOT_PROVISIONED' ? 'FAILED' : 'REJECTED_QUOTA',
+        errorCode: quota.code,
+        errorMessage: quota.error,
+        performedBy: req.dbUser?.email || null,
+      });
+      return {
+        status: quota.code === 'PERSISTENT_STORAGE_NOT_PROVISIONED' ? 503 : 507,
+        body: {
+          success: false,
+          code: quota.code,
+          error: quota.error,
+          upstreamReason,
+          quota: {
+            usedBytes: quota.usedBytes,
+            allocatedQuotaBytes: quota.allocatedQuotaBytes,
+            remainingBytes: quota.remainingBytes,
+            usagePercent: quota.usagePercent,
+          },
+          backend: {
+            mode: quota.backend.mode,
+            persistent: quota.backend.persistent,
+            provisioningRequired: quota.backend.provisioningRequired,
+            requiredEnvVars: quota.backend.requiredEnvVars,
+          },
+        },
+      };
+    }
+
+    const uploadSessionToken = `upl_${crypto.randomBytes(20).toString('hex')}`;
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+
+    // MADECC-owned storage upload via authenticated server endpoint (ZERO third-party S3/R2/B2)
+    if (isServerlessRuntime() && Number(fileSize) > SERVERLESS_PROXY_MAX_BYTES) {
+      return {
+        status: 413,
+        body: {
+          success: false,
+          code: 'SERVERLESS_PROXY_LIMIT',
+          error: `File (${Math.round(Number(fileSize) / (1024 * 1024))} MB) exceeds the 4.2 MB Netlify serverless proxy cap. For larger Tier-3 files, upload directly through your MADECC-owned Node server / HTTPS storage node (storage-server/madecc-storage-server.ts) or route via Cloudinary / Supabase TUS.`,
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        provider: 'madecc_library',
+        protocol: 'server_fallback_post',
+        backendMode: quota.backend.mode,
+        persistent: quota.backend.persistent,
+        effectiveQuotaBytes: quota.effectiveQuotaBytes,
+        uploadSessionToken,
+        expiresAt: expiresAt.toISOString(),
+        uploadEndpoint: '/api/cms/media/library-fallback-upload',
+        folder,
+        fallbackFrom: fallbackFrom || (upstreamReason ? 'cloud_fallback' : null),
+        upstreamReason: upstreamReason || null,
+        maxAllowedBytes: isServerlessRuntime()
+          ? Math.min(SERVERLESS_PROXY_MAX_BYTES, quota.remainingBytes)
+          : quota.remainingBytes,
+        proxyFallbackMaxBytes: SERVERLESS_PROXY_MAX_BYTES,
+        quota: {
+          usedBytes: quota.usedBytes,
+          allocatedQuotaBytes: quota.allocatedQuotaBytes,
+          effectiveQuotaBytes: quota.effectiveQuotaBytes,
+          remainingBytes: quota.remainingBytes,
+          usagePercent: quota.usagePercent,
+        },
+      },
+    };
+  };
+
+  if (preferredProvider === 'madecc_library') {
+    if (!isCms) {
+      return {
+        status: 403,
+        body: { success: false, error: 'MADECC Media Library fallback requires authenticated CMS access.' },
+      };
+    }
+    return tryIssueMadeccLibraryTicket(fallbackFrom ? `Fallback from ${fallbackFrom}` : undefined);
   }
 
   const caps = await getUploadCapabilities();
@@ -99,7 +244,27 @@ async function issueUploadTicket(opts: {
   });
 
   if (!selection.allowed || !selection.provider) {
+    // Automatic Tier-3 fallback for authenticated CMS uploads when Cloudinary & Supabase cannot handle the file
+    if (isCms && preferredProvider === 'auto') {
+      const tier3 = await tryIssueMadeccLibraryTicket(
+        selection.error || 'Primary and secondary cloud providers could not accommodate file.'
+      );
+      if (tier3.status === 200 || tier3.status === 507) {
+        return tier3;
+      }
+    }
     void recordUploadRejectionEvent(req, new Error(selection.error || 'File exceeds configured storage limits'));
+    void recordMediaUploadEvent({
+      filename: filename || 'asset.bin',
+      mimeType,
+      fileType: validation.resolvedCategory,
+      fileSize: Number(fileSize) || 0,
+      attemptedProvider: preferredProvider === 'auto' ? 'cloudinary,supabase' : preferredProvider,
+      status: 'FAILED',
+      errorCode: 'PROVIDER_LIMIT_EXCEEDED',
+      errorMessage: selection.error || 'File size exceeds configured storage provider limits.',
+      performedBy: req.dbUser?.email || null,
+    });
     return {
       status: 413,
       body: {
@@ -256,12 +421,11 @@ async function issueUploadTicket(opts: {
     };
   }
 
-  const resourceType =
-    validation.resolvedCategory === 'video' || validation.resolvedCategory === 'audio'
-      ? 'video'
-      : validation.resolvedCategory === 'document'
-        ? 'auto'
-        : 'image';
+  const resourceType = getCloudinaryResourceTypeForFile(
+    filename || 'asset.bin',
+    mimeType,
+    validation.resolvedCategory
+  );
   const timestamp = Math.round(Date.now() / 1000);
   const signature = cloudinary.utils.api_sign_request({ timestamp, folder }, apiSecret);
 
@@ -332,6 +496,68 @@ export function setupUploadRoutes(app: express.Express) {
       res.json({ success: true, capabilities: caps });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || 'Failed to inspect storage capabilities' });
+    }
+  });
+
+  // Real-time 200 GB MADECC Media Library storage overview, breakdowns, recent/failed uploads & alerts
+  app.get('/api/cms/media/storage-overview', requireStaffOrAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const overview = await getMediaLibraryStorageOverview(String(req.query.refresh || '') === 'true');
+      res.json({ success: true, overview });
+    } catch (err: any) {
+      console.error('[MEDIA_STORAGE_OVERVIEW_ERROR]', err);
+      res.status(500).json({
+        success: false,
+        error: err?.message || 'Failed to calculate live media storage overview.',
+      });
+    }
+  });
+
+  // Acknowledge a logged storage capacity alert (70/80/90/95/100%)
+  app.post('/api/cms/media/storage-alerts/:id/acknowledge', requireStaffOrAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid alert ID.' });
+      }
+      const ok = await acknowledgeStorageAlert(id, req.dbUser?.email || req.dbUser?.displayName || 'Admin');
+      if (!ok) {
+        return res.status(404).json({ success: false, error: 'Storage alert not found.' });
+      }
+      res.json({ success: true, acknowledged: true, id });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to acknowledge alert.' });
+    }
+  });
+
+  // Record authentic client-side direct upload failures or fallback transitions
+  app.post('/api/cms/media/upload-events', requireStaffOrAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const body = req.body || {};
+      const allowedStatuses = new Set(['FAILED', 'FALLBACK_SUCCESS', 'REJECTED_QUOTA', 'REJECTED_VALIDATION']);
+      const status = allowedStatuses.has(String(body.status || '').toUpperCase())
+        ? (String(body.status).toUpperCase() as 'FAILED' | 'FALLBACK_SUCCESS' | 'REJECTED_QUOTA' | 'REJECTED_VALIDATION')
+        : 'FAILED';
+      await recordMediaUploadEvent({
+        filename: String(body.filename || 'unknown').slice(0, 300),
+        mimeType: body.mimeType ? String(body.mimeType) : null,
+        fileType: body.fileType ? String(body.fileType) : 'other',
+        category: body.category ? String(body.category) : 'General',
+        fileSize: Math.max(0, Number(body.fileSize || 0)),
+        attemptedProvider: String(body.attemptedProvider || 'unknown').slice(0, 60),
+        resolvedProvider: body.resolvedProvider ? String(body.resolvedProvider).slice(0, 60) : null,
+        status,
+        errorCode: body.errorCode ? String(body.errorCode).slice(0, 80) : null,
+        errorMessage: body.errorMessage ? String(body.errorMessage).slice(0, 1000) : null,
+        fallbackChain: Array.isArray(body.fallbackChain) ? body.fallbackChain.slice(0, 10) : undefined,
+        performedBy: req.dbUser?.email || 'Admin',
+      });
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to record upload event.' });
     }
   });
 
@@ -427,13 +653,11 @@ export function setupUploadRoutes(app: express.Express) {
         fileType,
         folder: requestedFolder,
         preferredProvider,
+        fallbackFrom,
         fileFingerprint,
       } = req.body || {};
 
-      const folder = sanitizeUploadFolder(
-        requestedFolder ? `madecc/cms_media/${sanitizeUploadFolder(requestedFolder, 'root')}` : 'madecc/cms_media',
-        'madecc/cms_media'
-      );
+      const folder = normalizeCmsUploadFolder(requestedFolder);
 
       const issued = await issueUploadTicket({
         req,
@@ -443,7 +667,12 @@ export function setupUploadRoutes(app: express.Express) {
         fileType,
         folder,
         preferredProvider:
-          preferredProvider === 'supabase' || preferredProvider === 'cloudinary' ? preferredProvider : 'auto',
+          preferredProvider === 'supabase' ||
+          preferredProvider === 'cloudinary' ||
+          preferredProvider === 'madecc_library'
+            ? preferredProvider
+            : 'auto',
+        fallbackFrom: fallbackFrom ? String(fallbackFrom).slice(0, 60) : undefined,
         fileFingerprint: fileFingerprint ? String(fileFingerprint) : undefined,
         isCms: true,
       });
@@ -470,6 +699,7 @@ export function setupUploadRoutes(app: express.Express) {
 
       let sessionRow: any = null;
       if (db && uploadSessionToken) {
+        await ensureCmsTables().catch(() => {});
         const rows = await db
           .select()
           .from(uploadSessions)
@@ -504,15 +734,43 @@ export function setupUploadRoutes(app: express.Express) {
         }
       }
 
-      const resolvedProvider = (provider || sessionRow?.provider || 'cloudinary') as 'cloudinary' | 'supabase';
-      const verified = await verifyUploadedAssetInCloud({
-        provider: resolvedProvider,
-        publicId: publicId || sessionRow?.publicId,
-        resourceType: resourceType || sessionRow?.resourceType,
-        bucketName: bucketName || sessionRow?.bucketName,
-        objectPath: objectPath || sessionRow?.objectPath,
-        fileUrl: fileUrl || sessionRow?.fileUrl,
-      });
+      const resolvedProvider = (provider || sessionRow?.provider || 'cloudinary') as
+        | 'cloudinary'
+        | 'supabase'
+        | 'madecc_library';
+
+      let verified: {
+        verified: boolean;
+        fileSize: number;
+        fileUrl: string;
+        publicId: string;
+        dimensions?: string;
+        durationSeconds?: number;
+        mimeType?: string;
+        reason?: string;
+      };
+
+      if (resolvedProvider === 'madecc_library') {
+        const pid = String(publicId || sessionRow?.publicId || '').trim();
+        const url = String(fileUrl || sessionRow?.fileUrl || '').trim();
+        const check = await verifyMadeccObjectIntegrity({ publicId: pid, fileUrl: url });
+        verified = {
+          verified: check.verified && check.integrityOk,
+          fileSize: check.bytes,
+          fileUrl: url,
+          publicId: pid,
+          reason: check.reason,
+        };
+      } else {
+        verified = await verifyUploadedAssetInCloud({
+          provider: resolvedProvider,
+          publicId: publicId || sessionRow?.publicId,
+          resourceType: resourceType || sessionRow?.resourceType,
+          bucketName: bucketName || sessionRow?.bucketName,
+          objectPath: objectPath || sessionRow?.objectPath,
+          fileUrl: fileUrl || sessionRow?.fileUrl,
+        });
+      }
 
       if (!verified.verified) {
         if (db && sessionRow) {
@@ -591,12 +849,13 @@ export function setupUploadRoutes(app: express.Express) {
         filename: fetched.filename,
         mimeType: fetched.mimeType,
         folder: sanitizeUploadFolder(folder || 'madecc/cms_media', 'madecc/cms_media'),
-        resourceType:
-          descriptorCheck.resolvedCategory === 'video' || descriptorCheck.resolvedCategory === 'audio'
-            ? 'video'
-            : descriptorCheck.resolvedCategory === 'document'
-              ? 'auto'
-              : 'image',
+        fileType: descriptorCheck.resolvedCategory,
+        performedBy: req.dbUser?.email || null,
+        resourceType: getCloudinaryResourceTypeForFile(
+          fetched.filename,
+          fetched.mimeType,
+          descriptorCheck.resolvedCategory
+        ),
       });
 
       res.json({
@@ -607,12 +866,21 @@ export function setupUploadRoutes(app: express.Express) {
         publicId: uploaded.publicId,
         filename: fetched.filename,
         mimeType: fetched.mimeType,
-        fileSize: fetched.fileSize,
+        fileSize: uploaded.verifiedBytes || fetched.fileSize,
+        verifiedBytes: uploaded.verifiedBytes || fetched.fileSize,
+        fallbackFrom: uploaded.fallbackFrom || null,
         fileType: descriptorCheck.resolvedCategory,
       });
     } catch (err: any) {
       console.error('[CMS_MEDIA_INGEST_ERROR]', err);
       void recordUploadRejectionEvent(req, err);
+      if (err instanceof StorageQuotaError) {
+        return res.status(err.statusCode).json({
+          success: false,
+          code: err.code,
+          error: err.message,
+        });
+      }
       const status = /blocked|invalid|https|html|svg|pdf|signature/i.test(String(err?.message || '')) ? 400 : 502;
       res.status(status).json({
         success: false,
@@ -637,7 +905,98 @@ export function setupUploadRoutes(app: express.Express) {
     });
   };
 
-  // Upload endpoint (proxy / small-file fallback <=4.2MB on Netlify, streaming/direct preferred)
+  // Authenticated Tier-3 MADECC Media Library fallback upload endpoint (strict 200 GB quota + byte verification)
+  app.post('/api/cms/media/library-fallback-upload', requireStaffOrAdmin, safeMulter, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'No file uploaded.' });
+    }
+    const validation = validateMediaFileDescriptor({
+      filename: req.file.originalname,
+      mimeType: req.file.mimetype,
+      fileSize: req.file.size,
+      fileType: req.body?.fileType,
+    });
+    if (!validation.valid) {
+      if (fs.existsSync(req.file.path)) {
+        try { fs.unlinkSync(req.file.path); } catch {}
+      }
+      return res.status(400).json({ success: false, error: validation.error });
+    }
+
+    try {
+      const targetFolder = sanitizeUploadFolder(req.body?.folder, 'madecc/cms_media');
+      const accessLevel: 'public' | 'private' =
+        String(req.body?.accessLevel || '').toLowerCase() === 'private' ? 'private' : 'public';
+      const stored = await storeInMadeccLibrary({
+        sourceFilePath: req.file.path,
+        filename: req.file.originalname,
+        mimeType: req.file.mimetype || 'application/octet-stream',
+        folder: targetFolder,
+        fileType: validation.resolvedCategory,
+        category: req.body?.category ? String(req.body.category) : 'General',
+        accessLevel,
+        fallbackFrom: req.body?.fallbackFrom ? String(req.body.fallbackFrom) : 'cloud_fallback',
+        performedBy: req.dbUser?.email || 'Admin',
+      });
+      if (fs.existsSync(req.file.path) && !stored.fileUrl.endsWith(req.file.filename)) {
+        try { fs.unlinkSync(req.file.path); } catch {}
+      }
+      void recordMediaAccessLog({
+        filename: req.file.originalname,
+        action: 'UPLOAD',
+        accessLevel: stored.accessLevel,
+        actorEmail: req.dbUser?.email || 'Admin',
+        clientIp: String(req.ip || req.headers['x-forwarded-for'] || '').split(',')[0].trim(),
+        statusCode: 200,
+        bytesServed: stored.verifiedBytes,
+        storageProvider: 'madecc_library',
+        userAgent: String(req.headers['user-agent'] || ''),
+        reason: `Stored in ${stored.backendMode} (sha256=${stored.sha256Checksum.slice(0, 12)}...)`,
+      });
+      res.json({
+        success: true,
+        verified: true,
+        url: stored.fileUrl,
+        secure_url: stored.fileUrl,
+        storageProvider: 'madecc_library',
+        storageTier: 'madecc_library',
+        backendMode: stored.backendMode,
+        publicId: stored.publicId,
+        filename: req.file.originalname,
+        mimetype: req.file.mimetype,
+        size: stored.verifiedBytes,
+        verifiedBytes: stored.verifiedBytes,
+        sha256Checksum: stored.sha256Checksum,
+        storageNode: stored.storageNode,
+        accessLevel: stored.accessLevel,
+        fallbackFrom: stored.fallbackFrom,
+      });
+    } catch (err: any) {
+      if (req.file?.path && fs.existsSync(req.file.path)) {
+        try { fs.unlinkSync(req.file.path); } catch {}
+      }
+      if (err instanceof StorageQuotaError) {
+        return res.status(err.statusCode).json({
+          success: false,
+          code: err.code,
+          error: err.message,
+          quota: {
+            usedBytes: err.quota.usedBytes,
+            allocatedQuotaBytes: err.quota.allocatedQuotaBytes,
+            remainingBytes: err.quota.remainingBytes,
+            usagePercent: err.quota.usagePercent,
+          },
+        });
+      }
+      res.status(502).json({
+        success: false,
+        error: err?.message || 'MADECC Media Library fallback storage failed.',
+      });
+    }
+  });
+
+  // Upload endpoint (3-tier order: 1. Cloudinary -> 2. Supabase Storage -> 3. MADECC Media Library 200 GB fallback)
   app.post('/api/upload', safeMulter, async (req: any, res) => {
     res.setHeader('Cache-Control', 'no-store, private');
     if (!req.file) {
@@ -654,17 +1013,30 @@ export function setupUploadRoutes(app: express.Express) {
         try { fs.unlinkSync(req.file.path); } catch {}
       }
       void recordUploadRejectionEvent(req, new Error(validation.error || 'Invalid file type'));
+      void recordMediaUploadEvent({
+        filename: req.file.originalname,
+        mimeType: req.file.mimetype,
+        fileSize: req.file.size,
+        attemptedProvider: 'proxy',
+        status: 'REJECTED_VALIDATION',
+        errorCode: 'INVALID_FILE',
+        errorMessage: validation.error,
+        performedBy: req.dbUser?.email || null,
+      });
       return res.status(400).json({ success: false, error: validation.error });
     }
 
+    const fallbackChain: Array<{ provider: string; ok: boolean; reason?: string }> = [];
     try {
       const targetFolder = sanitizeUploadFolder(req.body?.folder, 'madecc');
-      let fileUrl = `/uploads/${req.file.filename}`;
+      let fileUrl = '';
       let uploadedToCloud = false;
-      let storageProvider: 'cloudinary' | 'supabase' | 'local' = 'local';
+      let storageProvider: 'cloudinary' | 'supabase' | 'madecc_library' = 'cloudinary';
       let publicId = '';
+      let verifiedBytes = req.file.size;
+      let fallbackFrom: string | null = null;
 
-      // 1. Check live provider selection so we don't blindly push >10MB image or >100MB video to Cloudinary Free
+      // 1. Primary: Cloudinary (check live caps so we don't blindly push >10MB image or >100MB video to Cloudinary Free)
       const caps = await getUploadCapabilities();
       const selection = selectUploadProviderForFile(caps, {
         fileSize: req.file.size,
@@ -675,13 +1047,11 @@ export function setupUploadRoutes(app: express.Express) {
         try {
           const { cloudinary, cloudName, apiKey, apiSecret } = await getCloudinary();
           if (cloudName && apiKey && apiSecret) {
-            const isVideo =
-              req.file.mimetype?.startsWith('video/') ||
-              /\.(mp4|mov|avi|webm|mkv|flv|wmv|m4v)$/i.test(req.file.originalname);
-            const isImage =
-              req.file.mimetype?.startsWith('image/') ||
-              /\.(jpg|jpeg|png|webp|gif|svg|avif|bmp|tiff)$/i.test(req.file.originalname);
-            const resourceType = isVideo ? 'video' : isImage ? 'image' : 'auto';
+            const resourceType = getCloudinaryResourceTypeForFile(
+              req.file.originalname,
+              req.file.mimetype,
+              validation.resolvedCategory
+            );
 
             const result: any =
               req.file.size > 20 * 1024 * 1024
@@ -704,17 +1074,29 @@ export function setupUploadRoutes(app: express.Express) {
               uploadedToCloud = true;
               storageProvider = 'cloudinary';
               publicId = result.public_id || '';
+              verifiedBytes = Number(result.bytes || req.file.size);
               if (fs.existsSync(req.file.path)) {
                 fs.unlinkSync(req.file.path);
               }
+            } else {
+              fallbackChain.push({ provider: 'cloudinary', ok: false, reason: 'Empty URL response' });
             }
+          } else {
+            fallbackChain.push({ provider: 'cloudinary', ok: false, reason: 'Not configured' });
           }
         } catch (cloudinaryErr: any) {
-          console.error('[STORAGE-FALLBACK] Failed to upload to Cloudinary, trying next storage tier:', cloudinaryErr);
+          fallbackChain.push({ provider: 'cloudinary', ok: false, reason: cloudinaryErr?.message || 'Upload error' });
+          console.error('[STORAGE-FALLBACK] Failed to upload to Cloudinary, trying Supabase Storage:', cloudinaryErr);
         }
+      } else {
+        fallbackChain.push({
+          provider: 'cloudinary',
+          ok: false,
+          reason: selection.error || 'Skipped due to provider size cap',
+        });
       }
 
-      // 2. Secondary fallback / escalation: Supabase Storage (streaming from disk instead of full-buffer read!)
+      // 2. Secondary: Supabase Storage (streaming from disk instead of full-buffer read)
       if (!uploadedToCloud && isSupabaseConfigured()) {
         try {
           const { createClient } = await import('@supabase/supabase-js');
@@ -741,59 +1123,114 @@ export function setupUploadRoutes(app: express.Express) {
             uploadedToCloud = true;
             storageProvider = 'supabase';
             publicId = `${bucketName}/${fileName}`;
+            fallbackFrom = 'cloudinary';
             if (fs.existsSync(req.file.path)) {
               fs.unlinkSync(req.file.path);
             }
+          } else {
+            fallbackChain.push({ provider: 'supabase', ok: false, reason: error.message });
           }
-        } catch (supabaseErr) {
-          console.error('[STORAGE-FALLBACK] Failed to upload to Supabase Storage:', supabaseErr);
+        } catch (supabaseErr: any) {
+          fallbackChain.push({ provider: 'supabase', ok: false, reason: supabaseErr?.message || 'Upload error' });
+          console.error('[STORAGE-FALLBACK] Failed to upload to Supabase Storage, trying MADECC Media Library:', supabaseErr);
+        }
+      } else if (!uploadedToCloud) {
+        fallbackChain.push({ provider: 'supabase', ok: false, reason: 'Not configured' });
+      }
+
+      const accessLevel: 'public' | 'private' =
+        String(req.body?.accessLevel || '').toLowerCase() === 'private' ? 'private' : 'public';
+      let sha256Checksum: string | null = null;
+      let storageNode: string | null = null;
+
+      // 3. Tertiary Persistent Fallback: Existing MADECC-Owned Media Library (enforces 200 GB quota + blocks ephemeral Netlify!)
+      if (!uploadedToCloud) {
+        const stored = await storeInMadeccLibrary({
+          sourceFilePath: req.file.path,
+          filename: req.file.originalname,
+          mimeType: req.file.mimetype || 'application/octet-stream',
+          folder: targetFolder,
+          fileType: validation.resolvedCategory,
+          category: req.body?.category ? String(req.body.category) : 'General',
+          accessLevel,
+          fallbackFrom: isSupabaseConfigured() ? 'supabase' : 'cloudinary',
+          fallbackChain,
+          performedBy: req.dbUser?.email || null,
+        });
+        fileUrl = stored.fileUrl;
+        storageProvider = 'madecc_library';
+        publicId = stored.publicId;
+        verifiedBytes = stored.verifiedBytes;
+        sha256Checksum = stored.sha256Checksum;
+        storageNode = stored.storageNode;
+        fallbackFrom = stored.fallbackFrom;
+        if (fs.existsSync(req.file.path) && !stored.fileUrl.endsWith(req.file.filename)) {
+          try { fs.unlinkSync(req.file.path); } catch {}
         }
       }
 
-      if (!uploadedToCloud && isServerlessRuntime()) {
-        if (fs.existsSync(req.file.path)) {
-          try { fs.unlinkSync(req.file.path); } catch {}
-        }
-        return res.status(selection.allowed ? 502 : 413).json({
-          success: false,
-          error:
-            selection.error ||
-            'Cloud upload failed in serverless runtime (Cloudinary & Supabase unavailable). Ephemeral disk fallback is disabled.',
-        });
-      }
+      void recordMediaAccessLog({
+        filename: req.file.originalname,
+        action: 'UPLOAD',
+        accessLevel,
+        actorEmail: req.dbUser?.email || null,
+        clientIp: String(req.ip || req.headers['x-forwarded-for'] || '').split(',')[0].trim(),
+        statusCode: 200,
+        bytesServed: verifiedBytes,
+        storageProvider,
+        userAgent: String(req.headers['user-agent'] || ''),
+        reason: fallbackFrom ? `Fallback from ${fallbackFrom}` : 'Direct proxy upload',
+      });
 
       res.json({
         success: true,
+        verified: true,
         url: fileUrl,
         secure_url: fileUrl,
         storageProvider,
         publicId,
-        filename: req.file.filename,
+        filename: req.file.originalname,
         originalName: req.file.originalname,
         mimetype: req.file.mimetype,
-        size: req.file.size,
+        size: verifiedBytes,
+        verifiedBytes,
+        sha256Checksum,
+        storageNode,
+        accessLevel,
+        fallbackFrom,
       });
     } catch (err: any) {
       console.error('File upload handler error:', err);
-      if (isServerlessRuntime()) {
-        if (req.file?.path && fs.existsSync(req.file.path)) {
-          try { fs.unlinkSync(req.file.path); } catch {}
-        }
-        return res.status(502).json({
+      if (req.file?.path && fs.existsSync(req.file.path)) {
+        try { fs.unlinkSync(req.file.path); } catch {}
+      }
+      if (err instanceof StorageQuotaError) {
+        return res.status(err.statusCode).json({
           success: false,
-          error: err?.message || 'Cloud file upload handler failed.',
+          code: err.code,
+          error: err.message,
+          quota: {
+            usedBytes: err.quota.usedBytes,
+            allocatedQuotaBytes: err.quota.allocatedQuotaBytes,
+            remainingBytes: err.quota.remainingBytes,
+            usagePercent: err.quota.usagePercent,
+          },
         });
       }
-      const fallbackUrl = req.file?.filename ? `/uploads/${req.file.filename}` : '';
-      res.json({
-        success: true,
-        url: fallbackUrl,
-        secure_url: fallbackUrl,
-        storageProvider: 'local',
-        publicId: '',
-        filename: req.file?.filename || '',
-        originalName: req.file?.originalname || '',
-        size: req.file?.size || 0,
+      void recordMediaUploadEvent({
+        filename: req.file?.originalname || 'unknown',
+        mimeType: req.file?.mimetype,
+        fileSize: req.file?.size || 0,
+        attemptedProvider: 'cloudinary,supabase,madecc_library',
+        status: 'FAILED',
+        errorCode: 'UPLOAD_HANDLER_ERROR',
+        errorMessage: err?.message || 'File upload handler failed.',
+        fallbackChain,
+        performedBy: req.dbUser?.email || null,
+      });
+      return res.status(502).json({
+        success: false,
+        error: err?.message || 'File upload failed across all configured storage providers.',
       });
     }
   });
@@ -898,6 +1335,443 @@ export function setupUploadRoutes(app: express.Express) {
     } catch (error: any) {
       console.error('[PUBLIC_UPLOAD_ERROR]', error);
       res.status(500).json({ error: error.message || 'Upload failed' });
+    }
+  });
+
+  // =========================================================================
+  // CENTRAL SECURE MEDIA DELIVERY, SIGNED PRIVATE URLS, INTEGRITY & BACKUPS
+  // =========================================================================
+
+  const checkOptionalStaffOrAdmin = (req: any): Promise<boolean> =>
+    new Promise((resolve) => {
+      const dummyRes: any = {
+        status: () => ({ json: () => resolve(false), send: () => resolve(false) }),
+        json: () => resolve(false),
+        setHeader: () => {},
+      };
+      Promise.resolve(
+        requireStaffOrAdmin(req, dummyRes, () => {
+          resolve(true);
+        })
+      ).catch(() => resolve(false));
+    });
+
+  // Central delivery route enforcing public/private access, signed expiring tokens,
+  // safe Content-Disposition for non-previewable formats (ZIP/GPG/DOCX/CAD), nosniff & access logging.
+  app.get('/api/media/deliver/:id', async (req: any, res) => {
+    const id = Number(req.params.id);
+    const clientIp = String(req.ip || req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const userAgent = String(req.headers['user-agent'] || '');
+    const forceDownload = String(req.query.download || '') === '1' || String(req.query.download || '') === 'true';
+
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid media ID.' });
+    }
+
+    try {
+      await ensureMediaStorageTables();
+      if (!db) {
+        return res.status(503).json({ success: false, error: 'Database unavailable.' });
+      }
+      const rows = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Media asset not found.' });
+      }
+      const asset: any = rows[0];
+      const isPrivate =
+        asset.isPublic === false || String(asset.accessLevel || '').toLowerCase() === 'private';
+      const accessLevel: 'public' | 'private' = isPrivate ? 'private' : 'public';
+
+      if (isPrivate) {
+        const hasValidSignedToken = verifySignedDeliveryToken(id, req.query.exp, req.query.sig);
+        const hasStaffAuth = hasValidSignedToken ? false : await checkOptionalStaffOrAdmin(req);
+        if (!hasValidSignedToken && !hasStaffAuth) {
+          void recordMediaAccessLog({
+            mediaId: id,
+            filename: asset.filename || asset.title,
+            action: 'ACCESS_DENIED',
+            accessLevel: 'private',
+            actorEmail: req.dbUser?.email || null,
+            clientIp,
+            statusCode: 403,
+            bytesServed: 0,
+            storageProvider: asset.storageProvider || null,
+            userAgent,
+            reason: 'Private media asset requires valid expiring signed token or Staff/Admin session.',
+          });
+          res.setHeader('Cache-Control', 'no-store, private');
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: This media asset is private. Provide a valid expiring signed download URL or sign in.',
+          });
+        }
+      }
+
+      const safeFilename = String(asset.filename || `asset-${id}`)
+        .replace(/["\\\r\n]/g, '_')
+        .slice(0, 180);
+      const mimeType = String(asset.mimeType || 'application/octet-stream');
+      const inlineSafe = !forceDownload && isInlinePreviewableMime(mimeType, safeFilename);
+      const disposition = `${inlineSafe ? 'inline' : 'attachment'}; filename="${safeFilename}"`;
+      const actionType = forceDownload || !inlineSafe ? 'DOWNLOAD' : 'DELIVER';
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', disposition);
+      res.setHeader(
+        'Cache-Control',
+        isPrivate ? 'private, no-store, max-age=0' : 'public, max-age=3600'
+      );
+      if (asset.sha256Checksum) {
+        res.setHeader('X-Content-SHA256', String(asset.sha256Checksum));
+      }
+
+      const pid = String(asset.publicId || '').trim();
+      const fileUrl = String(asset.fileUrl || '').trim();
+
+      // 1. Remote MADECC-owned storage server streaming proxy
+      if (pid.startsWith('madecc_node:')) {
+        const key = pid.slice('madecc_node:'.length);
+        const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+        const upstream = await fetchFromMadeccStorageNode(key, rangeHeader);
+        if (!upstream.ok && upstream.status !== 206) {
+          return res.status(upstream.status === 404 ? 404 : 502).json({
+            success: false,
+            error: `MADECC storage node returned HTTP ${upstream.status}.`,
+          });
+        }
+        const upContentType = upstream.headers.get('content-type') || mimeType;
+        const upContentLen = upstream.headers.get('content-length');
+        const upContentRange = upstream.headers.get('content-range');
+        const upSha = upstream.headers.get('x-content-sha256');
+        res.setHeader('Content-Type', upContentType);
+        res.setHeader('Accept-Ranges', 'bytes');
+        if (upContentLen) res.setHeader('Content-Length', upContentLen);
+        if (upContentRange) res.setHeader('Content-Range', upContentRange);
+        if (upSha) res.setHeader('X-Content-SHA256', upSha);
+        res.status(upstream.status === 206 ? 206 : 200);
+
+        void recordMediaAccessLog({
+          mediaId: id,
+          filename: safeFilename,
+          action: actionType,
+          accessLevel,
+          actorEmail: req.dbUser?.email || (isPrivate ? 'signed-token' : null),
+          clientIp,
+          statusCode: upstream.status === 206 ? 206 : 200,
+          bytesServed: Number(upContentLen || asset.verifiedBytes || asset.fileSize || 0),
+          storageProvider: 'madecc_library',
+          userAgent,
+          reason: `Streamed from MADECC node (${inlineSafe ? 'inline' : 'attachment'})`,
+        });
+
+        if (upstream.body) {
+          const nodeStream = Readable.fromWeb(upstream.body as any);
+          nodeStream.on('error', () => {
+            if (!res.headersSent) res.status(502).end();
+            else res.end();
+          });
+          return nodeStream.pipe(res);
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        return res.send(buf);
+      }
+
+      // 2. Local / mounted MADECC disk volume (strict path containment check)
+      if (pid.startsWith('local:') || fileUrl.startsWith('/uploads/')) {
+        const storedName = path.basename(pid.startsWith('local:') ? pid.slice('local:'.length) : fileUrl);
+        if (!storedName || storedName.includes('..') || storedName.startsWith('.')) {
+          return res.status(400).json({ success: false, error: 'Invalid stored object key.' });
+        }
+        const customMount = getMadeccMountedVolumeDir();
+        const searchDirs = [
+          ...(customMount ? [path.resolve(customMount)] : []),
+          path.resolve(path.join(process.cwd(), 'uploads')),
+        ];
+        let resolvedFile: string | null = null;
+        for (const baseDir of searchDirs) {
+          const candidate = path.resolve(path.join(baseDir, storedName));
+          if (candidate.startsWith(baseDir + path.sep) && fs.existsSync(candidate)) {
+            resolvedFile = candidate;
+            break;
+          }
+        }
+        if (!resolvedFile) {
+          return res.status(404).json({
+            success: false,
+            error: 'Stored file not found on MADECC volume.',
+          });
+        }
+
+        const stat = await fs.promises.stat(resolvedFile);
+        const total = stat.size;
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Accept-Ranges', 'bytes');
+
+        const range = typeof req.headers.range === 'string' ? req.headers.range : '';
+        if (range && range.startsWith('bytes=')) {
+          const [startStr, endStr] = range.slice(6).split('-');
+          const start = startStr ? parseInt(startStr, 10) : 0;
+          const end = endStr ? parseInt(endStr, 10) : total - 1;
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end >= total || start > end) {
+            res.setHeader('Content-Range', `bytes */${total}`);
+            return res.status(416).end();
+          }
+          const chunkLen = end - start + 1;
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+          res.setHeader('Content-Length', String(chunkLen));
+          void recordMediaAccessLog({
+            mediaId: id,
+            filename: safeFilename,
+            action: actionType,
+            accessLevel,
+            actorEmail: req.dbUser?.email || (isPrivate ? 'signed-token' : null),
+            clientIp,
+            statusCode: 206,
+            bytesServed: chunkLen,
+            storageProvider: 'madecc_library',
+            userAgent,
+            reason: `Range stream (${start}-${end}/${total})`,
+          });
+          return fs.createReadStream(resolvedFile, { start, end }).pipe(res);
+        }
+
+        res.status(200);
+        res.setHeader('Content-Length', String(total));
+        void recordMediaAccessLog({
+          mediaId: id,
+          filename: safeFilename,
+          action: actionType,
+          accessLevel,
+          actorEmail: req.dbUser?.email || (isPrivate ? 'signed-token' : null),
+          clientIp,
+          statusCode: 200,
+          bytesServed: total,
+          storageProvider: 'madecc_library',
+          userAgent,
+          reason: `Served from MADECC volume (${inlineSafe ? 'inline' : 'attachment'})`,
+        });
+        return fs.createReadStream(resolvedFile).pipe(res);
+      }
+
+      // 3. Safe HTTPS redirect for Cloudinary / Supabase / verified external HTTPS references
+      if (/^https:\/\//i.test(fileUrl)) {
+        let redirectTarget = fileUrl;
+        if (forceDownload && fileUrl.includes('res.cloudinary.com') && fileUrl.includes('/upload/') && !fileUrl.includes('/fl_attachment')) {
+          redirectTarget = fileUrl.replace('/upload/', '/upload/fl_attachment/');
+        }
+        void recordMediaAccessLog({
+          mediaId: id,
+          filename: safeFilename,
+          action: actionType,
+          accessLevel,
+          actorEmail: req.dbUser?.email || (isPrivate ? 'signed-token' : null),
+          clientIp,
+          statusCode: 302,
+          bytesServed: Number(asset.verifiedBytes || asset.fileSize || 0),
+          storageProvider: asset.storageProvider || 'external_url',
+          userAgent,
+          reason: `Redirected to verified HTTPS asset`,
+        });
+        return res.redirect(302, redirectTarget);
+      }
+
+      return res.status(400).json({ success: false, error: 'Unsupported media asset URL scheme.' });
+    } catch (err: any) {
+      console.error('[MEDIA_DELIVER_ERROR]', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to deliver media asset.' });
+    }
+  });
+
+  // Issue expiring HMAC-SHA256 signed download URL for private (or public) media asset
+  app.post('/api/cms/media/:id/signed-url', requireStaffOrAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid media ID.' });
+      }
+      if (!db) return res.status(503).json({ success: false, error: 'Database unavailable.' });
+      const rows = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Media asset not found.' });
+      }
+      const asset: any = rows[0];
+      const rawTtl = Number(req.body?.ttlSeconds ?? 900);
+      const ttlSeconds = Math.max(60, Math.min(86400, Number.isFinite(rawTtl) ? Math.round(rawTtl) : 900));
+      const download = Boolean(req.body?.download);
+      const token = createSignedDeliveryToken(id, ttlSeconds);
+      const signedPath = `/api/media/deliver/${id}?${token.queryString}${download ? '&download=1' : ''}`;
+
+      void recordMediaAccessLog({
+        mediaId: id,
+        filename: asset.filename || asset.title,
+        action: 'SIGNED_URL',
+        accessLevel: asset.isPublic === false || asset.accessLevel === 'private' ? 'private' : 'public',
+        actorEmail: req.dbUser?.email || 'Admin',
+        clientIp: String(req.ip || req.headers['x-forwarded-for'] || '').split(',')[0].trim(),
+        statusCode: 200,
+        storageProvider: asset.storageProvider || null,
+        userAgent: String(req.headers['user-agent'] || ''),
+        reason: `Issued expiring signed URL (ttl=${ttlSeconds}s)`,
+      });
+
+      return res.json({
+        success: true,
+        mediaId: id,
+        signedUrl: signedPath,
+        expiresAt: new Date(token.exp).toISOString(),
+        ttlSeconds,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to create signed URL.' });
+    }
+  });
+
+  // Live SHA-256 integrity verification endpoint
+  app.get('/api/cms/media/:id/verify-integrity', requireStaffOrAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid media ID.' });
+      }
+      if (!db) return res.status(503).json({ success: false, error: 'Database unavailable.' });
+      const rows = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Media asset not found.' });
+      }
+      const asset: any = rows[0];
+      const result = await verifyMadeccObjectIntegrity({
+        publicId: asset.publicId,
+        fileUrl: asset.fileUrl,
+        expectedSha256: asset.sha256Checksum,
+      });
+
+      // If stored file exists and DB lacked a checksum previously, persist the computed checksum
+      if (result.verified && result.sha256 && !asset.sha256Checksum) {
+        await db
+          .update(mediaLibrary)
+          .set({ sha256Checksum: result.sha256, verifiedBytes: result.bytes, sizeVerifiedAt: new Date() })
+          .where(eq(mediaLibrary.id, id))
+          .catch(() => {});
+      }
+
+      void recordMediaAccessLog({
+        mediaId: id,
+        filename: asset.filename || asset.title,
+        action: 'INTEGRITY_CHECK',
+        accessLevel: asset.isPublic === false || asset.accessLevel === 'private' ? 'private' : 'public',
+        actorEmail: req.dbUser?.email || 'Admin',
+        clientIp: String(req.ip || req.headers['x-forwarded-for'] || '').split(',')[0].trim(),
+        statusCode: result.verified && result.integrityOk ? 200 : 422,
+        bytesServed: result.bytes,
+        storageProvider: asset.storageProvider || null,
+        userAgent: String(req.headers['user-agent'] || ''),
+        reason: result.integrityOk ? `SHA-256 OK (${result.sha256?.slice(0, 12)}...)` : result.reason || 'Mismatch/unverifiable',
+      });
+
+      return res.json({ success: true, mediaId: id, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Integrity verification failed.' });
+    }
+  });
+
+  // Backups & recovery endpoints (separate backup storage — excluded from 200 GB usable quota!)
+  app.get('/api/cms/media/backups', requireStaffOrAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const overview = await getMediaLibraryStorageOverview(false);
+      return res.json({
+        success: true,
+        backups: overview.backups,
+        backendBackup: overview.madeccLibrary.backend.backup,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to load backup records.' });
+    }
+  });
+
+  app.post('/api/cms/media/backups/run', requireAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const snapshot = await runMediaLibraryBackup({
+        triggeredBy: req.dbUser?.email || 'Admin',
+        notes: req.body?.notes ? String(req.body.notes) : undefined,
+      });
+      return res.json({ success: true, snapshot });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err?.message || 'Backup run failed.' });
+    }
+  });
+
+  app.post('/api/cms/media/backups/:id/test-recovery', requireAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid backup run ID.' });
+      }
+      const mode: 'verify' | 'restore' = req.body?.mode === 'restore' ? 'restore' : 'verify';
+      const result = await testMediaBackupRecovery({
+        backupRunId: id,
+        mode,
+        triggeredBy: req.dbUser?.email || 'Admin',
+      });
+      return res.json({ success: result.ok, ...result });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err?.message || 'Recovery verification failed.' });
+    }
+  });
+
+  app.put('/api/cms/media/backups/schedule', requireAdmin, async (req: any, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      await updateMediaBackupSchedule({
+        cron: String(req.body?.cron || '0 2 * * *'),
+        retentionDays: Number(req.body?.retentionDays || 30),
+        enabled: req.body?.enabled !== false,
+        updatedBy: req.dbUser?.email || 'Admin',
+      });
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to save backup schedule.' });
+    }
+  });
+
+  // Media delivery & access audit log
+  app.get('/api/cms/media/access-logs', requireStaffOrAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      await ensureMediaStorageTables();
+      const activePool = pool || getOrInitPool();
+      if (!activePool) return res.json({ success: true, logs: [] });
+      const { rows } = await activePool.query(`
+        SELECT id, media_id, filename, action, access_level, actor_email, ip_hash,
+               status_code, bytes_served, storage_provider, reason, created_at
+        FROM media_access_logs
+        ORDER BY created_at DESC, id DESC
+        LIMIT 50
+      `);
+      return res.json({
+        success: true,
+        logs: rows.map((r: any) => ({
+          id: Number(r.id),
+          mediaId: r.media_id !== null ? Number(r.media_id) : null,
+          filename: r.filename ? String(r.filename) : null,
+          action: String(r.action),
+          accessLevel: String(r.access_level || 'public'),
+          actorEmail: r.actor_email ? String(r.actor_email) : null,
+          ipHash: r.ip_hash ? String(r.ip_hash) : null,
+          statusCode: Number(r.status_code || 200),
+          bytesServed: Number(r.bytes_served || 0),
+          storageProvider: r.storage_provider ? String(r.storage_provider) : null,
+          reason: r.reason ? String(r.reason) : null,
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        })),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to load access logs.' });
     }
   });
 }

@@ -175,6 +175,33 @@ export function escapeHtml(input: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+export function isRetryableSchemaOrConnError(err: any): {
+  retryable: boolean;
+  isSchemaError: boolean;
+  pgCode: string;
+} {
+  const pgCode = String(err?.code || err?.cause?.code || '');
+  const causeMsg = String(err?.cause?.message || err?.message || '');
+  const isSchemaError =
+    pgCode === '42703' ||
+    pgCode === '42P01' ||
+    /column .* does not exist|relation .* does not exist/i.test(causeMsg);
+  const isConnError =
+    pgCode === '57P01' ||
+    pgCode === '57P02' ||
+    pgCode === '57P03' ||
+    pgCode === '08006' ||
+    pgCode === '08001' ||
+    pgCode === '08003' ||
+    pgCode === 'ECONNRESET' ||
+    pgCode === 'ETIMEDOUT' ||
+    pgCode === 'EPIPE' ||
+    /connection terminated|socket hang up|econnreset|timeout exceeded when trying to connect|the database system is starting up/i.test(
+      causeMsg
+    );
+  return { retryable: isSchemaError || isConnError, isSchemaError, pgCode };
+}
+
 /**
  * Maps PostgreSQL / Drizzle / JSON errors into structured HTTP status + safe user message.
  */
@@ -185,7 +212,9 @@ export function mapPostgresError(err: any): {
   message: string;
 } {
   const pgCode = String(err?.code || err?.cause?.code || '');
-  const rawMsg = String(err?.message || err?.cause?.message || 'Unexpected database error');
+  const causeMsg = String(err?.cause?.message || '').trim();
+  const topMsg = String(err?.message || '').trim();
+  const rawMsg = causeMsg || topMsg || 'Unexpected database error';
   const column = err?.column || err?.cause?.column;
   const constraint = err?.constraint || err?.cause?.constraint;
 
@@ -216,6 +245,13 @@ export function mapPostgresError(err: any): {
           : 'Invalid field value format (expected a valid integer, UUID, or numeric value).',
       };
     }
+    case '22003':
+      return {
+        status: 400,
+        code: 'NUMERIC_OUT_OF_RANGE',
+        field: column,
+        message: 'A numeric field (such as file size) exceeded the database column range. Retry after schema sync.',
+      };
     case '22007':
     case '22008':
       return {
@@ -250,17 +286,23 @@ export function mapPostgresError(err: any): {
       return {
         status: 500,
         code: 'SCHEMA_MIGRATION_REQUIRED',
-        message: 'Database schema table or column is initializing. Please retry once in a moment.',
+        message: 'Database schema table or column is initializing. Please click Retry once to complete saving.',
       };
     case 'ECONNREFUSED':
+    case 'ECONNRESET':
     case 'ETIMEDOUT':
     case '57P01':
+    case '57P02':
+    case '57P03':
+    case '08001':
+    case '08003':
+    case '08006':
       return {
         status: 503,
         code: 'DATABASE_UNAVAILABLE',
-        message: 'PostgreSQL database is temporarily unreachable. Verify DATABASE_URL and network access.',
+        message: 'PostgreSQL database is waking up or temporarily unreachable. Please retry in a few seconds.',
       };
-    default:
+    default: {
       if (/without active DATABASE_URL|is not a function/i.test(rawMsg) && !hasActiveDatabase()) {
         return {
           status: 503,
@@ -268,11 +310,30 @@ export function mapPostgresError(err: any): {
           message: 'DATABASE_URL is not configured in this environment. Connect Neon PostgreSQL to persist changes.',
         };
       }
+      if (/column .* does not exist|relation .* does not exist/i.test(rawMsg)) {
+        return {
+          status: 500,
+          code: 'SCHEMA_MIGRATION_REQUIRED',
+          message: 'Database schema was out of sync and is updating. Please click Retry once to complete saving.',
+        };
+      }
+      if (/connection terminated|timeout exceeded|socket hang up|econnreset/i.test(rawMsg)) {
+        return {
+          status: 503,
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'Database connection briefly interrupted while saving. Please click Retry.',
+        };
+      }
+      // Never dump raw Drizzle "Failed query: select ... params: ..." SQL text to the browser
+      const safeMessage = rawMsg.startsWith('Failed query:')
+        ? 'Database query failed while saving. Please retry or check server logs for details.'
+        : rawMsg.slice(0, 300);
       return {
         status: typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500,
         code: pgCode || 'INTERNAL_SERVER_ERROR',
-        message: rawMsg.slice(0, 300),
+        message: safeMessage,
       };
+    }
   }
 }
 

@@ -1,5 +1,19 @@
 import { getCsrfHeaders } from './csrf.ts';
 
+export const SAFE_ADMIN_IMAGE_ACCEPT =
+  'image/*,.jpg,.jpeg,.png,.webp,.gif,.avif,.bmp,.tif,.tiff,.svg,.ico,.heic,.heif';
+
+export const SAFE_ADMIN_VIDEO_ACCEPT = 'video/*,.mp4,.webm,.mov,.m4v,.avi,.mkv';
+
+export const SAFE_ADMIN_DOCUMENT_ACCEPT =
+  '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.epub,.txt,.csv,.md,.vtt,.zip,.tar,.gz,.tgz,.bz2,.7z,.rar,.gpg,.pgp,.asc,.sig,.png,.jpg,.jpeg,.webp,.gif,.avif,.svg,.dwg,.dxf,.ifc,.step,.stp,.json,.xml,.yaml,.yml,.kml,.geojson,application/pdf,application/zip';
+
+export const SAFE_ADMIN_ALL_ACCEPT =
+  'image/*,video/*,audio/*,.jpg,.jpeg,.png,.webp,.gif,.avif,.bmp,.tif,.tiff,.svg,.ico,.heic,.heif,.mp4,.webm,.mov,.m4v,.avi,.mkv,.mp3,.wav,.ogg,.m4a,.aac,.flac,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.epub,.txt,.csv,.md,.vtt,.zip,.tar,.gz,.tgz,.bz2,.7z,.rar,.gpg,.pgp,.asc,.sig,.dwg,.dxf,.ifc,.step,.stp,.json,.xml,.yaml,.yml,.kml,.geojson';
+
+export const SAFE_ADMIN_SUPPORTED_FORMATS_LABEL =
+  'JPG, PNG, WebP, GIF, AVIF, SVG, MP4, WebM, MOV, MP3, WAV, FLAC, PDF, DOCX, XLSX, PPTX, EPUB, ZIP, 7Z, TAR/GZ, RAR, GPG/PGP/ASC/SIG, DWG/DXF/IFC, CSV, TXT, MD, JSON, XML';
+
 export interface UploadCapabilities {
   checkedAt: string;
   targetMaxBytes: number;
@@ -40,11 +54,16 @@ export interface UploadCapabilities {
 
 export interface DirectUploadResult {
   url: string;
-  storageProvider: 'cloudinary' | 'supabase' | 'local';
+  storageProvider: 'cloudinary' | 'supabase' | 'madecc_library' | 'local';
   publicId?: string;
   filename: string;
   mimeType: string;
   fileSize: number;
+  verifiedBytes?: number;
+  sha256Checksum?: string | null;
+  storageNode?: string | null;
+  accessLevel?: 'public' | 'private';
+  fallbackFrom?: string | null;
   resourceType?: string;
   dimensions?: string;
   durationSeconds?: number;
@@ -61,7 +80,7 @@ export interface DirectUploadProgress {
   etaSeconds: number | null;
   stage: 'signing' | 'uploading' | 'chunking' | 'paused' | 'verifying' | 'fallback' | 'ingesting' | 'complete';
   label: string;
-  provider?: 'cloudinary' | 'supabase' | 'proxy';
+  provider?: 'cloudinary' | 'supabase' | 'madecc_library' | 'proxy';
   chunkIndex?: number;
   totalChunks?: number;
   canResume?: boolean;
@@ -79,7 +98,9 @@ export interface UploadMediaAssetDirectOptions {
   file: File;
   folder?: string;
   fileType?: string;
-  preferredProvider?: 'auto' | 'cloudinary' | 'supabase';
+  category?: string;
+  accessLevel?: 'public' | 'private';
+  preferredProvider?: 'auto' | 'cloudinary' | 'supabase' | 'madecc_library';
   authToken?: string | null;
   csrfHeaders?: Record<string, string>;
   useCmsEndpoint?: boolean;
@@ -88,6 +109,253 @@ export interface UploadMediaAssetDirectOptions {
   shouldPause?: () => boolean;
   waitWhilePaused?: () => Promise<'resume' | 'abort'>;
   signal?: AbortSignal;
+}
+
+export interface MediaBackupRunSummary {
+  id: number;
+  snapshotId: string;
+  backendMode: string;
+  backupLocation: string;
+  status: string;
+  filesBackedUp: number;
+  backupBytes: number;
+  manifestSha256: string | null;
+  verifiedOk: boolean;
+  restoreTestedAt: string | null;
+  restoreTestStatus: string | null;
+  restoreTestDetails: string | null;
+  triggeredBy: string | null;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface MediaAccessLogSummary {
+  id: number;
+  mediaId: number | null;
+  filename: string | null;
+  action: string;
+  accessLevel: string;
+  actorEmail: string | null;
+  ipHash: string | null;
+  statusCode: number;
+  bytesServed: number;
+  storageProvider: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface MediaStorageOverviewData {
+  generatedAt: string;
+  libraryName: string;
+  preferredOrder: ['cloudinary', 'supabase', 'madecc_library'];
+  thirdPartyObjectStoragePolicy: 'prohibited_madecc_owned_only';
+  upgradeSummary: {
+    previousQuotaBytes: number;
+    allocatedQuotaBytes: number;
+    additionalCapacityBytes: number;
+    singleFileMaxBytes: number;
+    fsOverheadReserveBytes: number;
+    recommendedMediaVolumeBytes: number;
+    recommendedSeparateBackupBytes: number;
+  };
+  madeccLibrary: {
+    allocatedQuotaBytes: number;
+    effectiveQuotaBytes: number;
+    usedBytes: number;
+    remainingBytes: number;
+    usagePercent: number;
+    fileCount: number;
+    uploadsBlocked: boolean;
+    alert: {
+      level: 'NORMAL' | 'MONITORING' | 'WARNING' | 'HIGH_WARNING' | 'CRITICAL' | 'FULL';
+      thresholdPercent: number;
+      usagePercent: number;
+      remainingBytes: number;
+      uploadsBlocked: boolean;
+      severity: 'ok' | 'info' | 'warning' | 'high' | 'critical' | 'blocked';
+      label: string;
+      message: string;
+      shouldNotifyAdmin: boolean;
+    };
+    backend: {
+      mode: 'madecc_storage_server' | 'madecc_mounted_volume' | 'local_dev_disk' | 'ephemeral_blocked';
+      ownership: 'madecc_owned';
+      label: string;
+      persistent: boolean;
+      sharedAcrossDevAndProd: boolean;
+      serverlessRuntime: boolean;
+      canAcceptUploads: boolean;
+      meetsFull200GbUsable: boolean;
+      provisioningRequired: boolean;
+      physicalTotalBytes: number | null;
+      physicalFreeBytes: number | null;
+      fsOverheadReserveBytes: number;
+      usableCapacityAfterOverheadBytes: number | null;
+      missingPhysicalBytesFor200Gb: number;
+      localUploadsDirBytes: number | null;
+      locationLabel: string;
+      nodeName: string | null;
+      serverOrigin: string | null;
+      probeStatus: 'verified' | 'error' | 'unconfigured';
+      probeError?: string;
+      backup: {
+        configured: boolean;
+        separateFromLibrary: boolean;
+        backupLocation: string | null;
+        backupUsedBytes: number;
+        backupDiskTotalBytes: number | null;
+        backupDiskFreeBytes: number | null;
+        snapshotCount: number;
+        recommendedBackupBytes: number;
+      };
+      statusNote: string;
+      requiredEnvVars: string[];
+      infrastructureRequirementSummary: string;
+    };
+  };
+  providers: {
+    cloudinary: {
+      configured: boolean;
+      cloudName: string;
+      plan: string;
+      probeStatus: string;
+      libraryFileCount: number;
+      libraryBytes: number;
+      accountStorageUsageBytes: number | null;
+      creditsUsagePercent: number | null;
+      imageMaxBytes: number;
+      videoMaxBytes: number;
+      rawMaxBytes: number;
+      role: 'primary';
+    };
+    supabase: {
+      configured: boolean;
+      bucketName: string;
+      probeStatus: string;
+      probeError?: string;
+      libraryFileCount: number;
+      libraryBytes: number;
+      bucketFileSizeLimitBytes: number | null;
+      effectiveMaxBytes: number;
+      role: 'secondary';
+    };
+    madeccLibrary: {
+      role: 'tertiary_fallback';
+      ownership: 'madecc_owned';
+      libraryFileCount: number;
+      libraryBytes: number;
+      allocatedQuotaBytes: number;
+      remainingBytes: number;
+      usagePercent: number;
+      persistent: boolean;
+      mode: string;
+    };
+    externalUrl: {
+      libraryFileCount: number;
+      libraryBytes: number;
+      note: string;
+    };
+  };
+  totals: {
+    totalActiveFiles: number;
+    totalTrackedBytesAcrossAllProviders: number;
+    totalManagedCloudAndLibraryBytes: number;
+    archivedFiles: number;
+    pendingFiles: number;
+    failedUploadsCount: number;
+    fallbackUploadsCount: number;
+    quotaRejectionsCount: number;
+    privateFilesCount: number;
+    checksumVerifiedCount: number;
+  };
+  backups: {
+    scheduleCron: string;
+    retentionDays: number;
+    enabled: boolean;
+    targetLabel: string;
+    totalBackupBytesSeparate: number;
+    runsCount: number;
+    lastVerifiedAt: string | null;
+    lastRestoreTestAt: string | null;
+    lastRestoreTestStatus: string | null;
+    runs: MediaBackupRunSummary[];
+  };
+  breakdownByFileType: Array<{
+    fileType: string;
+    fileCount: number;
+    bytes: number;
+    madeccLibraryBytes: number;
+    sharePercent: number;
+  }>;
+  breakdownByCategory: Array<{
+    category: string;
+    fileCount: number;
+    bytes: number;
+    madeccLibraryBytes: number;
+    sharePercent: number;
+  }>;
+  breakdownByProvider: Array<{
+    provider: 'cloudinary' | 'supabase' | 'madecc_library' | 'external_url';
+    label: string;
+    fileCount: number;
+    bytes: number;
+    sharePercent: number;
+    countsTowardMadecc200Gb: boolean;
+  }>;
+  recentUploads: Array<{
+    id: number;
+    title: string;
+    filename: string;
+    fileType: string;
+    category: string;
+    fileSize: number;
+    storageProvider: string;
+    canonicalProvider: string;
+    fallbackFrom: string | null;
+    sha256Checksum: string | null;
+    accessLevel: 'public' | 'private';
+    uploadStatus: string;
+    uploadedBy: string | null;
+    createdAt: string;
+  }>;
+  failedUploads: Array<{
+    id: number;
+    source: 'event' | 'media_library';
+    filename: string;
+    fileType: string;
+    category: string;
+    fileSize: number;
+    attemptedProvider: string;
+    resolvedProvider: string | null;
+    status: string;
+    errorCode: string | null;
+    errorMessage: string | null;
+    performedBy: string | null;
+    createdAt: string;
+  }>;
+  accessLogs: MediaAccessLogSummary[];
+  alerts: Array<{
+    id: number;
+    level: string;
+    thresholdPercent: number;
+    usagePercent: number;
+    usedBytes: number;
+    quotaBytes: number;
+    message: string;
+    emailNotified: boolean;
+    acknowledged: boolean;
+    acknowledgedBy: string | null;
+    acknowledgedAt: string | null;
+    createdAt: string;
+  }>;
+  thresholds: {
+    monitoring: number;
+    warning: number;
+    high: number;
+    critical: number;
+    full: number;
+  };
+  honestyNotices: string[];
 }
 
 const DEFAULT_CHUNK_SIZE = 6 * 1024 * 1024; // 6 MB chunk size (Cloudinary & Supabase TUS standard)
@@ -1027,11 +1295,202 @@ export async function uploadMediaAssetDirect(
   const proxyMaxBytes = Number(ticket?.proxyFallbackMaxBytes) || DEFAULT_PROXY_MAX_BYTES;
   const enrichedOpts: UploadMediaAssetDirectOptions = { ...options, csrfHeaders };
 
-  if (ticket?.provider === 'supabase' && ticket?.signedToken && ticket?.tusEndpoint) {
-    const res = await uploadResumableToSupabaseTus(file, ticket, enrichedOpts, fingerprint);
-    return { ...res, fileFingerprint: fingerprint };
+  const executeMadeccLibraryTicket = async (
+    libTicket: any,
+    upstreamFrom: string | null
+  ): Promise<DirectUploadResult> => {
+    const speedLib = new SpeedTracker();
+
+    // Authenticated server fallback endpoint -> MADECC-owned storage server or mounted persistent volume (NO third-party S3/R2/B2)
+    onProgress?.({
+      loadedBytes: 0,
+      totalBytes: file.size,
+      percent: 10,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      stage: 'fallback',
+      provider: 'madecc_library',
+      label: 'Storing asset in MADECC-owned Media Library (200 GB fallback)...',
+    });
+
+    const fdLib = new FormData();
+    fdLib.append('file', file);
+    fdLib.append('folder', folder);
+    if (fileType) fdLib.append('fileType', fileType);
+    if (options.category) fdLib.append('category', options.category);
+    if (options.accessLevel) fdLib.append('accessLevel', options.accessLevel);
+    if (upstreamFrom || libTicket?.fallbackFrom) {
+      fdLib.append('fallbackFrom', String(upstreamFrom || libTicket.fallbackFrom));
+    }
+
+    const libHeaders: Record<string, string> = { ...csrfHeaders };
+    if (authToken) libHeaders['Authorization'] = `Bearer ${authToken}`;
+
+    const libRes = await sendXhr({
+      url: libTicket?.uploadEndpoint || '/api/cms/media/library-fallback-upload',
+      body: fdLib,
+      headers: libHeaders,
+      withCredentials: true,
+      signal,
+      onProgress: (loaded, total) => {
+        const { speedBytesPerSec, etaSeconds } = speedLib.computeEta(loaded, total);
+        const pct = Math.min(97, Math.round((loaded / Math.max(1, total)) * 97));
+        onProgress?.({
+          loadedBytes: loaded,
+          totalBytes: total,
+          percent: pct,
+          speedBytesPerSec,
+          etaSeconds,
+          stage: 'fallback',
+          provider: 'madecc_library',
+          label: `MADECC Library fallback: ${pct}% · ${formatSpeed(speedBytesPerSec)}`,
+        });
+      },
+    });
+    const parsedLib = (() => {
+      try {
+        return JSON.parse(libRes.responseText);
+      } catch {
+        return {};
+      }
+    })();
+    if (libRes.status < 200 || libRes.status >= 300 || !parsedLib?.verified || (!parsedLib.url && !parsedLib.secure_url)) {
+      throw new Error(parsedLib.error || `MADECC-owned Media Library upload failed (HTTP ${libRes.status})`);
+    }
+    onProgress?.({
+      loadedBytes: file.size,
+      totalBytes: file.size,
+      percent: 100,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      stage: 'complete',
+      provider: 'madecc_library',
+      label: 'Stored & SHA-256 verified in MADECC-owned Media Library',
+    });
+    return {
+      url: parsedLib.secure_url || parsedLib.url,
+      storageProvider: 'madecc_library',
+      publicId: parsedLib.publicId || '',
+      filename: file.name,
+      mimeType: file.type || parsedLib.mimetype || 'application/octet-stream',
+      fileSize: Number(parsedLib.verifiedBytes || parsedLib.size || file.size),
+      verifiedBytes: Number(parsedLib.verifiedBytes || parsedLib.size || file.size),
+      sha256Checksum: parsedLib.sha256Checksum || null,
+      storageNode: parsedLib.storageNode || null,
+      accessLevel: parsedLib.accessLevel || options.accessLevel || 'public',
+      fallbackFrom: parsedLib.fallbackFrom || upstreamFrom || null,
+      fileFingerprint: fingerprint,
+      verified: true,
+    };
+  };
+
+  const requestCmsFallbackTicket = async (
+    targetProvider: 'supabase' | 'madecc_library',
+    fallbackFrom: string
+  ) => {
+    const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json', ...csrfHeaders };
+    if (authToken) reqHeaders['Authorization'] = `Bearer ${authToken}`;
+    const res = await fetch('/api/cms/media/upload-signature', {
+      method: 'POST',
+      headers: reqHeaders,
+      credentials: 'include',
+      signal,
+      body: JSON.stringify({
+        filename: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        fileSize: file.size,
+        fileType,
+        preferredProvider: targetProvider,
+        fallbackFrom,
+        fileFingerprint: fingerprint,
+        folder,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  };
+
+  const logClientUploadEvent = async (payload: {
+    attemptedProvider: string;
+    resolvedProvider?: string | null;
+    status: 'FAILED' | 'FALLBACK_SUCCESS' | 'REJECTED_QUOTA';
+    errorCode?: string;
+    errorMessage?: string;
+  }) => {
+    if (!useCmsEndpoint) return;
+    try {
+      const h: Record<string, string> = { 'Content-Type': 'application/json', ...csrfHeaders };
+      if (authToken) h['Authorization'] = `Bearer ${authToken}`;
+      await fetch('/api/cms/media/upload-events', {
+        method: 'POST',
+        headers: h,
+        credentials: 'include',
+        body: JSON.stringify({
+          filename: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          fileType: fileType || (file.type?.startsWith('video/') ? 'video' : file.type?.startsWith('image/') ? 'image' : 'document'),
+          category: options.category || 'General',
+          fileSize: file.size,
+          ...payload,
+        }),
+      });
+    } catch {
+      // Non-blocking audit telemetry
+    }
+  };
+
+  // Handle direct Tier-3 ticket if server already escalated to MADECC Media Library
+  if (ticket?.provider === 'madecc_library') {
+    try {
+      return await executeMadeccLibraryTicket(ticket, ticket.fallbackFrom || 'cloud_fallback');
+    } catch (libErr: any) {
+      if (libErr?.name === 'AbortError') throw libErr;
+      void logClientUploadEvent({
+        attemptedProvider: 'madecc_library',
+        status: /quota|capacity|full|507/i.test(String(libErr?.message || '')) ? 'REJECTED_QUOTA' : 'FAILED',
+        errorCode: 'LIBRARY_FALLBACK_FAILED',
+        errorMessage: libErr?.message,
+      });
+      throw libErr;
+    }
   }
 
+  // Tier 2 (Supabase TUS) ticket selected by server — on failure, fall back to Tier 3 MADECC Media Library!
+  if (ticket?.provider === 'supabase' && ticket?.signedToken && ticket?.tusEndpoint) {
+    try {
+      const res = await uploadResumableToSupabaseTus(file, ticket, enrichedOpts, fingerprint);
+      return { ...res, fileFingerprint: fingerprint };
+    } catch (supaErr: any) {
+      if (supaErr?.name === 'AbortError') throw supaErr;
+      if (useCmsEndpoint) {
+        onProgress?.({
+          loadedBytes: 0,
+          totalBytes: file.size,
+          percent: 6,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          stage: 'fallback',
+          provider: 'madecc_library',
+          label: 'Supabase failed — escalating to MADECC Media Library (200 GB fallback)...',
+        });
+        const t3 = await requestCmsFallbackTicket('madecc_library', 'supabase');
+        if (t3.ok && t3.data?.provider === 'madecc_library') {
+          return await executeMadeccLibraryTicket(t3.data, 'supabase');
+        }
+        const combined = `Supabase TUS failed (${supaErr.message}); MADECC Media Library fallback failed (${t3.data?.error || `HTTP ${t3.status}`}).`;
+        void logClientUploadEvent({
+          attemptedProvider: 'supabase,madecc_library',
+          status: t3.status === 507 ? 'REJECTED_QUOTA' : 'FAILED',
+          errorCode: t3.data?.code || 'TIER2_AND_TIER3_FAILED',
+          errorMessage: combined,
+        });
+        throw new Error(combined);
+      }
+      throw supaErr;
+    }
+  }
+
+  // Tier 1 (Primary: Cloudinary) — on failure, automatically fall back to Tier 2 (Supabase) -> Tier 3 (MADECC Media Library)!
   if (ticket?.signature && ticket?.cloudName && ticket?.apiKey) {
     try {
       const res =
@@ -1041,21 +1500,90 @@ export async function uploadMediaAssetDirect(
       return { ...res, fileFingerprint: fingerprint };
     } catch (directErr: any) {
       if (directErr?.name === 'AbortError') throw directErr;
-      if (file.size > proxyMaxBytes) {
+      console.warn('[DIRECT_UPLOAD_CLOUDINARY_FAILED_FALLBACK]', directErr);
+
+      if (useCmsEndpoint) {
+        // Attempt Tier 2: Supabase Storage
+        onProgress?.({
+          loadedBytes: 0,
+          totalBytes: file.size,
+          percent: 5,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          stage: 'fallback',
+          provider: 'supabase',
+          label: 'Cloudinary failed — trying Supabase Storage (Tier 2 fallback)...',
+        });
+        const t2 = await requestCmsFallbackTicket('supabase', 'cloudinary').catch(() => ({
+          ok: false,
+          status: 500,
+          data: { error: 'Could not sign Supabase fallback ticket' },
+        }));
+        if (t2.ok && t2.data?.provider === 'supabase' && t2.data?.signedToken && t2.data?.tusEndpoint) {
+          try {
+            const supaRes = await uploadResumableToSupabaseTus(file, t2.data, enrichedOpts, fingerprint);
+            void logClientUploadEvent({
+              attemptedProvider: 'cloudinary',
+              resolvedProvider: 'supabase',
+              status: 'FALLBACK_SUCCESS',
+              errorMessage: directErr?.message,
+            });
+            return { ...supaRes, fallbackFrom: 'cloudinary', fileFingerprint: fingerprint };
+          } catch (supaFallbackErr: any) {
+            if (supaFallbackErr?.name === 'AbortError') throw supaFallbackErr;
+            console.warn('[DIRECT_UPLOAD_SUPABASE_FALLBACK_FAILED]', supaFallbackErr);
+          }
+        }
+
+        // Attempt Tier 3: MADECC Media Library (200 GB Quota Enforced)
+        onProgress?.({
+          loadedBytes: 0,
+          totalBytes: file.size,
+          percent: 8,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          stage: 'fallback',
+          provider: 'madecc_library',
+          label: 'Cloud providers failed — trying MADECC Media Library (200 GB Tier 3)...',
+        });
+        const t3 = await requestCmsFallbackTicket('madecc_library', 'cloudinary,supabase').catch(() => ({
+          ok: false,
+          status: 500,
+          data: { error: 'Could not request MADECC Media Library fallback ticket' },
+        }));
+        if (t3.ok && t3.data?.provider === 'madecc_library') {
+          return await executeMadeccLibraryTicket(t3.data, 'cloudinary,supabase');
+        }
+        if (file.size > proxyMaxBytes) {
+          const msg = `Cloudinary failed (${directErr.message}); Supabase & MADECC Media Library fallback unavailable (${t3.data?.error || `HTTP ${t3.status}`}).`;
+          void logClientUploadEvent({
+            attemptedProvider: 'cloudinary,supabase,madecc_library',
+            status: t3.status === 507 ? 'REJECTED_QUOTA' : 'FAILED',
+            errorCode: t3.data?.code || 'ALL_TIERS_FAILED',
+            errorMessage: msg,
+          });
+          throw new Error(msg);
+        }
+      } else if (file.size > proxyMaxBytes) {
         throw new Error(
           `Direct upload failed for ${formatBytes(file.size)} file (${directErr.message}). Files above ${(proxyMaxBytes / (1024 * 1024)).toFixed(1)} MB require direct cloud upload to avoid HTTP 413.`
         );
       }
-      console.warn('[DIRECT_UPLOAD_PROXY_FALLBACK]', directErr);
     }
   } else if (file.size > proxyMaxBytes) {
-    throw new Error(
+    const errMsg =
       signatureErrorMsg ||
-        `Unable to initialize direct upload for ${formatBytes(file.size)} file (serverless proxy limit is 4.2 MB to prevent HTTP 413).`
-    );
+      `Unable to initialize direct upload for ${formatBytes(file.size)} file (serverless proxy limit is 4.2 MB to prevent HTTP 413).`;
+    void logClientUploadEvent({
+      attemptedProvider: 'cloudinary,supabase,madecc_library',
+      status: /quota|capacity|full|507/i.test(errMsg) ? 'REJECTED_QUOTA' : 'FAILED',
+      errorCode: 'TICKET_INIT_FAILED',
+      errorMessage: errMsg,
+    });
+    throw new Error(errMsg);
   }
 
-  // Small-file safe proxy fallback (<= 4.2 MB -> Cloudinary / Supabase)
+  // Small-file safe proxy fallback (<= 4.2 MB -> 1. Cloudinary -> 2. Supabase -> 3. MADECC Media Library)
   throwIfAborted(signal);
   const speed = new SpeedTracker();
   onProgress?.({
@@ -1066,12 +1594,14 @@ export async function uploadMediaAssetDirect(
     etaSeconds: null,
     stage: 'fallback',
     provider: 'proxy',
-    label: 'Uploading small asset via server storage fallback...',
+    label: 'Uploading small asset via 3-tier server storage fallback...',
   });
 
   const fd = new FormData();
   fd.append('file', file);
   fd.append('folder', folder);
+  if (options.category) fd.append('category', options.category);
+  if (options.accessLevel) fd.append('accessLevel', options.accessLevel);
   const proxyHeaders: Record<string, string> = { ...csrfHeaders };
   if (authToken) proxyHeaders['Authorization'] = `Bearer ${authToken}`;
 
@@ -1116,7 +1646,7 @@ export async function uploadMediaAssetDirect(
     speedBytesPerSec: 0,
     etaSeconds: 0,
     stage: 'complete',
-    provider: 'proxy',
+    provider: parsedProxy.storageProvider === 'madecc_library' ? 'madecc_library' : 'proxy',
     label: 'Upload complete',
   });
 
@@ -1126,9 +1656,51 @@ export async function uploadMediaAssetDirect(
     publicId: parsedProxy.publicId || '',
     filename: file.name,
     mimeType: file.type || parsedProxy.mimetype || 'application/octet-stream',
-    fileSize: file.size,
+    fileSize: Number(parsedProxy.verifiedBytes || parsedProxy.size || file.size),
+    verifiedBytes: Number(parsedProxy.verifiedBytes || parsedProxy.size || file.size),
+    sha256Checksum: parsedProxy.sha256Checksum || null,
+    storageNode: parsedProxy.storageNode || null,
+    accessLevel: parsedProxy.accessLevel || options.accessLevel || 'public',
+    fallbackFrom: parsedProxy.fallbackFrom || null,
     fileFingerprint: fingerprint,
+    verified: Boolean(parsedProxy.verified ?? true),
   };
+}
+
+export async function fetchMediaStorageOverview(opts?: {
+  authToken?: string | null;
+  refresh?: boolean;
+}): Promise<MediaStorageOverviewData | null> {
+  try {
+    const headers: Record<string, string> = {};
+    if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+    const url = `/api/cms/media/storage-overview${opts?.refresh ? '?refresh=true' : ''}`;
+    const res = await fetch(url, { headers, credentials: 'include' });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.success && data?.overview ? (data.overview as MediaStorageOverviewData) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function acknowledgeMediaStorageAlert(
+  alertId: number,
+  opts?: { authToken?: string | null; csrfHeaders?: Record<string, string> }
+): Promise<boolean> {
+  try {
+    const csrf = opts?.csrfHeaders || (await getCsrfHeaders().catch(() => ({})));
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...csrf };
+    if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+    const res = await fetch(`/api/cms/media/storage-alerts/${alertId}/acknowledge`, {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function ingestRemoteMediaUrl(opts: {
@@ -1168,7 +1740,215 @@ export async function ingestRemoteMediaUrl(opts: {
     publicId: data.publicId || '',
     filename: data.filename || 'remote-asset',
     mimeType: data.mimeType || 'application/octet-stream',
-    fileSize: Number(data.fileSize) || 0,
+    fileSize: Number(data.verifiedBytes || data.fileSize) || 0,
+    verifiedBytes: Number(data.verifiedBytes || data.fileSize) || 0,
+    fallbackFrom: data.fallbackFrom || null,
     resourceType: data.fileType,
   };
+}
+
+/**
+ * Honest client-side check for whether a stored file can be safely inline-previewed
+ * as an image, video, or audio element. Archives (ZIP/TAR/GZ/7Z), OpenPGP (GPG/PGP/ASC/SIG),
+ * Office docs (DOCX/XLSX/PPTX), PDFs, and CAD files (DWG/DXF/IFC/STEP) return honest
+ * non-image classifications so we never try to render them inside <img>.
+ */
+export function isPreviewableClientMedia(
+  mimeType?: string | null,
+  filename?: string | null,
+  fileUrl?: string | null
+): { kind: 'image' | 'video' | 'audio' | 'pdf' | 'non_previewable'; badge: string; ext: string } {
+  const nameOrUrl = String(filename || fileUrl || '').split('?')[0].split('#')[0].toLowerCase();
+  const extMatch = nameOrUrl.match(/\.([a-z0-9]{1,8})$/);
+  const ext = extMatch ? extMatch[1] : '';
+  const mime = String(mimeType || '').toLowerCase().trim();
+
+  if (
+    ['zip', 'tar', 'gz', 'tgz', '7z', 'rar'].includes(ext) ||
+    mime.includes('zip') ||
+    mime.includes('tar') ||
+    mime.includes('gzip') ||
+    mime.includes('7z')
+  ) {
+    return { kind: 'non_previewable', badge: `ARCHIVE · ${(ext || 'ZIP').toUpperCase()}`, ext: ext || 'zip' };
+  }
+  if (
+    ['gpg', 'pgp', 'asc', 'sig'].includes(ext) ||
+    mime.includes('pgp') ||
+    mime.includes('gpg')
+  ) {
+    return { kind: 'non_previewable', badge: `PGP/GPG · ${(ext || 'GPG').toUpperCase()}`, ext: ext || 'gpg' };
+  }
+  if (['dwg', 'dxf', 'ifc', 'step', 'stp'].includes(ext) || mime.includes('acad') || mime.includes('dxf')) {
+    return { kind: 'non_previewable', badge: `CAD · ${ext.toUpperCase()}`, ext };
+  }
+  if (
+    ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'rtf', 'epub', 'csv', 'txt', 'vtt', 'json', 'xml'].includes(ext) ||
+    mime.includes('wordprocessingml') ||
+    mime.includes('spreadsheetml') ||
+    mime.includes('presentationml') ||
+    mime.includes('msword') ||
+    mime.includes('ms-excel') ||
+    mime.includes('ms-powerpoint') ||
+    mime.includes('epub')
+  ) {
+    return { kind: 'non_previewable', badge: `DOC · ${(ext || 'FILE').toUpperCase()}`, ext: ext || 'doc' };
+  }
+  if (ext === 'pdf' || mime === 'application/pdf') {
+    return { kind: 'pdf', badge: 'PDF', ext: 'pdf' };
+  }
+  if (
+    mime.startsWith('video/') ||
+    ['mp4', 'webm', 'mov', 'm4v', 'avi', 'mkv'].includes(ext)
+  ) {
+    return { kind: 'video', badge: 'VIDEO', ext: ext || 'mp4' };
+  }
+  if (
+    mime.startsWith('audio/') ||
+    ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'].includes(ext)
+  ) {
+    return { kind: 'audio', badge: 'AUDIO', ext: ext || 'mp3' };
+  }
+  if (
+    mime.startsWith('image/') ||
+    ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp', 'ico'].includes(ext) ||
+    /images\.unsplash\.com|res\.cloudinary\.com\/[^/]+\/image\//i.test(String(fileUrl || ''))
+  ) {
+    return { kind: 'image', badge: 'IMAGE', ext: ext || 'img' };
+  }
+  return { kind: 'non_previewable', badge: ext ? ext.toUpperCase() : 'FILE', ext };
+}
+
+export async function triggerMediaLibraryBackup(opts?: {
+  notes?: string;
+  authToken?: string | null;
+  csrfHeaders?: Record<string, string>;
+}): Promise<{ success: boolean; snapshot?: MediaBackupRunSummary; error?: string }> {
+  const csrf = opts?.csrfHeaders || (await getCsrfHeaders().catch(() => ({})));
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...csrf };
+  if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+  const res = await fetch('/api/cms/media/backups/run', {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify({ notes: opts?.notes || undefined }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    return { success: false, error: data?.error || `Backup failed (HTTP ${res.status})` };
+  }
+  return { success: true, snapshot: data.snapshot };
+}
+
+export async function testMediaLibraryRecovery(
+  backupRunId: number,
+  mode: 'verify' | 'restore',
+  opts?: { authToken?: string | null; csrfHeaders?: Record<string, string> }
+): Promise<{
+  success: boolean;
+  details?: string;
+  verifiedFiles?: number;
+  totalFiles?: number;
+  restoredFiles?: number;
+  error?: string;
+}> {
+  const csrf = opts?.csrfHeaders || (await getCsrfHeaders().catch(() => ({})));
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...csrf };
+  if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+  const res = await fetch(`/api/cms/media/backups/${backupRunId}/test-recovery`, {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify({ mode }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { success: false, error: data?.error || `Recovery test failed (HTTP ${res.status})` };
+  }
+  return {
+    success: Boolean(data.success),
+    details: data.details,
+    verifiedFiles: data.verifiedFiles,
+    totalFiles: data.totalFiles,
+    restoredFiles: data.restoredFiles,
+    error: data.error,
+  };
+}
+
+export async function saveMediaBackupSchedule(
+  payload: { cron: string; retentionDays: number; enabled: boolean },
+  opts?: { authToken?: string | null; csrfHeaders?: Record<string, string> }
+): Promise<{ success: boolean; error?: string }> {
+  const csrf = opts?.csrfHeaders || (await getCsrfHeaders().catch(() => ({})));
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...csrf };
+  if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+  const res = await fetch('/api/cms/media/backups/schedule', {
+    method: 'PUT',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    return { success: false, error: data?.error || `Failed to save backup schedule (HTTP ${res.status})` };
+  }
+  return { success: true };
+}
+
+export async function verifyMediaAssetChecksum(
+  mediaId: number,
+  opts?: { authToken?: string | null }
+): Promise<{
+  verified: boolean;
+  integrityOk: boolean;
+  sha256: string | null;
+  bytes: number;
+  reason?: string;
+}> {
+  const headers: Record<string, string> = {};
+  if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+  const res = await fetch(`/api/cms/media/${mediaId}/verify-integrity`, {
+    headers,
+    credentials: 'include',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      verified: false,
+      integrityOk: false,
+      sha256: null,
+      bytes: 0,
+      reason: data?.error || `Integrity check failed (HTTP ${res.status})`,
+    };
+  }
+  return {
+    verified: Boolean(data.verified),
+    integrityOk: Boolean(data.integrityOk),
+    sha256: data.sha256 || null,
+    bytes: Number(data.bytes || 0),
+    reason: data.reason,
+  };
+}
+
+export async function createPrivateMediaSignedUrl(
+  mediaId: number,
+  opts?: { ttlSeconds?: number; download?: boolean; authToken?: string | null; csrfHeaders?: Record<string, string> }
+): Promise<{ success: boolean; signedUrl?: string; expiresAt?: string; error?: string }> {
+  const csrf = opts?.csrfHeaders || (await getCsrfHeaders().catch(() => ({})));
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...csrf };
+  if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+  const res = await fetch(`/api/cms/media/${mediaId}/signed-url`, {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify({
+      ttlSeconds: opts?.ttlSeconds ?? 900,
+      download: Boolean(opts?.download),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.signedUrl) {
+    return { success: false, error: data?.error || `Signed URL error (HTTP ${res.status})` };
+  }
+  return { success: true, signedUrl: data.signedUrl, expiresAt: data.expiresAt };
 }

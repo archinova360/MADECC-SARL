@@ -1,6 +1,7 @@
 import { pool, getOrInitPool } from './index.ts';
 
 let cmsTablesEnsured = false;
+let cmsEnsureInFlight: Promise<void> | null = null;
 
 const DEFAULT_LEGAL_DOCUMENTS = [
   {
@@ -121,58 +122,142 @@ const DEFAULT_ROUTES_CONFIG = [
   { path: '/admin', pageGroup: 'system', title: 'Admin Command Center (Protected)', metaDescription: 'Restricted administrative console.', priority: '0.1', changefreq: 'never', robotsIndex: false, robotsFollow: false, includeInSitemap: false, isSystemRoute: true }
 ];
 
-export async function ensureCmsTables(): Promise<void> {
-  if (cmsTablesEnsured) return;
+export async function ensureCmsTables(force = false): Promise<void> {
+  if (cmsTablesEnsured && !force) return;
+  if (cmsEnsureInFlight && !force) return cmsEnsureInFlight;
   const activePool = pool || getOrInitPool();
   if (!activePool) {
     console.warn('[CMS_DB] Database pool unavailable, deferring CMS table init.');
     return;
   }
 
-  const client = await activePool.connect();
-  try {
-    // 1. Safe additive columns on existing CMS tables
-    await client.query(`
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS page_group TEXT DEFAULT 'public';
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS review_status TEXT DEFAULT 'NOT_REVIEWED';
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE;
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITHOUT TIME ZONE;
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approval_notes TEXT;
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approved_by TEXT;
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITHOUT TIME ZONE;
-      ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS last_publish_error TEXT;
-      ALTER TABLE projects ADD COLUMN IF NOT EXISTS image_alt TEXT;
-      ALTER TABLE projects ADD COLUMN IF NOT EXISTS gallery_images JSONB DEFAULT '[]'::jsonb;
-      ALTER TABLE projects ADD COLUMN IF NOT EXISTS publish_status TEXT DEFAULT 'PUBLISHED';
-      ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS image_alt TEXT;
-      ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
-    `);
+  const run = async () => {
+    const client = await activePool.connect();
+    try {
+      // 0. Ensure core publishing tables exist (strictly additive, never touches existing rows)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS media_library (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          file_url TEXT NOT NULL,
+          file_type TEXT NOT NULL DEFAULT 'image',
+          mime_type TEXT,
+          file_size BIGINT DEFAULT 0,
+          dimensions TEXT,
+          alt_text TEXT,
+          caption TEXT,
+          description TEXT,
+          credit_source TEXT,
+          folder TEXT DEFAULT 'Root',
+          subtitles_url TEXT,
+          transcript TEXT,
+          thumbnail_url TEXT,
+          duration_seconds INTEGER,
+          is_public BOOLEAN DEFAULT true,
+          category TEXT NOT NULL DEFAULT 'General',
+          tags JSON,
+          used_in JSON,
+          status TEXT NOT NULL DEFAULT 'ACTIVE',
+          storage_provider TEXT NOT NULL DEFAULT 'cloudinary',
+          storage_tier TEXT,
+          verified_bytes BIGINT,
+          fallback_from TEXT,
+          size_verified_at TIMESTAMP WITHOUT TIME ZONE,
+          sha256_checksum TEXT,
+          access_level TEXT,
+          storage_node TEXT,
+          backup_verified_at TIMESTAMP WITHOUT TIME ZONE,
+          public_id TEXT,
+          upload_status TEXT NOT NULL DEFAULT 'COMPLETED',
+          upload_completed_at TIMESTAMP WITHOUT TIME ZONE,
+          owner_user_id INTEGER,
+          file_fingerprint TEXT,
+          uploaded_by TEXT DEFAULT 'MADECC Media Admin',
+          archived_at TIMESTAMP WITHOUT TIME ZONE,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
+          updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+      `);
 
-    await client.query(`
-      ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
-      ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE;
-      ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS action_type TEXT DEFAULT 'PUBLISH';
-    `);
+      // 1. Safe isolated additive columns on existing CMS tables (each guarded so one missing table never blocks media_library!)
+      await client.query(`
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'page_contents') THEN
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS page_group TEXT DEFAULT 'public';
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS review_status TEXT DEFAULT 'NOT_REVIEWED';
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approval_notes TEXT;
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approved_by TEXT;
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS last_publish_error TEXT;
+          END IF;
 
-    await client.query(`
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS description TEXT;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS credit_source TEXT;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS folder TEXT DEFAULT 'Root';
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS subtitles_url TEXT;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS transcript TEXT;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS duration_seconds INTEGER;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT true;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS storage_provider TEXT DEFAULT 'cloudinary';
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS public_id TEXT;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS upload_status TEXT DEFAULT 'COMPLETED';
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS upload_completed_at TIMESTAMP WITHOUT TIME ZONE;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS owner_user_id INTEGER;
-      ALTER TABLE media_library ADD COLUMN IF NOT EXISTS file_fingerprint TEXT;
-      ALTER TABLE media_library ALTER COLUMN file_size TYPE BIGINT USING file_size::BIGINT;
-    `);
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'projects') THEN
+            ALTER TABLE projects ADD COLUMN IF NOT EXISTS image_alt TEXT;
+            ALTER TABLE projects ADD COLUMN IF NOT EXISTS gallery_images JSONB DEFAULT '[]'::jsonb;
+            ALTER TABLE projects ADD COLUMN IF NOT EXISTS publish_status TEXT DEFAULT 'PUBLISHED';
+          END IF;
+
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'blog_posts') THEN
+            ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS image_alt TEXT;
+            ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+          END IF;
+
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'page_content_revisions') THEN
+            ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+            ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS action_type TEXT DEFAULT 'PUBLISH';
+          END IF;
+
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'media_library') THEN
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS description TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS credit_source TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS folder TEXT DEFAULT 'Root';
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS subtitles_url TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS transcript TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS duration_seconds INTEGER;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT true;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS storage_provider TEXT DEFAULT 'cloudinary';
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS storage_tier TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS verified_bytes BIGINT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS fallback_from TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS size_verified_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS sha256_checksum TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS access_level TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS storage_node TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS backup_verified_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS public_id TEXT;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS upload_status TEXT DEFAULT 'COMPLETED';
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS upload_completed_at TIMESTAMP WITHOUT TIME ZONE;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS owner_user_id INTEGER;
+            ALTER TABLE media_library ADD COLUMN IF NOT EXISTS file_fingerprint TEXT;
+          END IF;
+        END $$;
+      `);
+
+      // Safely widen media_library.file_size to BIGINT without aborting init if already BIGINT or locked
+      await client
+        .query(`
+          DO $$
+          BEGIN
+            IF EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'media_library'
+                AND column_name = 'file_size'
+                AND data_type = 'integer'
+            ) THEN
+              ALTER TABLE media_library ALTER COLUMN file_size TYPE BIGINT USING file_size::BIGINT;
+            END IF;
+          END $$;
+        `)
+        .catch((e: any) => console.warn('[CMS_DB] file_size BIGINT check skipped:', e?.message));
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS upload_sessions (
@@ -412,11 +497,18 @@ export async function ensureCmsTables(): Promise<void> {
       );
     }
 
-    cmsTablesEnsured = true;
-    console.log('✅ [DATABASE] Website Content & Publishing Management Centre tables ensured.');
-  } catch (err: any) {
-    console.error('⚠️ [CMS_DB_INIT_ERROR]', err.message);
-  } finally {
-    client.release();
-  }
+      cmsTablesEnsured = true;
+      console.log('✅ [DATABASE] Website Content & Publishing Management Centre tables ensured.');
+    } catch (err: any) {
+      console.error('⚠️ [CMS_DB_INIT_ERROR]', err.message);
+    } finally {
+      client.release();
+    }
+  };
+
+  cmsEnsureInFlight = run().finally(() => {
+    cmsEnsureInFlight = null;
+  });
+
+  return cmsEnsureInFlight;
 }

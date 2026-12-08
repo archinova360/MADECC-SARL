@@ -341,6 +341,13 @@ export interface MediaItem {
   usedIn?: string[];
   status: 'ACTIVE' | 'ARCHIVED';
   storageProvider?: string;
+  storageTier?: string | null;
+  verifiedBytes?: number | null;
+  fallbackFrom?: string | null;
+  sha256Checksum?: string | null;
+  accessLevel?: 'public' | 'private' | string | null;
+  storageNode?: string | null;
+  backupVerifiedAt?: string | null;
   publicId?: string;
   uploadStatus?: string;
   uploadCompletedAt?: string | null;

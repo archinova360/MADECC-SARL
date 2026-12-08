@@ -24,13 +24,77 @@ const LOCAL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB chunks for non-serverless loc
 const DEFAULT_SUPABASE_PART_BYTES = 40 * 1024 * 1024; // 40 MB parts (safely under 50 MB Supabase Free cap)
 const DEFAULT_CLOUDINARY_PART_BYTES = 8 * 1024 * 1024; // 8 MB raw parts (safely under 10 MB Cloudinary Free cap)
 
-const ALLOWED_DOCUMENT_EXTENSIONS = new Set(['.pdf', '.doc', '.docx', '.epub']);
+const ALLOWED_DOCUMENT_EXTENSIONS = new Set([
+  // Documents & Office
+  '.pdf', '.doc', '.docx', '.epub', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.odt', '.ods', '.odp', '.rtf', '.txt', '.csv', '.md', '.vtt',
+  // Archives
+  '.zip', '.tar', '.gz', '.tgz', '.bz2', '.7z', '.rar',
+  // Cryptographic / OpenPGP signatures & encrypted bundles
+  '.gpg', '.pgp', '.asc', '.sig',
+  // Images
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff', '.svg',
+  // Engineering / CAD / Structured data
+  '.dwg', '.dxf', '.ifc', '.step', '.stp', '.json', '.xml', '.yaml', '.yml',
+]);
 const ALLOWED_DOCUMENT_MIMES = new Set([
   'application/pdf',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
+  'application/rtf',
+  'text/rtf',
   'application/epub+zip',
+  'text/plain',
+  'text/csv',
+  'application/csv',
+  'text/markdown',
+  'text/x-markdown',
+  'text/vtt',
+  'application/zip',
+  'application/x-zip',
+  'application/x-zip-compressed',
+  'multipart/x-zip',
+  'application/x-tar',
+  'application/gzip',
+  'application/x-gzip',
+  'application/x-compressed',
+  'application/x-bzip2',
+  'application/x-7z-compressed',
+  'application/x-rar-compressed',
+  'application/vnd.rar',
+  'application/pgp',
+  'application/pgp-encrypted',
+  'application/x-pgp-encrypted',
+  'application/pgp-signature',
+  'application/pgp-keys',
+  'application/json',
+  'application/xml',
+  'text/xml',
+  'text/yaml',
+  'application/yaml',
+  'application/x-yaml',
+  'application/acad',
+  'image/vnd.dwg',
+  'image/vnd.dxf',
+  'application/dxf',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
+  'image/tiff',
+  'image/svg+xml',
   'application/octet-stream',
+  'binary/octet-stream',
 ]);
 
 const ALLOWED_COVER_EXTENSIONS = new Set([
@@ -41,7 +105,11 @@ const ALLOWED_COVER_EXTENSIONS = new Set([
   '.gif',
   '.avif',
   '.bmp',
+  '.tif',
   '.tiff',
+  '.svg',
+  '.heic',
+  '.heif',
 ]);
 const ALLOWED_COVER_MIMES = new Set([
   'image/jpeg',
@@ -52,7 +120,11 @@ const ALLOWED_COVER_MIMES = new Set([
   'image/avif',
   'image/bmp',
   'image/tiff',
+  'image/svg+xml',
+  'image/heic',
+  'image/heif',
   'application/octet-stream',
+  'binary/octet-stream',
 ]);
 
 export type PublicationAssetKind = 'document' | 'cover';
@@ -159,30 +231,58 @@ export function validatePublicationUploadInput(input: {
       return {
         valid: false,
         status: 400,
-        error: `Unsupported publication file type "${ext || 'unknown'}". Allowed formats: PDF, DOC, DOCX, EPUB.`,
+        error: `Unsupported publication file type "${ext || 'unknown'}". Allowed formats: PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, EPUB, ODT, ODS, RTF, TXT, CSV, MD, ZIP, TAR, GZ, 7Z, RAR, GPG, PGP, ASC, SIG, PNG, JPG, WEBP, DWG, DXF, IFC, STEP, JSON, XML.`,
         cleanFilename,
-        resolvedMime: rawMime || 'application/pdf',
+        resolvedMime: rawMime || 'application/octet-stream',
       };
     }
-    if (rawMime && !ALLOWED_DOCUMENT_MIMES.has(rawMime)) {
-      return {
-        valid: false,
-        status: 400,
-        error: `Unsupported publication MIME type "${rawMime}". Allowed formats: PDF, DOC, DOCX, EPUB.`,
-        cleanFilename,
-        resolvedMime: rawMime,
-      };
-    }
+    const extMimeMap: Record<string, string> = {
+      '.pdf': 'application/pdf',
+      '.epub': 'application/epub+zip',
+      '.doc': 'application/msword',
+      '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.xls': 'application/vnd.ms-excel',
+      '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      '.ppt': 'application/vnd.ms-powerpoint',
+      '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      '.odt': 'application/vnd.oasis.opendocument.text',
+      '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
+      '.odp': 'application/vnd.oasis.opendocument.presentation',
+      '.rtf': 'application/rtf',
+      '.txt': 'text/plain',
+      '.csv': 'text/csv',
+      '.md': 'text/markdown',
+      '.vtt': 'text/vtt',
+      '.zip': 'application/zip',
+      '.tar': 'application/x-tar',
+      '.gz': 'application/gzip',
+      '.tgz': 'application/gzip',
+      '.bz2': 'application/x-bzip2',
+      '.7z': 'application/x-7z-compressed',
+      '.rar': 'application/vnd.rar',
+      '.gpg': 'application/pgp-encrypted',
+      '.pgp': 'application/pgp-encrypted',
+      '.asc': 'application/pgp-signature',
+      '.sig': 'application/pgp-signature',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.avif': 'image/avif',
+      '.bmp': 'image/bmp',
+      '.tif': 'image/tiff',
+      '.tiff': 'image/tiff',
+      '.svg': 'image/svg+xml',
+      '.json': 'application/json',
+      '.xml': 'application/xml',
+      '.yaml': 'application/yaml',
+      '.yml': 'application/yaml',
+    };
     const inferredMime =
-      rawMime && rawMime !== 'application/octet-stream'
+      rawMime && rawMime !== 'application/octet-stream' && rawMime !== 'binary/octet-stream' && ALLOWED_DOCUMENT_MIMES.has(rawMime)
         ? rawMime
-        : ext === '.pdf'
-          ? 'application/pdf'
-          : ext === '.epub'
-            ? 'application/epub+zip'
-            : ext === '.docx'
-              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-              : 'application/msword';
+        : extMimeMap[ext] || 'application/octet-stream';
     return { valid: true, cleanFilename, resolvedMime: inferredMime };
   }
 

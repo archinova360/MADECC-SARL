@@ -32,7 +32,11 @@ import {
 } from 'lucide-react';
 import { exportSustainabilityPDF, exportSustainabilityDOCX } from '../lib/exportEngine.ts';
 import { safeApiFetch } from '../lib/safeApiFetch.ts';
-import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
+import {
+  uploadMediaAssetDirect,
+  SAFE_ADMIN_DOCUMENT_ACCEPT,
+  SAFE_ADMIN_IMAGE_ACCEPT,
+} from '../lib/directMediaUpload.ts';
 import { getAuthToken } from '../lib/firebase.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
 import CmsMediaLibrary from './CmsMediaLibrary.tsx';
@@ -937,7 +941,7 @@ export const AdminSustainability: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    triggerFileUpload('hero', 'image/*', 'image', 'Hero', (url) => updateContentField('heroImage', url))
+                    triggerFileUpload('hero', SAFE_ADMIN_IMAGE_ACCEPT, 'image', 'Hero', (url) => updateContentField('heroImage', url))
                   }
                   className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs flex items-center gap-1.5 cursor-pointer"
                 >
@@ -1879,7 +1883,7 @@ export const AdminSustainability: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    triggerFileUpload('og', 'image/*', 'image', 'Hero', (url) =>
+                    triggerFileUpload('og', SAFE_ADMIN_IMAGE_ACCEPT, 'image', 'Hero', (url) =>
                       updateContentField('seoConfig', { ...content.seoConfig, ogImage: url })
                     )
                   }
@@ -2112,7 +2116,7 @@ export const AdminSustainability: React.FC = () => {
                   <button
                     type="button"
                     onClick={() =>
-                      triggerFileUpload('init-img', 'image/*', 'image', 'Projects', (url) =>
+                      triggerFileUpload('init-img', SAFE_ADMIN_IMAGE_ACCEPT, 'image', 'Projects', (url) =>
                         setEditingInit((prev) => (prev ? { ...prev, image: url } : prev))
                       )
                     }
@@ -2265,7 +2269,7 @@ export const AdminSustainability: React.FC = () => {
                   <button
                     type="button"
                     onClick={() =>
-                      triggerFileUpload('social-img', 'image/*', 'image', 'Projects', (url) =>
+                      triggerFileUpload('social-img', SAFE_ADMIN_IMAGE_ACCEPT, 'image', 'Projects', (url) =>
                         setEditingSocial((prev) => (prev ? { ...prev, image: url } : prev))
                       )
                     }
@@ -2465,7 +2469,7 @@ export const AdminSustainability: React.FC = () => {
                   <button
                     type="button"
                     onClick={() =>
-                      triggerFileUpload('policy-doc', '.pdf,.doc,.docx,.xlsx', 'document', 'Legal', (url, filename) => {
+                      triggerFileUpload('policy-doc', SAFE_ADMIN_DOCUMENT_ACCEPT, 'document', 'Legal', (url, filename) => {
                         const ext = filename.split('.').pop()?.toUpperCase() || 'PDF';
                         setEditingDoc((prev) => ({
                           ...prev,

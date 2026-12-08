@@ -152,9 +152,14 @@ export function getAppBaseUrl(req?: Request, forceProduction?: boolean): string 
     return 'https://madeccgroup.online';
   }
 
-  // 1. Production environment resolution
+  // 1. Production environment resolution (uses public site URL or Netlify built-in `URL`, never private credentials)
   if (process.env.NODE_ENV === 'production') {
-    const prodUrl = process.env.PRODUCTION_URL || process.env.PUBLIC_APP_URL || process.env.APP_URL;
+    const prodUrl =
+      process.env.VITE_PUBLIC_SITE_URL ||
+      process.env.PUBLIC_APP_URL ||
+      process.env.PRODUCTION_URL ||
+      process.env.URL ||
+      process.env.APP_URL;
     if (prodUrl && prodUrl.startsWith('http') && !prodUrl.includes('localhost')) {
       return prodUrl.replace(/\/$/, '');
     }
@@ -169,15 +174,15 @@ export function getAppBaseUrl(req?: Request, forceProduction?: boolean): string 
     }
   }
 
-  // 3. Explicit environment variable configuration for staging / preview / development
-  if (process.env.PRODUCTION_URL && process.env.PRODUCTION_URL.startsWith('http')) {
-    return process.env.PRODUCTION_URL.replace(/\/$/, '');
-  }
-  if (process.env.PUBLIC_APP_URL && process.env.PUBLIC_APP_URL.startsWith('http')) {
-    return process.env.PUBLIC_APP_URL.replace(/\/$/, '');
-  }
-  if (process.env.APP_URL && process.env.APP_URL.startsWith('http')) {
-    return process.env.APP_URL.replace(/\/$/, '');
+  // 3. Explicit public environment variable configuration for staging / preview / development
+  const configuredPublicUrl =
+    process.env.VITE_PUBLIC_SITE_URL ||
+    process.env.PUBLIC_APP_URL ||
+    process.env.PRODUCTION_URL ||
+    process.env.URL ||
+    process.env.APP_URL;
+  if (configuredPublicUrl && configuredPublicUrl.startsWith('http')) {
+    return configuredPublicUrl.replace(/\/$/, '');
   }
 
   // 4. Dynamic header detection from incoming HTTP request (dev container or proxy)

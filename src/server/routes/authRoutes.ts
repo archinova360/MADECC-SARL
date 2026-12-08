@@ -87,7 +87,9 @@ function escapeHtml(value: unknown): string {
 
 function resolveSafePortalUrl(req: express.Request): string {
   const candidates = [
+    process.env.VITE_PUBLIC_SITE_URL,
     process.env.PUBLIC_APP_URL,
+    process.env.URL,
     process.env.APP_URL,
     typeof req.headers.origin === 'string' ? req.headers.origin : '',
   ];

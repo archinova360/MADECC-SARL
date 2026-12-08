@@ -52,8 +52,10 @@ function getNetlifyBuildHookUrl(): string | null {
 export function getConfiguredLiveUrl(): string {
   const raw = (
     process.env.NETLIFY_LIVE_URL ||
-    process.env.PRODUCTION_URL ||
+    process.env.VITE_PUBLIC_SITE_URL ||
     process.env.PUBLIC_APP_URL ||
+    process.env.PRODUCTION_URL ||
+    process.env.URL ||
     'https://madeccgroup.online'
   ).trim();
   try {

@@ -1,85 +1,266 @@
-process.env.NETLIFY = 'true';
 import serverless from 'serverless-http';
-import { getApp } from '../../src/server/app.ts';
 import { buildCorsHeadersForOrigin, isOriginAllowed } from '../../src/server/corsOrigins.ts';
 
-let cachedHandler: any;
+interface NetlifyFunctionContext {
+  ip?: string;
+  requestId?: string;
+  params?: Record<string, string>;
+  site?: { id?: string; name?: string; url?: string };
+}
 
-export const handler = async (event: any, context: any) => {
-  // CRITICAL FOR NEON POSTGRESQL & SERVERLESS:
-  // Prevent idle database connection pool sockets in Node.js event loop from holding the Lambda function open until timeout.
-  if (context) {
-    context.callbackWaitsForEmptyEventLoop = false;
-  }
+interface ServerlessHttpV2Response {
+  statusCode?: number;
+  headers?: Record<string, string | number | boolean | undefined>;
+  multiValueHeaders?: Record<string, string[] | undefined>;
+  cookies?: string[];
+  body?: string;
+  isBase64Encoded?: boolean;
+}
 
-  const origin = event.headers?.origin || event.headers?.Origin || undefined;
-  const corsHeaders = buildCorsHeadersForOrigin(origin);
+const BINARY_MIME_TYPES = [
+  'image/*',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/octet-stream',
+  'multipart/form-data',
+];
 
-  // Handle CORS OPTIONS preflight requests immediately
-  if (event.httpMethod === 'OPTIONS') {
-    return {
-      statusCode: 204,
-      headers: corsHeaders,
-      body: ''
-    };
-  }
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+const SKIPPED_RESPONSE_HEADERS = new Set([
+  'access-control-allow-origin',
+  'access-control-allow-credentials',
+  'transfer-encoding',
+  'content-length',
+]);
 
-  // Normalize event.path so Express routes defined with /api/* receive /api/*
-  // Netlify rewrites /api/* to /.netlify/functions/api/:splat
-  if (event.path) {
-    if (event.path.startsWith('/.netlify/functions/api')) {
-      const remainder = event.path.replace(/^\/\.netlify\/functions\/api/, '');
-      event.path = remainder.startsWith('/api') ? remainder : `/api${remainder || ''}`;
-    } else if (!event.path.startsWith('/api') && !event.path.startsWith('/uploads')) {
-      event.path = `/api${event.path.startsWith('/') ? '' : '/'}${event.path}`;
+let envHydrated = false;
+let cachedHandler: ((event: any, context: any) => Promise<ServerlessHttpV2Response>) | null = null;
+let handlerPromise: Promise<(event: any, context: any) => Promise<ServerlessHttpV2Response>> | null = null;
+
+/**
+ * Ensures runtime flag and any Netlify Functions v2 environment variables
+ * exposed via globalThis.Netlify.env are available on process.env before
+ * database pools or server modules initialize.
+ */
+function hydrateRuntimeEnv(): void {
+  if (envHydrated) return;
+  process.env.NETLIFY = 'true';
+  try {
+    const netlifyEnv = (globalThis as { Netlify?: { env?: { toObject?: () => Record<string, string> } } }).Netlify?.env;
+    if (netlifyEnv && typeof netlifyEnv.toObject === 'function') {
+      const entries = netlifyEnv.toObject();
+      for (const [key, value] of Object.entries(entries)) {
+        if (typeof value === 'string' && process.env[key] === undefined) {
+          process.env[key] = value;
+        }
+      }
     }
+  } catch {
+    // Non-fatal: runtime already exposes environment variables on process.env
   }
+  envHydrated = true;
+}
 
-  if (event.rawUrl && event.rawUrl.includes('/.netlify/functions/api')) {
-    event.rawUrl = event.rawUrl.replace('/.netlify/functions/api', '/api');
+async function getServerlessHandler() {
+  if (cachedHandler) return cachedHandler;
+  if (!handlerPromise) {
+    handlerPromise = (async () => {
+      hydrateRuntimeEnv();
+      const { getApp } = await import('../../src/server/app.ts');
+      const app = await getApp();
+      const wrapped = serverless(app, { binary: BINARY_MIME_TYPES }) as unknown as (
+        event: any,
+        context: any
+      ) => Promise<ServerlessHttpV2Response>;
+      cachedHandler = wrapped;
+      return wrapped;
+    })().catch((err) => {
+      handlerPromise = null;
+      throw err;
+    });
+  }
+  return handlerPromise;
+}
+
+function normalizeApiPath(rawPathname: string): string {
+  const pathname = rawPathname || '/api';
+  if (pathname.startsWith('/.netlify/functions/api')) {
+    const remainder = pathname.slice('/.netlify/functions/api'.length);
+    return remainder.startsWith('/api') ? remainder : `/api${remainder || ''}`;
+  }
+  if (!pathname.startsWith('/api') && !pathname.startsWith('/uploads')) {
+    return `/api${pathname.startsWith('/') ? '' : '/'}${pathname}`;
+  }
+  return pathname;
+}
+
+function applyStrictCorsHeaders(headers: Headers, origin?: string): void {
+  headers.delete('access-control-allow-origin');
+  headers.delete('access-control-allow-credentials');
+  headers.set('vary', 'Origin');
+  if (origin && isOriginAllowed(origin)) {
+    headers.set('access-control-allow-origin', origin);
+    headers.set('access-control-allow-credentials', 'true');
+  }
+}
+
+/**
+ * Native Netlify Functions v2 handler (Web Request / Response API).
+ * Migrated off legacy AWS Lambda compatibility mode (`export const handler`)
+ * so the function uses Netlify's current runtime without the legacy 4KB
+ * AWS Lambda environment variable ceiling.
+ */
+export default async function apiHandler(
+  req: Request,
+  context: NetlifyFunctionContext = {}
+): Promise<Response> {
+  hydrateRuntimeEnv();
+
+  const method = (req.method || 'GET').toUpperCase();
+  const origin = req.headers.get('origin') || undefined;
+
+  if (method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeadersForOrigin(origin),
+    });
   }
 
   try {
-    if (!cachedHandler) {
-      const app = await getApp();
-      cachedHandler = serverless(app, {
-        binary: [
-          'image/*',
-          'application/pdf',
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          'application/octet-stream',
-          'multipart/form-data'
-        ]
-      });
+    const url = new URL(req.url);
+    const normalizedPath = normalizeApiPath(url.pathname);
+    const rawQueryString = url.search.startsWith('?') ? url.search.slice(1) : '';
+
+    const headers: Record<string, string> = {};
+    req.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+
+    if (!headers.host && url.host) {
+      headers.host = url.host;
+    }
+    if (!headers['x-forwarded-proto']) {
+      headers['x-forwarded-proto'] = url.protocol.replace(':', '') || 'https';
+    }
+    const clientIp =
+      context?.ip ||
+      headers['x-nf-client-connection-ip'] ||
+      headers['x-forwarded-for']?.split(',')[0]?.trim() ||
+      '127.0.0.1';
+    if (!headers['x-forwarded-for']) {
+      headers['x-forwarded-for'] = clientIp;
     }
 
-    const response = await cachedHandler(event, context);
+    const cookieHeader = headers.cookie || '';
+    const cookies = cookieHeader
+      ? cookieHeader
+          .split(';')
+          .map((part) => part.trim())
+          .filter(Boolean)
+      : [];
 
-    // Apply strict CORS headers on Netlify responses (no blind wildcard or untrusted origin reflection)
-    if (response && response.headers) {
-      delete response.headers['Access-Control-Allow-Origin'];
-      delete response.headers['Access-Control-Allow-Credentials'];
-      response.headers['Vary'] = 'Origin';
-      if (origin && isOriginAllowed(origin)) {
-        response.headers['Access-Control-Allow-Origin'] = origin;
-        response.headers['Access-Control-Allow-Credentials'] = 'true';
+    let body: Buffer | string = '';
+    if (method !== 'GET' && method !== 'HEAD') {
+      const arrayBuf = await req.arrayBuffer();
+      if (arrayBuf.byteLength > 0) {
+        body = Buffer.from(arrayBuf);
       }
     }
 
-    return response;
+    const lambdaV2Event = {
+      version: '2.0',
+      routeKey: '$default',
+      rawPath: normalizedPath,
+      rawQueryString,
+      cookies,
+      headers,
+      queryStringParameters: Object.fromEntries(url.searchParams.entries()),
+      requestContext: {
+        accountId: 'netlify',
+        apiId: 'madecc-api',
+        domainName: url.hostname,
+        domainPrefix: url.hostname.split('.')[0] || 'api',
+        http: {
+          method,
+          path: normalizedPath,
+          protocol: 'HTTP/1.1',
+          sourceIp: clientIp,
+          userAgent: headers['user-agent'] || '',
+        },
+        requestId: context?.requestId || headers['x-nf-request-id'] || '',
+        routeKey: '$default',
+        stage: '$default',
+        time: new Date().toUTCString(),
+        timeEpoch: Date.now(),
+      },
+      body,
+      isBase64Encoded: false,
+    };
+
+    const handler = await getServerlessHandler();
+    const result = await handler(lambdaV2Event, {
+      callbackWaitsForEmptyEventLoop: false,
+      awsRequestId: context?.requestId || '',
+    });
+
+    const status = Number(result?.statusCode) || 200;
+    const responseHeaders = new Headers();
+
+    if (result?.headers) {
+      for (const [key, value] of Object.entries(result.headers)) {
+        if (value === undefined) continue;
+        const lower = key.toLowerCase();
+        if (SKIPPED_RESPONSE_HEADERS.has(lower)) continue;
+        if (lower === 'set-cookie') {
+          responseHeaders.append('set-cookie', String(value));
+        } else {
+          responseHeaders.set(key, String(value));
+        }
+      }
+    }
+
+    if (Array.isArray(result?.cookies)) {
+      for (const cookie of result.cookies) {
+        if (cookie) responseHeaders.append('set-cookie', cookie);
+      }
+    }
+
+    if (result?.multiValueHeaders) {
+      for (const [key, values] of Object.entries(result.multiValueHeaders)) {
+        if (!Array.isArray(values)) continue;
+        const lower = key.toLowerCase();
+        if (SKIPPED_RESPONSE_HEADERS.has(lower)) continue;
+        for (const val of values) {
+          responseHeaders.append(key, String(val));
+        }
+      }
+    }
+
+    applyStrictCorsHeaders(responseHeaders, origin);
+
+    if (NULL_BODY_STATUSES.has(status) || method === 'HEAD') {
+      return new Response(null, { status, headers: responseHeaders });
+    }
+
+    if (result?.isBase64Encoded) {
+      const bytes = Buffer.from(result.body || '', 'base64');
+      return new Response(new Uint8Array(bytes), { status, headers: responseHeaders });
+    }
+
+    return new Response(result?.body ?? '', { status, headers: responseHeaders });
   } catch (err: any) {
     console.error('[NETLIFY_FUNCTION_FATAL_ERROR]', err);
-    return {
-      statusCode: 500,
-      headers: {
-        'Content-Type': 'application/json',
-        ...corsHeaders,
-      },
-      body: JSON.stringify({
+    const errorHeaders = new Headers({
+      'content-type': 'application/json; charset=utf-8',
+      ...buildCorsHeadersForOrigin(origin),
+    });
+    return new Response(
+      JSON.stringify({
         success: false,
         error: 'SERVERLESS_FUNCTION_ERROR',
-        message: err.message || 'Internal Server Error'
-      })
-    };
+        message: 'Internal Server Error',
+      }),
+      { status: 500, headers: errorHeaders }
+    );
   }
-};
+}

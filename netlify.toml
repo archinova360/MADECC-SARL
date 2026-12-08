@@ -3,7 +3,7 @@
 # and Express backend server as a Netlify Serverless Function under a single domain.
 
 [build]
-  command = "npm run build"
+  command = "npx vite build"
   publish = "dist"
 
 [build.environment]
@@ -12,6 +12,7 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
+  external_node_modules = ["express", "serverless-http", "pg", "drizzle-orm", "firebase-admin", "@google/genai", "@supabase/supabase-js", "sharp", "cloudinary", "nodemailer", "multer", "pdf-parse", "bcryptjs", "cookie-parser", "dotenv", "docx", "mammoth", "xlsx"]
 
 # 1. Route all API calls to our Express Serverless Function
 [[redirects]]

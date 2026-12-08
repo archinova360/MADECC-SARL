@@ -6,6 +6,8 @@
  * if madeccgroup.online is not available or when running in local/test preview.
  */
 
+import { getInMemoryAuthToken } from '../lib/firebase.ts';
+
 export const TARGET_OFFICIAL_DOMAIN = 'https://madeccgroup.online';
 export const STANDARD_RECEIPT_FEE_XAF = 2199;
 export const MANUAL_DOWNLOAD_FEE_XAF = 999;
@@ -210,15 +212,7 @@ export function setCurrentUserAdminStatus(isAdmin: boolean): void {
 export function isCurrentUserAdmin(): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    if (
-      localStorage.getItem(ADMIN_EXEMPTION_KEY) === 'true' ||
-      sessionStorage.getItem(ADMIN_EXEMPTION_KEY) === 'true'
-    ) {
-      return true;
-    }
-    const token =
-      localStorage.getItem('madecc_auth_token') ||
-      sessionStorage.getItem('madecc_auth_token');
+    const token = getInMemoryAuthToken();
     if (token && token.startsWith('MADECC_AUTH_')) {
       return true;
     }
@@ -234,9 +228,7 @@ export function verifyAdminDownloadCredential(_input: string): boolean {
 function getClientAuthHeader(): Record<string, string> {
   if (typeof window === 'undefined') return {};
   try {
-    const token =
-      localStorage.getItem('madecc_auth_token') ||
-      sessionStorage.getItem('madecc_auth_token');
+    const token = getInMemoryAuthToken();
     if (token && token !== 'null' && token !== 'undefined') {
       return { Authorization: `Bearer ${token}` };
     }

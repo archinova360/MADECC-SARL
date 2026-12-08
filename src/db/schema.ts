@@ -2064,6 +2064,27 @@ export const authSessions = pgTable('auth_sessions', {
 });
 
 // =========================================================================
+// 88b. ADMIN-ASSIGNED AUTHORIZED STAFF LOGIN EMAILS (Managed strictly by kreboya603@gmail.com)
+// =========================================================================
+export const authorizedLoginEmails = pgTable('authorized_login_emails', {
+  id: serial('id').primaryKey(),
+  email: text('email').notNull().unique(),
+  fullName: text('full_name').notNull(),
+  department: text('department').notNull().default(''),
+  jobTitle: text('job_title').notNull().default(''),
+  role: text('role').notNull().default('staff'), // 'staff' | 'social_media_reviewer'
+  adminRole: text('admin_role').notNull().default('CONTENT_ADMIN'), // 'CONTENT_ADMIN' | 'BUSINESS_ADMIN' | 'LEGAL_REVIEWER' | 'STANDARD'
+  notes: text('notes').notNull().default(''),
+  isActive: boolean('is_active').notNull().default(true),
+  expiresAt: timestamp('expires_at'),
+  assignedBy: text('assigned_by').notNull().default('kreboya603@gmail.com'),
+  lastLoginAt: timestamp('last_login_at'),
+  revokedAt: timestamp('revoked_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+// =========================================================================
 // 89. KRR GROUP SALES & TEXTBOOK PRODUCTS CATALOG
 // =========================================================================
 export const salesProducts = pgTable('sales_products', {

@@ -11,7 +11,9 @@ import {
   FileSpreadsheet,
   ArrowRight
 } from 'lucide-react';
-import { getOptimizedImageUrl } from '../lib/utils.ts';
+import structuralFrameImg from '../assets/images/blueprint_structural_frame_1796687160370.jpg';
+import geotechnicalSoilImg from '../assets/images/blueprint_geotechnical_soil_1796687162021.jpg';
+import mepElectricalImg from '../assets/images/blueprint_mep_electrical_1796687161733.jpg';
 
 interface BlueprintLayer {
   id: string;
@@ -39,11 +41,11 @@ const BLUEPRINT_LAYERS: BlueprintLayer[] = [
       'Cover Depth: 35mm with anti-carbonation treatment',
       'Continuous ultrasonic concrete batch testing'
     ],
-    image: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1200&q=80',
+    image: structuralFrameImg,
     highlightPoints: [
-      { x: 30, y: 35, label: 'Primary Column Joint', detail: 'Shear stirrups at 100mm pitch for anti-buckling' },
-      { x: 65, y: 50, label: 'Post-Tensioned Beam', detail: 'Tendon profile designed for zero mid-span deflection' },
-      { x: 45, y: 75, label: 'Reinforced Raft Foundation', detail: '600mm deep monolithic mat on compacted rock' }
+      { x: 33, y: 36, label: 'Primary Column Joint', detail: 'Shear stirrups at 100mm pitch for anti-buckling' },
+      { x: 60, y: 44, label: 'Post-Tensioned Beam', detail: 'Tendon profile designed for zero mid-span deflection' },
+      { x: 45, y: 80, label: 'Reinforced Raft Foundation', detail: '600mm deep monolithic mat on compacted rock' }
     ]
   },
   {
@@ -59,10 +61,10 @@ const BLUEPRINT_LAYERS: BlueprintLayer[] = [
       'Geotextile sub-base separation membrane',
       'Anti-capillary gravel drainage layer'
     ],
-    image: 'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1200&q=80',
+    image: geotechnicalSoilImg,
     highlightPoints: [
-      { x: 25, y: 70, label: 'Deep Soil Borehole', detail: 'SPT sampling down to 12m depth' },
-      { x: 75, y: 60, label: 'Compacted Laterite Layer', detail: 'Proctor density test ≥ 95% optimum dry density' }
+      { x: 35, y: 70, label: 'Deep Soil Borehole', detail: 'SPT sampling down to 12m depth' },
+      { x: 65, y: 56, label: 'Compacted Laterite Layer', detail: 'Proctor density test ≥ 95% optimum dry density' }
     ]
   },
   {
@@ -78,10 +80,10 @@ const BLUEPRINT_LAYERS: BlueprintLayer[] = [
       'Solar PV ready dual-inverter trunking',
       'Acoustic insulated sanitary discharge stacks'
     ],
-    image: 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=1200&q=80',
+    image: mepElectricalImg,
     highlightPoints: [
-      { x: 35, y: 30, label: 'Main Power Distribution', detail: 'Class II surge protection and RCD 30mA safety' },
-      { x: 70, y: 45, label: 'Smart Building Conduit', detail: 'Cat6A Ethernet + IoT sensor backbone' }
+      { x: 32, y: 42, label: 'Main Power Distribution', detail: 'Class II surge protection and RCD 30mA safety' },
+      { x: 68, y: 36, label: 'Smart Building Conduit', detail: 'Cat6A Ethernet + IoT sensor backbone' }
     ]
   }
 ];
@@ -89,8 +91,11 @@ const BLUEPRINT_LAYERS: BlueprintLayer[] = [
 export function InteractiveBlueprintPreview({ onNavigateToTab }: { onNavigateToTab: (tab: string, state?: any) => void }) {
   const [activeLayerId, setActiveLayerId] = useState<string>('structural');
   const [selectedPoint, setSelectedPoint] = useState<{ label: string; detail: string } | null>(null);
+  const [failedLayers, setFailedLayers] = useState<Record<string, boolean>>({});
 
   const activeLayer = BLUEPRINT_LAYERS.find(l => l.id === activeLayerId) || BLUEPRINT_LAYERS[0];
+  const ActiveLayerIcon = activeLayer.icon;
+  const hasImageError = Boolean(failedLayers[activeLayer.id]);
 
   return (
     <div className="w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden text-white">
@@ -135,19 +140,33 @@ export function InteractiveBlueprintPreview({ onNavigateToTab }: { onNavigateToT
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
         {/* Left: Image with interactive hot-spots (7 cols) */}
-        <div className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-slate-700 aspect-video group">
-          <img
-            src={getOptimizedImageUrl(activeLayer.image, 800, 75)}
-            srcSet={`${getOptimizedImageUrl(activeLayer.image, 480, 70)} 480w, ${getOptimizedImageUrl(activeLayer.image, 800, 75)} 800w, ${getOptimizedImageUrl(activeLayer.image, 1200, 80)} 1200w`}
-            sizes="(max-width: 1024px) 100vw, 680px"
-            alt={activeLayer.name}
-            width={800}
-            height={450}
-            loading="lazy"
-            decoding="async"
-            className="w-full h-full object-cover brightness-75 group-hover:scale-105 transition-transform duration-700"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-black/30" />
+        <div className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-slate-700 bg-slate-950 aspect-video group">
+          {hasImageError ? (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:20px_20px] text-slate-300 p-6 text-center">
+              <ActiveLayerIcon className="w-10 h-10 text-amber-400" />
+              <div className="font-mono text-xs uppercase tracking-widest text-amber-400">
+                {activeLayer.code} • {activeLayer.standard}
+              </div>
+              <p className="text-sm font-semibold text-white max-w-md">{activeLayer.name}</p>
+            </div>
+          ) : (
+            <img
+              key={activeLayer.id}
+              src={activeLayer.image}
+              alt={activeLayer.name}
+              width={1280}
+              height={720}
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() =>
+                setFailedLayers((prev) =>
+                  prev[activeLayer.id] ? prev : { ...prev, [activeLayer.id]: true }
+                )
+              }
+              className="w-full h-full object-cover brightness-80 group-hover:scale-105 transition-transform duration-700"
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-black/30 pointer-events-none" />
 
           {/* Technical Watermark badge */}
           <div className="absolute top-4 left-4 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-mono text-amber-400 flex items-center gap-2">

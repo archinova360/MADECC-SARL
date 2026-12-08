@@ -945,32 +945,40 @@ export default function App() {
     }
   }, []);
 
-  // Sync backend session (via secure cookies) and optional Firebase authentication cleanly without 401 console errors
+  // Sync backend session (via HttpOnly secure cookies) and optional Firebase authentication cleanly without 401 console errors
   useEffect(() => {
     let active = true;
     setLoadingAuth(true);
 
-    // 1. Check backend session silently (/api/auth/session always returns 200 OK)
-    let storedToken: string | null = null;
+    // 1. Check backend session silently via HttpOnly cookie (/api/auth/session always returns 200 OK)
     let hasFirebaseHint = false;
     try {
-      storedToken = localStorage.getItem('madecc_auth_token') || sessionStorage.getItem('madecc_auth_token');
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith('firebase:authUser:')) {
-          hasFirebaseHint = true;
-          break;
+      if (localStorage.getItem('madecc_fb_session_hint') === '1') {
+        hasFirebaseHint = true;
+      } else {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('firebase:authUser:')) {
+            hasFirebaseHint = true;
+            break;
+          }
         }
       }
+      // Scrub any legacy bearer tokens left in browser storage from prior sessions
+      localStorage.removeItem('madecc_auth_token');
+      sessionStorage.removeItem('madecc_auth_token');
     } catch (_) {}
+
+    let sessionResolved = false;
 
     fetch('/api/auth/session', {
       credentials: 'include',
-      headers: storedToken ? { Authorization: `Bearer ${storedToken}` } : {}
+      headers: { Accept: 'application/json' },
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data?.user) {
+          sessionResolved = true;
           setDbUser(data.user);
         }
       })
@@ -986,11 +994,11 @@ export default function App() {
       if (active) setLoadingAuth(false);
     }, 1200);
 
-    // 2. Only dynamically load Firebase Auth SDK if user has an existing Firebase login session
+    // 2. Dynamically load Firebase Auth SDK only if user has an active Firebase/Google sign-in hint
     let unsubscribe = () => {};
     if (hasFirebaseHint) {
       Promise.all([import('./lib/firebase.ts'), import('firebase/auth')])
-        .then(async ([{ getFirebaseAuth }, { onAuthStateChanged }]) => {
+        .then(async ([{ getFirebaseAuth, exchangeGoogleIdTokenForAdminSession, setFirebaseSessionHint }, { onAuthStateChanged }]) => {
           if (!active) return;
           const firebaseAuth = await getFirebaseAuth();
           if (!active) return;
@@ -999,20 +1007,33 @@ export default function App() {
             async (firebaseUser) => {
               if (firebaseUser) {
                 try {
+                  const isGoogleUser = firebaseUser.providerData.some(
+                    (p) => p?.providerId === 'google.com'
+                  );
                   const token = await firebaseUser.getIdToken();
-                  const response = await fetch('/api/auth/me', {
-                    credentials: 'include',
-                    headers: { Authorization: `Bearer ${token}` }
-                  });
-                  if (response.ok) {
-                    const data = await response.json();
-                    if (active && data.user) {
-                      setDbUser(data.user);
+                  if (isGoogleUser) {
+                    const result = await exchangeGoogleIdTokenForAdminSession(token);
+                    if (active && result?.user) {
+                      sessionResolved = true;
+                      setDbUser(result.user);
+                    }
+                  } else if (!sessionResolved) {
+                    const response = await fetch('/api/auth/me', {
+                      credentials: 'include',
+                      headers: { Authorization: `Bearer ${token}` },
+                    });
+                    if (response.ok) {
+                      const data = await response.json();
+                      if (active && data.user) {
+                        setDbUser(data.user);
+                      }
                     }
                   }
                 } catch (error) {
                   console.warn('Error synchronizing authenticated profile:', error);
                 }
+              } else {
+                setFirebaseSessionHint(false);
               }
               if (active) setLoadingAuth(false);
               clearTimeout(fallbackTimer);

@@ -3,6 +3,8 @@ import { useToast } from './Toast.tsx';
 import {
   getAuthToken,
   setStoredAuthToken,
+  setFirebaseSessionHint,
+  signInWithGoogleAdmin,
   logoutUser
 } from '../lib/firebase.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
@@ -84,6 +86,7 @@ import {
   Lock
 } from 'lucide-react';
 import AdminSalesHub from './AdminSalesHub.tsx';
+import AdminAuthorizedStaffEmails from './AdminAuthorizedStaffEmails.tsx';
 import { 
   User, 
   Project, 
@@ -958,27 +961,16 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     setSigningIn(true);
     setLoginError(null);
     try {
-      const [{ getFirebaseAuth, getGoogleAuthProvider }, { signInWithPopup }] = await Promise.all([
-        import('../lib/firebase.ts'),
-        import('firebase/auth'),
-      ]);
-      const firebaseAuth = await getFirebaseAuth();
-      const provider = await getGoogleAuthProvider();
-      const cred = await signInWithPopup(firebaseAuth, provider);
-      const idToken = await cred.user.getIdToken();
-      const response = await fetch('/api/auth/me', {
-        credentials: 'include',
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      const data = await response.json();
-      if (!response.ok || !data?.user) {
-        throw new Error(data?.error || 'Could not verify your account with the server.');
+      const result = await signInWithGoogleAdmin();
+      setDbUser(result.user);
+      if (result.user?.role === 'social_media_reviewer') {
+        setActiveAdminTab('social-studio');
       }
-      setDbUser(data.user);
-      showToast(`Signed in as ${data.user.email}`, 'success');
+      showToast(`Signed in with verified Google account (${result.user.email})`, 'success');
     } catch (error: any) {
-      console.error('Google sign-in failed:', error);
-      setLoginError(error?.message || 'Google sign-in failed. Please try Email & Password or Admin Access Key.');
+      setLoginError(
+        error?.message || 'Google sign-in failed. Please verify your authorized Google account and try again.'
+      );
     } finally {
       setSigningIn(false);
     }
@@ -1033,6 +1025,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       if (!response.ok || !data?.user) {
         throw new Error(data?.error || 'Could not verify your account with the server.');
       }
+      setFirebaseSessionHint(true);
       setDbUser(data.user);
       setAdminEmailInput('');
       setAdminPasswordInput('');
@@ -1067,8 +1060,13 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     }
   };
 
-  // Guard: Not signed in or not staff/admin/social_media_reviewer
-  if (!dbUser || (dbUser.role !== 'admin' && dbUser.role !== 'staff' && dbUser.role !== 'social_media_reviewer')) {
+  // Guard: Restricted to verified primary administrator
+  // and active staff Google emails explicitly assigned by the administrator (enforced server-side)
+  const isAuthorizedPrimaryAdmin = Boolean(dbUser) && dbUser?.role === 'admin';
+  const isAuthorizedStaff =
+    Boolean(dbUser) &&
+    (dbUser?.role === 'staff' || dbUser?.role === 'social_media_reviewer');
+  if (!isAuthorizedPrimaryAdmin && !isAuthorizedStaff) {
     return (
       <div className="font-sans text-slate-800 bg-slate-900 min-h-screen flex items-center justify-center p-6 text-white" id="admin-login-guard">
         <div className="max-w-md w-full bg-slate-800 rounded-2xl p-8 border border-slate-700 shadow-2xl relative overflow-hidden animate-in fade-in-50 duration-300">
@@ -1080,7 +1078,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
             <div className="space-y-2">
               <h2 className="text-2xl font-extrabold tracking-tight text-amber-500">Admin Portal Access</h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Enter your administrative security key to access the database, project timelines, review approvals, and audit logs.
+                Restricted to the authorized administrator and admin-assigned staff accounts.
               </p>
             </div>
 
@@ -1088,10 +1086,10 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
               <div className="bg-slate-900 border border-slate-700 p-5 rounded-2xl text-xs space-y-3">
                 <div className="flex items-center gap-2 text-red-400 font-bold uppercase tracking-wider text-[11px]">
                   <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
-                  <span>Access Blocked (Role: {dbUser.role})</span>
+                  <span>Access Blocked (Unauthorized Account)</span>
                 </div>
                 <p className="text-slate-300 text-xs leading-relaxed">
-                  Your authenticated account (<span className="text-amber-400 font-mono font-semibold">{dbUser.email}</span>) does not have staff or administrator privileges.
+                  The account <span className="text-amber-400 font-mono font-semibold">{dbUser.email}</span> is not authorized. Please contact the administrator to request access.
                 </p>
                 <button
                   type="button"
@@ -1151,13 +1149,38 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                   <div className="space-y-3">
                     <button
                       type="button"
+                      id="admin-google-signin-btn"
                       disabled={signingIn}
                       onClick={handleAdminGoogleLogin}
-                      className="w-full bg-white hover:bg-slate-100 text-slate-900 font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition-all shadow disabled:opacity-50 cursor-pointer"
+                      className="w-full min-h-[44px] bg-white hover:bg-slate-100 active:bg-slate-200 text-slate-900 font-bold py-3 px-4 rounded-xl text-xs flex items-center justify-center gap-2.5 transition-all shadow-md border border-slate-200 disabled:opacity-50 cursor-pointer"
                     >
-                      <ShieldCheck className="w-4 h-4 text-amber-600" />
-                      Sign In with Verified Google Account
+                      {signingIn ? (
+                        <div className="w-4 h-4 border-2 border-slate-700 border-t-transparent rounded-full animate-spin" />
+                      ) : (
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="#4285F4"
+                            d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                          />
+                        </svg>
+                      )}
+                      <span>{signingIn ? 'Verifying with Google...' : 'Continue with Google'}</span>
                     </button>
+                    <p className="text-[10px] text-center text-slate-400">
+                      Authorized for primary administrator &amp; admin-assigned staff accounts
+                    </p>
 
                     <div className="relative flex py-1 items-center">
                       <div className="flex-grow border-t border-slate-700"></div>
@@ -1263,12 +1286,13 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                     >
                       WhatsApp Support
                     </a>
-                    <a
-                      href="mailto:kreboya603@gmail.com?subject=Meta%20App%20Reviewer%20Access%20Credentials%20Request"
-                      className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-1.5 px-2 rounded text-center text-[10px] flex items-center justify-center gap-1 transition-all"
+                    <button
+                      type="button"
+                      onClick={() => setCurrentTab('contact')}
+                      className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-1.5 px-2 rounded text-center text-[10px] flex items-center justify-center gap-1 transition-all cursor-pointer"
                     >
-                      Email Admin
-                    </a>
+                      Contact Desk
+                    </button>
                   </div>
                 </div>
 
@@ -2233,6 +2257,9 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       title: '10. People, HR & Education',
       icon: Users,
       items: [
+        ...(isAuthorizedPrimaryAdmin
+          ? [{ id: 'authorized-emails', label: 'Staff Google Login Emails', icon: Mail }]
+          : []),
         { id: 'staff-access', label: 'Staff Access & Role Permissions', icon: Key },
         { id: 'team', label: 'Leadership & Team Directory', icon: UserIcon },
         { id: 'lesson-studio', label: 'MINESEC Lesson Prep Studio', icon: GraduationCap },
@@ -3496,9 +3523,19 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
           <AdminTenders />
         )}
 
+        {/* OWNER-ONLY STAFF GOOGLE LOGIN EMAILS VIEW */}
+        {activeAdminTab === 'authorized-emails' && (
+          <AdminAuthorizedStaffEmails currentUser={dbUser} showToast={showToast} />
+        )}
+
         {/* STAFF ACCESS & HR MANAGEMENT VIEW */}
         {activeAdminTab === 'staff-access' && (
-          <StaffManagementHub currentUser={dbUser} userRole={dbUser?.role} />
+          <div className="space-y-8">
+            {isAuthorizedPrimaryAdmin && (
+              <AdminAuthorizedStaffEmails currentUser={dbUser} showToast={showToast} compactHeader />
+            )}
+            <StaffManagementHub currentUser={dbUser} userRole={dbUser?.role} />
+          </div>
         )}
 
         {/* ENTERPRISE CONSTRUCTION ERP & CLIENT SUITE */}

@@ -3,9 +3,10 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 import { DecodedIdToken } from 'firebase-admin/auth';
 import { db } from '../db/index.ts';
 import { users, reviewerCredentials, authSessions } from '../db/schema.ts';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { verifyReviewerToken } from '../lib/reviewerAuth.ts';
 import { validateDatabaseSession } from '../lib/sessionService.ts';
+import { resolveAuthorizedLoginEmail } from '../lib/authorizedEmailsService.ts';
 import { recordAuthSecurityEvent } from '../server/securityMonitorService.ts';
 
 export type CorporateAdminRole =
@@ -30,37 +31,66 @@ export interface AuthRequest extends Request {
   };
 }
 
-// Register or fetch user from DB
-export async function getOrCreateUser(uid: string, email: string, name: string) {
-  const normalizedEmail = (email || '').toLowerCase().trim();
-  const reviewerEmail = (process.env.META_REVIEWER_EMAIL || 'meta-reviewer@madeccgroup.online').toLowerCase().trim();
+export const DEFAULT_PRIMARY_ADMIN_EMAIL = 'kreboya603@gmail.com';
 
-  // Check if we want to make certain email admin or reviewer automatically
+export function getAuthorizedAdminEmails(): string[] {
+  return [DEFAULT_PRIMARY_ADMIN_EMAIL];
+}
+
+export function isAuthorizedAdminEmail(email?: string | null): boolean {
+  const normalized = (email || '').toLowerCase().trim();
+  return normalized === DEFAULT_PRIMARY_ADMIN_EMAIL;
+}
+
+// Register or fetch user from DB
+export async function getOrCreateUser(
+  uid: string,
+  email: string,
+  name: string,
+  options?: {
+    emailVerified?: boolean;
+    assignedRole?: 'staff' | 'social_media_reviewer';
+    assignedAdminRole?: CorporateAdminRole;
+  }
+) {
+  const normalizedEmail = (email || '').toLowerCase().trim();
+  const isVerifiedAdminEmail =
+    isAuthorizedAdminEmail(normalizedEmail) && options?.emailVerified !== false;
+
+  // Assign role strictly from server-verified primary admin or admin-assigned staff record
   let targetRole = 'client';
-  if (normalizedEmail === 'kreboya603@gmail.com') {
+  let targetAdminRole: CorporateAdminRole = 'STANDARD';
+  if (isVerifiedAdminEmail) {
     targetRole = 'admin';
-  } else if (normalizedEmail === reviewerEmail) {
-    targetRole = 'social_media_reviewer';
+    targetAdminRole = 'SUPER_ADMIN';
+  } else if (options?.assignedRole && options?.emailVerified !== false) {
+    targetRole = options.assignedRole;
+    targetAdminRole =
+      options.assignedAdminRole && options.assignedAdminRole !== 'SUPER_ADMIN'
+        ? options.assignedAdminRole
+        : 'CONTENT_ADMIN';
   }
 
-  const effectiveName = normalizedEmail === reviewerEmail ? (name || 'Meta App Review Tester') : (name || email.split('@')[0]);
+  const effectiveName = name || normalizedEmail.split('@')[0] || 'User';
 
   try {
     // 1. Check if user exists by UID
     const existingByUid = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     if (existingByUid.length > 0) {
       const user = existingByUid[0];
-      // Defensive: Ensure the admin or reviewer role is enforced on critical users
-      if (normalizedEmail === 'kreboya603@gmail.com' && user.role !== 'admin') {
-        const updated = await db.update(users)
-          .set({ role: 'admin' })
-          .where(eq(users.id, user.id))
-          .returning();
-        return updated[0];
+      const updateFields: Record<string, any> = {};
+      if (isVerifiedAdminEmail && (user.role !== 'admin' || user.adminRole !== 'SUPER_ADMIN')) {
+        updateFields.role = 'admin';
+        updateFields.adminRole = 'SUPER_ADMIN';
+        if (name && user.name === 'MADECC Admin') updateFields.name = name;
+      } else if (options?.assignedRole && options?.emailVerified !== false) {
+        if (user.role !== targetRole) updateFields.role = targetRole;
+        if (user.adminRole !== targetAdminRole) updateFields.adminRole = targetAdminRole;
+        if (name && !user.name) updateFields.name = name;
       }
-      if (normalizedEmail === reviewerEmail && user.role !== 'social_media_reviewer') {
+      if (Object.keys(updateFields).length > 0) {
         const updated = await db.update(users)
-          .set({ role: 'social_media_reviewer', name: user.name || 'Meta App Review Tester' })
+          .set(updateFields)
           .where(eq(users.id, user.id))
           .returning();
         return updated[0];
@@ -68,23 +98,28 @@ export async function getOrCreateUser(uid: string, email: string, name: string) 
       return user;
     }
 
-    // 2. If not found by UID, check if user exists by email (since email is unique)
-    if (email) {
-      const existingByEmail = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    // 2. If not found by UID, check case-insensitively by email (since email is unique)
+    if (normalizedEmail) {
+      const existingByEmail = await db
+        .select()
+        .from(users)
+        .where(sql`lower(${users.email}) = ${normalizedEmail}`)
+        .limit(1);
       if (existingByEmail.length > 0) {
         const user = existingByEmail[0];
-        const updateFields: any = {};
-        // If the UID is different, update it to the requested UID to keep it synced and avoid duplicate key errors.
-        if (user.uid !== uid) {
+        const updateFields: Record<string, any> = {};
+        if (user.uid !== uid && (options?.emailVerified !== false || user.role === 'client')) {
           updateFields.uid = uid;
         }
-        // Ensure admin role is set if they exist by email but don't have it
-        if (normalizedEmail === 'kreboya603@gmail.com' && user.role !== 'admin') {
+        if (isVerifiedAdminEmail && (user.role !== 'admin' || user.adminRole !== 'SUPER_ADMIN')) {
           updateFields.role = 'admin';
+          updateFields.adminRole = 'SUPER_ADMIN';
+        } else if (options?.assignedRole && options?.emailVerified !== false) {
+          if (user.role !== targetRole) updateFields.role = targetRole;
+          if (user.adminRole !== targetAdminRole) updateFields.adminRole = targetAdminRole;
         }
-        if (normalizedEmail === reviewerEmail && user.role !== 'social_media_reviewer') {
-          updateFields.role = 'social_media_reviewer';
-          if (!user.name) updateFields.name = 'Meta App Review Tester';
+        if (name && (!user.name || user.name === 'MADECC Admin') && options?.emailVerified !== false) {
+          updateFields.name = name;
         }
 
         if (Object.keys(updateFields).length > 0) {
@@ -102,9 +137,10 @@ export async function getOrCreateUser(uid: string, email: string, name: string) 
     const result = await db.insert(users)
       .values({
         uid,
-        email,
+        email: normalizedEmail || email,
         name: effectiveName,
         role: targetRole,
+        adminRole: targetAdminRole,
       })
       .returning();
 
@@ -112,11 +148,12 @@ export async function getOrCreateUser(uid: string, email: string, name: string) 
   } catch (err) {
     console.warn('Database fallback in getOrCreateUser:', err);
     return {
-      id: normalizedEmail === 'kreboya603@gmail.com' ? 1 : 999999,
+      id: isVerifiedAdminEmail ? 1 : 999999,
       uid,
-      email,
+      email: normalizedEmail || email,
       name: effectiveName,
       role: targetRole,
+      adminRole: targetAdminRole,
       theme: 'dark',
       createdAt: new Date(),
       updatedAt: new Date()
@@ -153,16 +190,44 @@ export const requireAuth = async (
   // 1. Authoritative Neon PostgreSQL Database Session Check (Primary Authority)
   const dbSession = await validateDatabaseSession(trimmedToken);
   if (dbSession) {
+    const authz = await resolveAuthorizedLoginEmail(dbSession.email);
+    if (!authz.authorized) {
+      void recordAuthSecurityEvent(req, {
+        eventCategory: 'RBAC_DENIED',
+        threatType: 'UNAUTHORIZED_LOGIN_EMAIL',
+        httpStatus: 403,
+        actorEmail: dbSession.email,
+        actorUserId: dbSession.userId,
+        reason: `Rejected session for account ${dbSession.email} (${authz.reason || 'NOT_ASSIGNED'})`,
+      });
+      return res.status(403).json({
+        error:
+          authz.reason === 'SUSPENDED'
+            ? 'Forbidden: Your staff login access has been suspended by the administrator.'
+            : authz.reason === 'EXPIRED'
+              ? 'Forbidden: Your assigned staff login access has expired.'
+              : 'Forbidden: This account is not authorized to access the portal.',
+      });
+    }
     try {
       const dbUser = await getOrCreateUser(
         dbSession.userId,
         dbSession.email,
-        dbSession.role === 'admin' ? 'MADECC Admin' : (dbSession.email.split('@')[0] || 'User')
+        authz.isPrimaryAdmin
+          ? 'MADECC Admin'
+          : authz.fullName || dbSession.email.split('@')[0] || 'Staff',
+        authz.isPrimaryAdmin
+          ? { emailVerified: true }
+          : {
+              emailVerified: true,
+              assignedRole: authz.role as 'staff' | 'social_media_reviewer',
+              assignedAdminRole: authz.adminRole,
+            }
       );
       req.user = {
         uid: dbSession.userId,
         email: dbSession.email,
-        name: dbUser.displayName || 'MADECC Admin',
+        name: dbUser.name || 'MADECC User',
       } as any;
       req.dbUser = dbUser;
       return next();
@@ -195,75 +260,70 @@ export const requireAuth = async (
   }
 
 
-  // Check if this is a dedicated non-Firebase Meta Reviewer Session Token
+  // Strict single-administrator policy: non-admin reviewer session tokens are rejected
   if (token.startsWith('META_REVIEWER_SESSION:')) {
-    const verified = verifyReviewerToken(token);
-    if (!verified.valid || !verified.payload) {
-      void recordAuthSecurityEvent(req, {
-        eventCategory: 'AUTH_FAILURE',
-        threatType: 'INVALID_REVIEWER_TOKEN',
-        httpStatus: 401,
-        reason: 'Reviewer token verification failed',
-      });
-      return res.status(401).json({ error: 'Unauthorized: Invalid or expired reviewer session' });
-    }
-
-    try {
-      // Validate reviewer status in Neon PostgreSQL
-      if (db) {
-        const reviewerCreds = await db
-          .select()
-          .from(reviewerCredentials)
-          .where(eq(reviewerCredentials.email, verified.payload.email.toLowerCase()))
-          .limit(1);
-
-        if (reviewerCreds.length > 0 && reviewerCreds[0].isActive === false) {
-          return res.status(403).json({ error: 'Reviewer account is inactive or suspended' });
-        }
-      }
-
-      const dbUser = await getOrCreateUser(
-        verified.payload.uid || 'meta-reviewer-uid',
-        verified.payload.email,
-        verified.payload.name || 'Meta App Review Tester'
-      );
-
-      req.user = {
-        uid: verified.payload.uid || 'meta-reviewer-uid',
-        email: verified.payload.email,
-        name: verified.payload.name || 'Meta App Review Tester',
-      } as any;
-      req.dbUser = dbUser;
-      return next();
-    } catch (dbErr) {
-      console.warn('Warning during reviewer db verification (falling back to verified token):', dbErr);
-      req.user = {
-        uid: verified.payload.uid || 'meta-reviewer-uid',
-        email: verified.payload.email,
-        name: verified.payload.name || 'Meta App Review Tester',
-      } as any;
-      req.dbUser = {
-        id: 999999,
-        uid: verified.payload.uid || 'meta-reviewer-uid',
-        email: verified.payload.email,
-        name: verified.payload.name || 'Meta App Review Tester',
-        role: 'social_media_reviewer',
-        createdAt: new Date(),
-        updatedAt: new Date()
-      } as any;
-      return next();
-    }
+    void recordAuthSecurityEvent(req, {
+      eventCategory: 'RBAC_DENIED',
+      threatType: 'UNAUTHORIZED_LOGIN_EMAIL',
+      httpStatus: 403,
+      reason: 'Rejected non-admin reviewer session under single-administrator policy',
+    });
+    return res.status(403).json({
+      error: 'Forbidden: Only authorized administrator and admin-assigned staff accounts are permitted to sign in.',
+    });
   }
 
   try {
     const decodedToken = await adminAuth.verifyIdToken(token);
     req.user = decodedToken;
 
-    // Retrieve or create database user profile
+    const decodedEmail = (decodedToken.email || '').toLowerCase().trim();
+    const emailVerified = decodedToken.email_verified === true;
+    const authz = await resolveAuthorizedLoginEmail(decodedEmail);
+    if (!authz.authorized) {
+      void recordAuthSecurityEvent(req, {
+        eventCategory: 'RBAC_DENIED',
+        threatType: 'UNAUTHORIZED_LOGIN_EMAIL',
+        httpStatus: 403,
+        actorEmail: decodedEmail || null,
+        actorUserId: decodedToken.uid,
+        reason: `Blocked Firebase token for unauthorized account ${decodedEmail || 'unknown'} (${authz.reason || 'NOT_ASSIGNED'})`,
+      });
+      return res.status(403).json({
+        error:
+          authz.reason === 'SUSPENDED'
+            ? 'Forbidden: Your staff login access has been suspended by the administrator.'
+            : authz.reason === 'EXPIRED'
+              ? 'Forbidden: Your assigned staff login access has expired.'
+              : 'Forbidden: This account is not authorized to sign in. Please contact the administrator.',
+      });
+    }
+    if (!emailVerified) {
+      void recordAuthSecurityEvent(req, {
+        eventCategory: 'AUTH_FAILURE',
+        threatType: 'UNVERIFIED_ADMIN_EMAIL',
+        httpStatus: 403,
+        actorEmail: decodedEmail,
+        actorUserId: decodedToken.uid,
+        reason: 'Blocked unverified token for authorized account',
+      });
+      return res.status(403).json({
+        error: 'Forbidden: Your Google email address must be verified before signing in.',
+      });
+    }
+
+    // Retrieve or create database user profile synced with primary admin or admin-assigned staff role
     const dbUser = await getOrCreateUser(
       decodedToken.uid,
-      decodedToken.email || '',
-      decodedToken.name || decodedToken.email?.split('@')[0] || 'User'
+      decodedEmail,
+      authz.fullName || decodedToken.name || decodedEmail.split('@')[0] || 'MADECC User',
+      authz.isPrimaryAdmin
+        ? { emailVerified: true }
+        : {
+            emailVerified: true,
+            assignedRole: authz.role as 'staff' | 'social_media_reviewer',
+            assignedAdminRole: authz.adminRole,
+          }
     );
     req.dbUser = dbUser;
 
@@ -280,26 +340,31 @@ export const requireAuth = async (
   }
 };
 
-export const requireAdmin = async (
+// Exclusive guard for owner-only actions (e.g. assigning/revoking staff login emails)
+export const requirePrimaryAdmin = async (
   req: AuthRequest,
   res: Response,
   next: NextFunction
 ) => {
   await requireAuth(req, res, () => {
-    if (!req.dbUser || req.dbUser.role !== 'admin') {
+    if (!req.dbUser || req.dbUser.role !== 'admin' || !isAuthorizedAdminEmail(req.dbUser.email)) {
       void recordAuthSecurityEvent(req, {
         eventCategory: 'RBAC_DENIED',
-        threatType: 'ADMIN_ROLE_REQUIRED',
+        threatType: 'PRIMARY_ADMIN_REQUIRED',
         httpStatus: 403,
         actorEmail: req.dbUser?.email,
         actorUserId: req.dbUser?.uid,
-        reason: `Role ${req.dbUser?.role || 'unknown'} denied admin route`,
+        reason: `Account ${req.dbUser?.email || 'unknown'} denied primary-admin route`,
       });
-      return res.status(403).json({ error: 'Forbidden: Admin access required' });
+      return res.status(403).json({
+        error: 'Forbidden: Only the primary administrator can manage staff login emails and admin governance.',
+      });
     }
     next();
   });
 };
+
+export const requireAdmin = requirePrimaryAdmin;
 
 export const requireStaffOrAdmin = async (
   req: AuthRequest,
@@ -307,21 +372,19 @@ export const requireStaffOrAdmin = async (
   next: NextFunction
 ) => {
   await requireAuth(req, res, () => {
-    if (
-      !req.dbUser ||
-      (req.dbUser.role !== 'admin' &&
-        req.dbUser.role !== 'staff' &&
-        req.dbUser.role !== 'social_media_reviewer')
-    ) {
+    const isPrimary = req.dbUser?.role === 'admin' && isAuthorizedAdminEmail(req.dbUser?.email);
+    const isAssignedStaff =
+      req.dbUser?.role === 'staff' || req.dbUser?.role === 'social_media_reviewer';
+    if (!req.dbUser || (!isPrimary && !isAssignedStaff)) {
       void recordAuthSecurityEvent(req, {
         eventCategory: 'RBAC_DENIED',
         threatType: 'STAFF_OR_ADMIN_REQUIRED',
         httpStatus: 403,
         actorEmail: req.dbUser?.email,
         actorUserId: req.dbUser?.uid,
-        reason: `Role ${req.dbUser?.role || 'unknown'} denied staff/admin route`,
+        reason: `Account ${req.dbUser?.email || 'unknown'} (${req.dbUser?.role || 'unknown'}) denied staff/admin route`,
       });
-      return res.status(403).json({ error: 'Forbidden: Admin, Staff, or Reviewer access required' });
+      return res.status(403).json({ error: 'Forbidden: Authorized administrator or assigned staff access required.' });
     }
     next();
   });
@@ -333,21 +396,19 @@ export const requireSocialMediaReviewerOrAdmin = async (
   next: NextFunction
 ) => {
   await requireAuth(req, res, () => {
-    if (
-      !req.dbUser ||
-      (req.dbUser.role !== 'admin' &&
-        req.dbUser.role !== 'staff' &&
-        req.dbUser.role !== 'social_media_reviewer')
-    ) {
+    const isPrimary = req.dbUser?.role === 'admin' && isAuthorizedAdminEmail(req.dbUser?.email);
+    const isAssignedStaff =
+      req.dbUser?.role === 'staff' || req.dbUser?.role === 'social_media_reviewer';
+    if (!req.dbUser || (!isPrimary && !isAssignedStaff)) {
       void recordAuthSecurityEvent(req, {
         eventCategory: 'RBAC_DENIED',
         threatType: 'SOCIAL_REVIEWER_REQUIRED',
         httpStatus: 403,
         actorEmail: req.dbUser?.email,
         actorUserId: req.dbUser?.uid,
-        reason: `Role ${req.dbUser?.role || 'unknown'} denied social route`,
+        reason: `Account ${req.dbUser?.email || 'unknown'} (${req.dbUser?.role || 'unknown'}) denied social route`,
       });
-      return res.status(403).json({ error: 'Forbidden: Social Media Reviewer or Admin access required' });
+      return res.status(403).json({ error: 'Forbidden: Authorized administrator or assigned staff access required.' });
     }
     next();
   });
@@ -355,28 +416,20 @@ export const requireSocialMediaReviewerOrAdmin = async (
 
 export function resolveEffectiveCorporateRole(dbUser?: AuthRequest['dbUser']): CorporateAdminRole {
   if (!dbUser) return 'STANDARD';
-  const emailLower = (dbUser.email || '').toLowerCase().trim();
-  const explicitAdminRole = (dbUser.adminRole || '').toUpperCase().trim();
-
-  // Explicit sub-roles override for delegated staff or explicitly downgraded secondary admin accounts
-  if (
-    explicitAdminRole === 'SUPER_ADMIN' ||
-    explicitAdminRole === 'BUSINESS_ADMIN' ||
-    explicitAdminRole === 'LEGAL_REVIEWER' ||
-    explicitAdminRole === 'CONTENT_ADMIN'
-  ) {
-    return explicitAdminRole as CorporateAdminRole;
-  }
-
-  // Primary founder / existing admins always preserve SUPER_ADMIN authority
-  if (dbUser.role === 'admin' || emailLower === 'kreboya603@gmail.com') {
+  if (dbUser.role === 'admin' && isAuthorizedAdminEmail(dbUser.email)) {
     return 'SUPER_ADMIN';
   }
-
-  if (dbUser.role === 'staff') {
-    return 'CONTENT_ADMIN';
+  if (dbUser.role === 'staff' || dbUser.role === 'social_media_reviewer') {
+    const explicit = (dbUser.adminRole || '').toUpperCase().trim();
+    if (
+      explicit === 'BUSINESS_ADMIN' ||
+      explicit === 'LEGAL_REVIEWER' ||
+      explicit === 'CONTENT_ADMIN'
+    ) {
+      return explicit as CorporateAdminRole;
+    }
+    return dbUser.role === 'staff' ? 'CONTENT_ADMIN' : 'STANDARD';
   }
-
   return 'STANDARD';
 }
 

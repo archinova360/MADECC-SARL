@@ -603,14 +603,22 @@ export function setupSalesRoutes(app: express.Express) {
           try {
             const { validateDatabaseSession } = await import('../../lib/sessionService.ts');
             const sess = await validateDatabaseSession(bearerToken);
-            if (sess && sess.role === 'admin') {
+            const { isAuthorizedAdminEmail, getOrCreateUser } = await import('../../middleware/auth.ts');
+            if (sess && sess.role === 'admin' && isAuthorizedAdminEmail(sess.email)) {
               isVerifiedAdmin = true;
             } else if (!bearerToken.startsWith('MADECC_AUTH_') && !bearerToken.startsWith('META_REVIEWER_SESSION:')) {
               const { adminAuth } = await import('../../lib/firebase-admin.ts');
               const decoded = await adminAuth.verifyIdToken(bearerToken);
-              const { getOrCreateUser } = await import('../../middleware/auth.ts');
-              const dbU = await getOrCreateUser(decoded.uid, decoded.email || '', decoded.name || 'User');
-              if (dbU?.role === 'admin') isVerifiedAdmin = true;
+              const decodedEmail = (decoded.email || '').toLowerCase().trim();
+              if (decoded.email_verified === true && isAuthorizedAdminEmail(decodedEmail)) {
+                const dbU = await getOrCreateUser(
+                  decoded.uid,
+                  decodedEmail,
+                  decoded.name || 'MADECC Admin',
+                  { emailVerified: true }
+                );
+                if (dbU?.role === 'admin') isVerifiedAdmin = true;
+              }
             }
           } catch {
             isVerifiedAdmin = false;

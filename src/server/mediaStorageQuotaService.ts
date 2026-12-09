@@ -650,8 +650,12 @@ export function getMadeccLocalBackupDir(): string | null {
   return path.resolve(raw);
 }
 
+function resolveRuntimeStoragePath(...segments: string[]): string {
+  return path.resolve(segments.filter(Boolean).join(path.sep));
+}
+
 export function getMadeccLocalStorageDir(): string {
-  return getMadeccMountedVolumeDir() || path.join(process.cwd(), 'uploads');
+  return getMadeccMountedVolumeDir() || resolveRuntimeStoragePath(process.cwd(), 'uploads');
 }
 
 export function getFsOverheadReserveBytes(): number {
@@ -1850,8 +1854,8 @@ export async function storeInMadeccLibrary(opts: {
       await fs.promises.mkdir(baseDir, { recursive: true });
       const storedFilename = `${uniquePrefix}-${cleanName}`;
       const resolvedBase = path.resolve(baseDir);
-      const resolvedDest = path.resolve(path.join(baseDir, storedFilename));
-      const resolvedTemp = path.resolve(path.join(baseDir, `.incoming-${uniquePrefix}.tmp`));
+      const resolvedDest = resolveRuntimeStoragePath(baseDir, storedFilename);
+      const resolvedTemp = resolveRuntimeStoragePath(baseDir, `.incoming-${uniquePrefix}.tmp`);
       if (!resolvedDest.startsWith(resolvedBase + path.sep)) {
         throw new Error('Invalid destination filename path.');
       }
@@ -1989,8 +1993,8 @@ export async function runMediaLibraryBackup(opts: {
     }
 
     snapshotId = `snap-${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}`;
-    const snapRoot = path.join(resolvedBackup, snapshotId);
-    const snapObjects = path.join(snapRoot, 'objects');
+    const snapRoot = resolveRuntimeStoragePath(resolvedBackup, snapshotId);
+    const snapObjects = resolveRuntimeStoragePath(snapRoot, 'objects');
     await fs.promises.mkdir(snapObjects, { recursive: true });
 
     const manifestEntries: Array<{ key: string; bytes: number; sha256: string }> = [];

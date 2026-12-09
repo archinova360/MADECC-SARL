@@ -880,10 +880,10 @@ export async function verifyMediaInventoryUrls(options?: {
     }
 
     if (entry.url.startsWith('/')) {
-      const publicPath = path.join(process.cwd(), 'public', entry.url.replace(/^\/+/, ''));
-      const resolved = path.resolve(publicPath);
       const allowedRoot = path.resolve(process.cwd(), 'public');
-      if (resolved.startsWith(allowedRoot) && fs.existsSync(resolved)) {
+      const relativeSegments = entry.url.replace(/^\/+/, '').split('/').filter(Boolean);
+      const resolved = path.resolve([allowedRoot, ...relativeSegments].join(path.sep));
+      if (resolved.startsWith(allowedRoot + path.sep) && fs.existsSync(resolved)) {
         liveOk += 1;
         entry.liveProbe = {
           status: 'healthy',

@@ -348,7 +348,7 @@ async function ensurePublicationFilesTable(): Promise<void> {
 }
 
 function getConfinedLocalPublicationDir(): string {
-  const baseDir = path.resolve(getWritableUploadDir(), 'publications');
+  const baseDir = path.resolve([getWritableUploadDir(), 'publications'].join(path.sep));
   if (!fs.existsSync(baseDir)) {
     fs.mkdirSync(baseDir, { recursive: true });
   }
@@ -360,7 +360,7 @@ function resolveConfinedLocalFilePath(fileId: string): string {
     throw new Error('Invalid publication file identifier.');
   }
   const baseDir = getConfinedLocalPublicationDir();
-  const targetPath = path.resolve(baseDir, `${fileId}.bin`);
+  const targetPath = path.resolve([baseDir, `${fileId}.bin`].join(path.sep));
   if (!targetPath.startsWith(baseDir + path.sep)) {
     throw new Error('Forbidden path traversal attempt.');
   }

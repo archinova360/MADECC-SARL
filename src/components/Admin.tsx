@@ -3,8 +3,10 @@ import { useToast } from './Toast.tsx';
 import {
   getAuthToken,
   setStoredAuthToken,
-  setFirebaseSessionHint,
   signInWithGoogleAdmin,
+  signInWithEmailAdmin,
+  fetchAuthDiagnostics,
+  AuthDiagnosticsSnapshot,
   logoutUser
 } from '../lib/firebase.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
@@ -453,6 +455,25 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
   const [adminLoginTab, setAdminLoginTab] = useState<'account' | 'access_key'>('account');
   const [adminEmailInput, setAdminEmailInput] = useState('');
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [popupFallbackAvailable, setPopupFallbackAvailable] = useState(false);
+  const [authDiagnostics, setAuthDiagnostics] = useState<AuthDiagnosticsSnapshot | null>(null);
+
+  useEffect(() => {
+    try {
+      const storedErr = window.sessionStorage?.getItem('madecc_last_auth_error');
+      if (storedErr) {
+        setLoginError(storedErr);
+        window.sessionStorage.removeItem('madecc_last_auth_error');
+      }
+    } catch {}
+    if (!dbUser) {
+      fetchAuthDiagnostics()
+        .then((diag) => {
+          if (diag) setAuthDiagnostics(diag);
+        })
+        .catch(() => {});
+    }
+  }, [dbUser]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, targetField: 'projImage' | 'projVideo' | 'blogImage' | 'blogVideo' | 'docUrl' | 'galImage' | 'galVideo' | 'bannerImage' | 'bannerVideo' | 'teamImage') => {
     const file = e.target.files?.[0];
@@ -964,20 +985,27 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     }
   };
 
-  const handleAdminGoogleLogin = async () => {
+  const handleAdminGoogleLogin = async (useRedirect = false) => {
     setSigningIn(true);
     setLoginError(null);
+    setPopupFallbackAvailable(false);
     try {
-      const result = await signInWithGoogleAdmin();
+      const result = await signInWithGoogleAdmin({ useRedirect });
       setDbUser(result.user);
       if (result.user?.role === 'social_media_reviewer') {
         setActiveAdminTab('social-studio');
       }
       showToast(`Signed in with verified Google account (${result.user.email})`, 'success');
     } catch (error: any) {
+      setPopupFallbackAvailable(Boolean(error?.canFallbackRedirect));
       setLoginError(
         error?.message || 'Google sign-in failed. Please verify your authorized Google account and try again.'
       );
+      if (!authDiagnostics) {
+        fetchAuthDiagnostics().then((diag) => {
+          if (diag) setAuthDiagnostics(diag);
+        }).catch(() => {});
+      }
     } finally {
       setSigningIn(false);
     }
@@ -1016,30 +1044,25 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         }
       } catch (_) {}
 
-      // 2. Standard Firebase Email & Password authentication with server-side ID token verification
-      const [{ getFirebaseAuth }, { signInWithEmailAndPassword }] = await Promise.all([
-        import('../lib/firebase.ts'),
-        import('firebase/auth'),
-      ]);
-      const firebaseAuth = await getFirebaseAuth();
-      const cred = await signInWithEmailAndPassword(firebaseAuth, email, password);
-      const idToken = await cred.user.getIdToken();
-      const response = await fetch('/api/auth/me', {
-        credentials: 'include',
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      const data = await response.json();
-      if (!response.ok || !data?.user) {
-        throw new Error(data?.error || 'Could not verify your account with the server.');
-      }
-      setFirebaseSessionHint(true);
-      setDbUser(data.user);
+      // 2. Firebase Email & Password authentication with server-side ID token verification + Neon DB cookie issuance
+      const result = await signInWithEmailAdmin(email, password);
+      setDbUser(result.user);
       setAdminEmailInput('');
       setAdminPasswordInput('');
-      showToast(`Signed in as ${data.user.email}`, 'success');
+      if (result.user?.role === 'social_media_reviewer') {
+        setActiveAdminTab('social-studio');
+      }
+      showToast(`Signed in as ${result.user.email}`, 'success');
     } catch (error: any) {
       console.error('Admin email/password sign-in failed:', error);
-      setLoginError('Invalid email address or password. Please verify your credentials.');
+      setLoginError(
+        error?.message || 'Invalid email address or password. Please verify your credentials.'
+      );
+      if (!authDiagnostics) {
+        fetchAuthDiagnostics().then((diag) => {
+          if (diag) setAuthDiagnostics(diag);
+        }).catch(() => {});
+      }
     } finally {
       setSigningIn(false);
     }
@@ -1158,7 +1181,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                       type="button"
                       id="admin-google-signin-btn"
                       disabled={signingIn}
-                      onClick={handleAdminGoogleLogin}
+                      onClick={() => handleAdminGoogleLogin(false)}
                       className="w-full min-h-[44px] bg-white hover:bg-slate-100 active:bg-slate-200 text-slate-900 font-bold py-3 px-4 rounded-xl text-xs flex items-center justify-center gap-2.5 transition-all shadow-md border border-slate-200 disabled:opacity-50 cursor-pointer"
                     >
                       {signingIn ? (
@@ -1185,9 +1208,35 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                       )}
                       <span>{signingIn ? 'Verifying with Google...' : 'Continue with Google'}</span>
                     </button>
+                    <button
+                      type="button"
+                      id="admin-google-redirect-btn"
+                      disabled={signingIn}
+                      onClick={() => handleAdminGoogleLogin(true)}
+                      className={`w-full py-2 px-3 rounded-xl text-[11px] font-semibold transition-all border disabled:opacity-50 cursor-pointer ${
+                        popupFallbackAvailable
+                          ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/50 animate-pulse'
+                          : 'bg-slate-900/80 hover:bg-slate-900 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      Try Redirect Sign-In (Mobile / Popup-Blocked)
+                    </button>
                     <p className="text-[10px] text-center text-slate-400">
                       Authorized for primary administrator &amp; admin-assigned staff accounts
                     </p>
+                    {authDiagnostics && (
+                      <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-700/80 text-[10px] text-slate-400 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Auth Project: <strong className="text-slate-200 font-mono">{authDiagnostics.firebaseProjectId}</strong></span>
+                          <span className={authDiagnostics.databaseConnected && authDiagnostics.authSessionsTableReady ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                            {authDiagnostics.databaseConnected && authDiagnostics.authSessionsTableReady ? 'Session DB Ready' : 'DB Degraded'}
+                          </span>
+                        </div>
+                        {loginError && (
+                          <p className="text-amber-300/90 leading-snug">{authDiagnostics.authorizedDomainHint}</p>
+                        )}
+                      </div>
+                    )}
 
                     <div className="relative flex py-1 items-center">
                       <div className="flex-grow border-t border-slate-700"></div>

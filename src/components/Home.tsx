@@ -910,6 +910,10 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
                       referrerPolicy="no-referrer"
                       loading="lazy"
                       decoding="async"
+                      onError={(e) => {
+                        console.warn('[MEDIA_DELIVERY_WARN] (Home:featuredProject) Unreachable:', project.image);
+                        e.currentTarget.style.display = 'none';
+                      }}
                     />
                     <div className="absolute top-4 right-4">
                       <span className={`inline-flex items-center px-2.5 py-1 rounded text-xs font-bold uppercase tracking-wider shadow ${

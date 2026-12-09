@@ -2,4 +2,5 @@
 /sitemap.xml   /sitemap.xml   200
 /robots.txt    /robots.txt    200
 /api/*         /.netlify/functions/api/:splat  200
+/uploads/*     /.netlify/functions/api/uploads/:splat  200
 /*             /index.html                     200

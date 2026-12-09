@@ -1,8 +1,8 @@
 import React, { useState, useRef, lazy, Suspense } from 'react';
 import {
   setStoredAuthToken,
-  setFirebaseSessionHint,
   signInWithGoogleAdmin,
+  signInWithEmailAdmin,
   logoutUser
 } from '../lib/firebase.ts';
 import { useTheme } from '../lib/ThemeContext.tsx';
@@ -122,6 +122,7 @@ export default function Navbar({
   const [loginTab, setLoginTab] = useState<'admin_key' | 'email_login'>('email_login');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [popupFallbackAvailable, setPopupFallbackAvailable] = useState(false);
   const [adminSecretKey, setAdminSecretKey] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -181,11 +182,12 @@ export default function Navbar({
   };
 
 
-  const handleGoogleAdminLogin = async () => {
+  const handleGoogleAdminLogin = async (useRedirect = false) => {
     setSigningIn(true);
     setLoginError(null);
+    setPopupFallbackAvailable(false);
     try {
-      const result = await signInWithGoogleAdmin();
+      const result = await signInWithGoogleAdmin({ useRedirect });
       setDbUser(result.user);
       setLoginModalOpen(false);
       setEmailInput('');
@@ -199,6 +201,7 @@ export default function Navbar({
         setCurrentTab('admin');
       }
     } catch (error: any) {
+      setPopupFallbackAvailable(Boolean(error?.canFallbackRedirect));
       setLoginError(
         error?.message || 'Google sign-in failed. Please verify your authorized Google account and try again.'
       );
@@ -287,40 +290,30 @@ export default function Navbar({
       console.warn('Reviewer endpoint pre-check notice:', revErr);
     }
 
-    // 2. Firebase Authentication for Standard Users (loaded dynamically on demand)
+    // 2. Firebase Email & Password authentication with server-side ID token verification + Neon DB cookie issuance
     try {
-      const [{ getFirebaseAuth }, { signInWithEmailAndPassword }] = await Promise.all([
-        import('../lib/firebase.ts'),
-        import('firebase/auth'),
-      ]);
-      const firebaseAuth = await getFirebaseAuth();
-      const userCredential = await signInWithEmailAndPassword(firebaseAuth, email, password);
-      const token = await userCredential.user.getIdToken();
-      
-      const response = await fetch('/api/auth/me', {
-        credentials: 'include',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-      if (!response.ok) {
-        throw new Error('Authenticated with Firebase, but could not sync profile with backend database.');
-      }
-      const data = await response.json();
-      if (data.user) {
-        setFirebaseSessionHint(true);
-        setDbUser(data.user);
-        setLoginModalOpen(false);
-        setEmailInput('');
-        setPasswordInput('');
-        if (data.user.role === 'admin' || data.user.role === 'staff' || data.user.role === 'social_media_reviewer') {
-          setCurrentTab('admin');
-        }
+      const result = await signInWithEmailAdmin(email, password);
+      setDbUser(result.user);
+      setLoginModalOpen(false);
+      setEmailInput('');
+      setPasswordInput('');
+      if (
+        result.user?.role === 'admin' ||
+        result.user?.role === 'staff' ||
+        result.user?.role === 'social_media_reviewer'
+      ) {
+        setCurrentTab('admin');
       }
     } catch (error: any) {
       console.error('Email password login failed:', error);
-      
-      // Fallback: If Firebase failed, try backend universal login endpoint
+
+      // Preserve explicit server authorization denials rather than overwriting with fallback generic messages
+      if (error?.status === 403 || error?.code === 'ADMIN_ACCESS_DENIED' || error?.code === 'auth/unauthorized-domain') {
+        setLoginError(error.message);
+        return;
+      }
+
+      // Fallback: If Firebase credential check did not succeed, try backend database-verified login endpoint
       try {
         const uniRes = await fetch('/api/auth/login', {
           method: 'POST',
@@ -330,6 +323,7 @@ export default function Navbar({
         });
         const uniData = await uniRes.json();
         if (uniRes.ok && uniData.success) {
+          if (uniData.token) setStoredAuthToken(uniData.token);
           setDbUser(uniData.user);
           setLoginModalOpen(false);
           setEmailInput('');
@@ -339,17 +333,7 @@ export default function Navbar({
         }
       } catch (_) {}
 
-      let errMsg = error?.message || 'Authentication failed.';
-      if (error?.code === 'auth/network-request-failed') {
-        errMsg = 'Unable to connect to authentication servers. Please try again or use your server-configured Admin Access Key.';
-      } else if (error?.code === 'auth/invalid-credential' || error?.code === 'auth/wrong-password' || error?.code === 'auth/user-not-found') {
-        errMsg = 'Invalid email address or password. Please verify your credentials.';
-      } else if (error?.code === 'auth/user-disabled') {
-        errMsg = 'This account has been disabled by the administrator.';
-      } else if (error?.code === 'auth/operation-not-allowed') {
-        errMsg = 'Email/Password sign-in is not enabled on this authentication provider. Please sign in with your authorized account or Admin Access Key.';
-      }
-      setLoginError(errMsg);
+      setLoginError(error?.message || 'Authentication failed. Please verify your credentials.');
     } finally {
       setSigningIn(false);
     }
@@ -1332,7 +1316,7 @@ export default function Navbar({
                     type="button"
                     id="modal-google-signin-btn"
                     disabled={signingIn}
-                    onClick={handleGoogleAdminLogin}
+                    onClick={() => handleGoogleAdminLogin(false)}
                     className="w-full min-h-[44px] bg-white hover:bg-slate-100 active:bg-slate-200 text-slate-900 font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2.5 transition-all shadow-md border border-slate-200 disabled:opacity-50 cursor-pointer"
                   >
                     {signingIn ? (
@@ -1358,6 +1342,19 @@ export default function Navbar({
                       </svg>
                     )}
                     <span>{signingIn ? 'Verifying with Google...' : 'Continue with Google'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="modal-google-redirect-btn"
+                    disabled={signingIn}
+                    onClick={() => handleGoogleAdminLogin(true)}
+                    className={`w-full py-2 px-3 rounded-xl text-[11px] font-semibold transition-all border disabled:opacity-50 cursor-pointer ${
+                      popupFallbackAvailable
+                        ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/50 animate-pulse'
+                        : 'bg-slate-900/80 hover:bg-slate-900 text-slate-300 border-slate-800'
+                    }`}
+                  >
+                    Try Redirect Sign-In (Mobile / Popup-Blocked)
                   </button>
                   <p className="text-[10px] text-center text-slate-400">
                     Authorized for primary administrator &amp; admin-assigned staff accounts

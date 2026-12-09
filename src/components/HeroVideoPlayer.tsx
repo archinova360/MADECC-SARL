@@ -15,7 +15,12 @@ import {
   Video
 } from 'lucide-react';
 import { HeroSectionConfig, HeroBanner } from '../types.ts';
-import { getOptimizedImageUrl } from '../lib/utils.ts';
+import {
+  getOptimizedImageUrl,
+  resolveMediaUrl,
+  resolveVideoUrl,
+  reportMediaLoadWarning,
+} from '../lib/mediaUrlResolver.ts';
 
 export interface HeroVideoItem {
   id: string | number;
@@ -110,14 +115,16 @@ export default function HeroVideoPlayer({
         .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
 
       activeBanners.forEach(b => {
+        const resolvedVideo = resolveVideoUrl(b.videoUrl);
+        const resolvedPoster = resolveMediaUrl(b.imageUrl);
         list.push({
           id: `banner-${b.id}`,
           title: b.title || 'MADECC Construction Project',
           subtitle: b.subtitle || null,
           category: 'Construction & Civil Engineering',
           location: 'Cameroon Operations',
-          videoUrl: b.videoUrl && b.videoUrl.trim() ? b.videoUrl.trim() : null,
-          posterUrl: b.imageUrl && b.imageUrl.trim() ? b.imageUrl.trim() : DEFAULT_HERO_VIDEOS[0].posterUrl,
+          videoUrl: resolvedVideo || null,
+          posterUrl: resolvedPoster || DEFAULT_HERO_VIDEOS[0].posterUrl,
           accent: '#f59e0b'
         });
       });
@@ -125,6 +132,8 @@ export default function HeroVideoPlayer({
 
     // 2. If CMS config has a custom video/poster that's not already in list, include it
     if (config?.videoUrl || config?.imageUrl || config?.posterUrl) {
+      const resolvedConfigVideo = resolveVideoUrl(config.videoUrl);
+      const resolvedConfigPoster = resolveMediaUrl(config.posterUrl || config.imageUrl);
       const configItem: HeroVideoItem = {
         id: 'cms-hero-config',
         title: config.title || 'MADECC Flagship Video Reel',
@@ -132,8 +141,8 @@ export default function HeroVideoPlayer({
         subtitle: config.subtitle || null,
         category: config.eyebrow || 'Featured Engineering',
         location: 'Yaoundé & Douala, Cameroon',
-        videoUrl: config.videoUrl || null,
-        posterUrl: config.posterUrl || config.imageUrl || DEFAULT_HERO_VIDEOS[0].posterUrl,
+        videoUrl: resolvedConfigVideo || null,
+        posterUrl: resolvedConfigPoster || DEFAULT_HERO_VIDEOS[0].posterUrl,
         accent: '#f59e0b'
       };
 
@@ -171,6 +180,7 @@ export default function HeroVideoPlayer({
   const [touchStart, setTouchStart] = useState<number | null>(null);
   const [touchEnd, setTouchEnd] = useState<number | null>(null);
   const [videoRequested, setVideoRequested] = useState(Boolean(isPreview));
+  const [brokenPosters, setBrokenPosters] = useState<Record<string, boolean>>({});
 
   const [isMobileViewport, setIsMobileViewport] = useState(
     () => typeof window !== 'undefined' && window.innerWidth < 768
@@ -326,18 +336,25 @@ export default function HeroVideoPlayer({
               aria-label={`Slide ${idx + 1} of ${slides.length}: ${item.title}`}
             >
               {/* Cinematic Background Poster Image - LCP optimized with responsive srcSet & priority for first slide */}
-              <img
-                src={getOptimizedImageUrl(item.posterUrl, 800, 75)}
-                srcSet={`${getOptimizedImageUrl(item.posterUrl, 480, 70)} 480w, ${getOptimizedImageUrl(item.posterUrl, 768, 75)} 768w, ${getOptimizedImageUrl(item.posterUrl, 1200, 80)} 1200w`}
-                sizes="(max-width: 768px) 100vw, 1200px"
-                alt={item.alt || (idx === 0 && config?.imageAlt ? config.imageAlt : item.title)}
-                width={800}
-                height={450}
-                decoding={idx === 0 ? 'sync' : 'async'}
-                loading={idx === 0 ? 'eager' : 'lazy'}
-                {...({ fetchPriority: idx === 0 ? 'high' : 'low' } as any)}
-                className="absolute inset-0 w-full h-full object-cover"
-              />
+              {!brokenPosters[String(item.id)] && (
+                <img
+                  src={getOptimizedImageUrl(item.posterUrl, 800, 75)}
+                  srcSet={`${getOptimizedImageUrl(item.posterUrl, 480, 70)} 480w, ${getOptimizedImageUrl(item.posterUrl, 768, 75)} 768w, ${getOptimizedImageUrl(item.posterUrl, 1200, 80)} 1200w`}
+                  sizes="(max-width: 768px) 100vw, 1200px"
+                  alt={item.alt || (idx === 0 && config?.imageAlt ? config.imageAlt : item.title)}
+                  width={800}
+                  height={450}
+                  decoding={idx === 0 ? 'sync' : 'async'}
+                  loading={idx === 0 ? 'eager' : 'lazy'}
+                  referrerPolicy="no-referrer"
+                  {...({ fetchPriority: idx === 0 ? 'high' : 'low' } as any)}
+                  className="absolute inset-0 w-full h-full object-cover"
+                  onError={() => {
+                    reportMediaLoadWarning('HeroVideoPlayer:poster', item.posterUrl);
+                    setBrokenPosters((prev) => ({ ...prev, [String(item.id)]: true }));
+                  }}
+                />
+              )}
 
               {/* YouTube Video Player Embed - only active slide on explicit user request */}
               {effectiveShowVideo && ytId && isActive && videoRequested && (
@@ -357,7 +374,7 @@ export default function HeroVideoPlayer({
                 <video
                   ref={el => { videoRefs.current[idx] = el; }}
                   className="absolute inset-0 w-full h-full object-cover opacity-80 transition-opacity duration-500"
-                  poster={getOptimizedImageUrl(item.posterUrl, 1280, 80)}
+                  poster={brokenPosters[String(item.id)] ? undefined : getOptimizedImageUrl(item.posterUrl, 1280, 80)}
                   playsInline
                   autoPlay
                   muted={isMuted}
@@ -365,6 +382,7 @@ export default function HeroVideoPlayer({
                   preload="metadata"
                   crossOrigin="anonymous"
                   onError={(e) => {
+                    reportMediaLoadWarning('HeroVideoPlayer:video', item.videoUrl);
                     const target = e.currentTarget;
                     target.style.display = 'none';
                   }}

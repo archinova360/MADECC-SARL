@@ -21,6 +21,7 @@ import { exportSustainabilityPDF, exportSustainabilityDOCX } from '../lib/export
 import { useCmsPage } from '../lib/useCmsPage.ts';
 import { CmsCustomSections } from './cms/CmsCustomSections.tsx';
 import { safeApiFetch } from '../lib/safeApiFetch.ts';
+import { getOptimizedImageUrl, reportMediaLoadWarning } from '../lib/mediaUrlResolver.ts';
 
 interface EsgSectionVisibility {
   hero?: boolean;
@@ -338,9 +339,14 @@ export const Sustainability: React.FC<SustainabilityProps> = ({ onNavigateToTab 
           {content.heroImage && (
             <>
               <img
-                src={content.heroImage}
+                src={getOptimizedImageUrl(content.heroImage, 1400, 80)}
                 alt={heroTitle}
+                referrerPolicy="no-referrer"
                 className="absolute inset-0 w-full h-full object-cover opacity-20"
+                onError={(e) => {
+                  reportMediaLoadWarning('Sustainability:hero', content.heroImage);
+                  e.currentTarget.style.display = 'none';
+                }}
               />
               <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/85 to-slate-950/60" />
             </>
@@ -573,12 +579,19 @@ export const Sustainability: React.FC<SustainabilityProps> = ({ onNavigateToTab 
                 >
                   <div className="h-48 overflow-hidden relative">
                     <img
-                      src={
+                      src={getOptimizedImageUrl(
                         init.image ||
-                        'https://images.unsplash.com/photo-1541888946425-d0fbb186a5b2?auto=format&fit=crop&w=800&q=80'
-                      }
+                        'https://images.unsplash.com/photo-1541888946425-d0fbb186a5b2?auto=format&fit=crop&w=800&q=80',
+                        800,
+                        80
+                      )}
                       alt={init.title}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      onError={(e) => {
+                        reportMediaLoadWarning('Sustainability:initiative', init.image);
+                        e.currentTarget.style.display = 'none';
+                      }}
                     />
                     <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-slate-950/80 backdrop-blur-sm border border-slate-800 text-[11px] font-mono text-amber-400">
                       {init.category}
@@ -627,12 +640,19 @@ export const Sustainability: React.FC<SustainabilityProps> = ({ onNavigateToTab 
                 className="p-6 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col md:flex-row gap-6 items-center"
               >
                 <img
-                  src={
+                  src={getOptimizedImageUrl(
                     proj.image ||
-                    'https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=800&q=80'
-                  }
+                    'https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=800&q=80',
+                    800,
+                    80
+                  )}
                   alt={proj.title}
-                  className="w-full md:w-48 h-40 object-cover rounded-xl shrink-0"
+                  referrerPolicy="no-referrer"
+                  className="w-full md:w-48 h-40 object-cover rounded-xl shrink-0 bg-slate-950"
+                  onError={(e) => {
+                    reportMediaLoadWarning('Sustainability:socialProject', proj.image);
+                    e.currentTarget.style.display = 'none';
+                  }}
                 />
                 <div>
                   <span className="text-[11px] font-mono text-amber-400 block mb-1">

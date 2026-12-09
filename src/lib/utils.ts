@@ -1,87 +1,25 @@
 /**
  * Utility functions for optimization and formatting
  */
+import {
+  ensureAbsoluteUrl,
+  getYouTubeEmbedUrl,
+  getOptimizedImageUrl,
+  resolveMediaUrl,
+  resolveVideoUrl,
+  isHtmlSharePageUrl,
+  reportMediaLoadWarning,
+} from './mediaUrlResolver.ts';
 
-/**
- * Ensures web URLs have a valid protocol prefix (https://) if entered without one.
- */
-export function ensureAbsoluteUrl(url: string | null | undefined): string {
-  if (!url) return '';
-  const trimmed = url.trim();
-  if (!trimmed) return '';
-  if (
-    trimmed.startsWith('/') || 
-    trimmed.startsWith('data:') || 
-    trimmed.startsWith('http://') || 
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('blob:')
-  ) {
-    return trimmed;
-  }
-  return 'https://' + trimmed;
-}
-
-/**
- * Extracts YouTube video ID and returns an embeddable iframe URL (https://www.youtube.com/embed/...)
- * Returns null if the URL is not a valid YouTube link (e.g., raw MP4/MOV file).
- */
-export function getYouTubeEmbedUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  const trimmed = url.trim();
-  if (!trimmed) return null;
-  if (trimmed.includes('youtube.com/embed/')) return trimmed;
-  
-  const match = trimmed.match(/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i);
-  if (match && match[1]) {
-    return `https://www.youtube.com/embed/${match[1]}`;
-  }
-  return null;
-}
-
-/**
- * Optimizes image URLs (especially Unsplash) by appending format/quality/width parameters.
- * Replaces direct heavy assets with compressed WebP formats and optimized sizes to reduce LCP.
- */
-export function getOptimizedImageUrl(url: string | null | undefined, width = 800, quality = 80): string {
-  if (!url) return '';
-  
-  let formattedUrl = ensureAbsoluteUrl(url);
-  if (!formattedUrl) return '';
-
-  // Handle relative paths (like /uploads/...) or data URIs directly
-  if (formattedUrl.startsWith('/') || formattedUrl.startsWith('data:')) {
-    return formattedUrl;
-  }
-
-  // Handle Cloudinary URLs for WebP/AVIF auto-format and compression
-  if (formattedUrl.includes('res.cloudinary.com') && formattedUrl.includes('/upload/')) {
-    if (!formattedUrl.includes('/upload/f_auto') && !formattedUrl.includes('/upload/q_auto')) {
-      const transform = width ? `f_auto,q_auto,w_${width}` : 'f_auto,q_auto';
-      return formattedUrl.replace('/upload/', `/upload/${transform}/`);
-    }
-  }
-
-  // Handle Unsplash URLs for WebP conversion and resizing with deterministic parameter order
-  if (formattedUrl.includes('images.unsplash.com')) {
-    try {
-      const parsedUrl = new URL(formattedUrl);
-      const base = `${parsedUrl.origin}${parsedUrl.pathname}`;
-      const params = new URLSearchParams();
-      params.set('auto', 'format');
-      params.set('fit', 'crop');
-      if (width) {
-        params.set('w', width.toString());
-      }
-      params.set('q', quality.toString());
-      params.set('fm', 'webp');
-      return `${base}?${params.toString()}`;
-    } catch {
-      return formattedUrl;
-    }
-  }
-  
-  return formattedUrl;
-}
+export {
+  ensureAbsoluteUrl,
+  getYouTubeEmbedUrl,
+  getOptimizedImageUrl,
+  resolveMediaUrl,
+  resolveVideoUrl,
+  isHtmlSharePageUrl,
+  reportMediaLoadWarning,
+};
 
 
 /**

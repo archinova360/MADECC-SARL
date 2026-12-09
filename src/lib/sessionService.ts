@@ -45,13 +45,32 @@ export async function ensureAuthSessionsTable(): Promise<void> {
 }
 
 /**
+ * Checks whether Neon auth_sessions storage is connected and ready for stateless serverless requests.
+ */
+export async function getAuthSessionHealth(): Promise<{
+  databaseConnected: boolean;
+  authSessionsTableReady: boolean;
+}> {
+  if (!pool) {
+    return { databaseConnected: false, authSessionsTableReady: false };
+  }
+  try {
+    await ensureAuthSessionsTable();
+    await pool.query('SELECT 1 FROM auth_sessions LIMIT 1');
+    return { databaseConnected: true, authSessionsTableReady: true };
+  } catch {
+    return { databaseConnected: Boolean(pool), authSessionsTableReady: false };
+  }
+}
+
+/**
  * Creates an authoritative database session in Neon PostgreSQL (with memory mirror)
  */
 export async function createDatabaseSession(
   userId: string,
   email: string,
   role: string = 'admin'
-): Promise<{ sessionToken: string; expiresAt: Date }> {
+): Promise<{ sessionToken: string; expiresAt: Date; persistedInDb: boolean }> {
   const sessionToken = 'MADECC_AUTH_' + crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days validity
   const normalizedEmail = (email || '').toLowerCase().trim();
@@ -64,26 +83,33 @@ export async function createDatabaseSession(
     role: role || 'admin',
     isActive: true,
     expiresAt,
-    createdAt: new Date()
+    createdAt: new Date(),
   });
 
-  try {
-    await ensureAuthSessionsTable();
-    if (db) {
-      await db.insert(authSessions).values({
-        sessionToken,
-        userId: userId || 'admin-madecc-uid',
-        email: normalizedEmail,
-        role: role || 'admin',
-        isActive: true,
-        expiresAt,
-      });
+  let persistedInDb = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await ensureAuthSessionsTable();
+      if (db) {
+        await db.insert(authSessions).values({
+          sessionToken,
+          userId: userId || 'admin-madecc-uid',
+          email: normalizedEmail,
+          role: role || 'admin',
+          isActive: true,
+          expiresAt,
+        });
+        persistedInDb = true;
+      }
+      break;
+    } catch (err) {
+      if (attempt === 1) {
+        console.warn('[DATABASE_SESSION_CREATE_NOTICE] Using memory session fallback:', err);
+      }
     }
-  } catch (err) {
-    console.warn('[DATABASE_SESSION_CREATE_NOTICE] Using memory session fallback:', err);
   }
 
-  return { sessionToken, expiresAt };
+  return { sessionToken, expiresAt, persistedInDb };
 }
 
 /**

@@ -309,6 +309,10 @@ export default function Blog() {
                     referrerPolicy="no-referrer"
                     loading="lazy"
                     decoding="async"
+                    onError={(e) => {
+                      console.warn('[MEDIA_DELIVERY_WARN] (Blog:card) Unreachable:', post.image);
+                      e.currentTarget.style.display = 'none';
+                    }}
                   />
                   <div className="absolute top-3 left-3">
                     <span className="inline-flex items-center gap-1 bg-slate-950/90 backdrop-blur-md text-amber-400 border border-amber-500/30 px-2.5 py-1 rounded-md text-[10px] font-mono font-bold uppercase tracking-wider">
@@ -388,6 +392,10 @@ export default function Blog() {
                 alt={activePost.imageAlt || activePost.title}
                 className="w-full h-full object-cover opacity-85"
                 referrerPolicy="no-referrer"
+                onError={(e) => {
+                  console.warn('[MEDIA_DELIVERY_WARN] (Blog:modal) Unreachable:', activePost.image);
+                  e.currentTarget.style.display = 'none';
+                }}
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#0E0E10] via-slate-950/40 to-transparent" />
               <div className="absolute bottom-6 left-6 right-6 text-white space-y-2">

@@ -228,9 +228,19 @@ export async function publishToYouTube(ctx: YouTubePublishContext): Promise<Soci
     if (uploadLocation && videoAsset.publicUrl) {
       try {
         let videoBuffer: ArrayBuffer | null = null;
+        const appOrigin = (
+          process.env.VITE_PUBLIC_SITE_URL ||
+          process.env.PUBLIC_APP_URL ||
+          process.env.PRODUCTION_URL ||
+          process.env.URL ||
+          process.env.APP_URL ||
+          ((process.env.NODE_ENV === 'production' || Boolean(process.env.NETLIFY))
+            ? 'https://madeccgroup.online'
+            : 'http://localhost:3000')
+        ).replace(/\/+$/, '');
         const fetchTarget = videoAsset.publicUrl.startsWith('http://') || videoAsset.publicUrl.startsWith('https://')
           ? videoAsset.publicUrl
-          : `http://localhost:3000${videoAsset.publicUrl.startsWith('/') ? '' : '/'}${videoAsset.publicUrl}`;
+          : `${appOrigin}${videoAsset.publicUrl.startsWith('/') ? '' : '/'}${videoAsset.publicUrl}`;
 
         const vFetch = await fetch(fetchTarget);
         if (vFetch.ok) {

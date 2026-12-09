@@ -38,6 +38,7 @@ import { useToast } from './Toast.tsx';
 import { useTheme } from '../lib/ThemeContext.tsx';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
+import { getOptimizedImageUrl, reportMediaLoadWarning } from '../lib/mediaUrlResolver.ts';
 import { MarketplaceCustomerPortalModal } from './MarketplaceCustomerPortalModal.tsx';
 
 interface Product {
@@ -704,11 +705,13 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
                   onClick={() => setSelectedProduct(product)}
                 >
                   <img
-                    src={product.coverImage}
+                    src={getOptimizedImageUrl(product.coverImage, 640, 80)}
                     alt={product.title}
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                     onError={(e) => {
-                      (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=800&q=80';
+                      reportMediaLoadWarning('KrrSalesStore:card', product.coverImage);
+                      e.currentTarget.style.display = 'none';
                     }}
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent opacity-80" />
@@ -858,9 +861,14 @@ export const KrrSalesStore: React.FC<KrrSalesStoreProps> = ({ onNavigateToTab })
             <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
               <div className="md:col-span-5">
                 <img
-                  src={selectedProduct.coverImage}
+                  src={getOptimizedImageUrl(selectedProduct.coverImage, 800, 85)}
                   alt={selectedProduct.title}
-                  className="w-full h-80 object-cover rounded-2xl shadow-xl border border-slate-800"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-80 object-cover rounded-2xl shadow-xl border border-slate-800 bg-slate-950"
+                  onError={(e) => {
+                    reportMediaLoadWarning('KrrSalesStore:detail', selectedProduct.coverImage);
+                    e.currentTarget.style.display = 'none';
+                  }}
                 />
                 <div className="mt-4 p-4 rounded-xl bg-slate-950/60 border border-slate-800 text-xs font-mono space-y-1.5 text-slate-400">
                   <div><strong className="text-slate-300">Format:</strong> {selectedProduct.format}</div>

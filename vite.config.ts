@@ -218,7 +218,10 @@ export default defineConfig(() => {
             /^\/llms\.txt$/,
             /^\/ai-catalog\.json$/,
             /^\/\.well-known\//,
-            /^\/uploads\//
+            /^\/uploads\//,
+            /^\/images\//,
+            /^\/assets\//,
+            /\.(?:png|jpe?g|webp|gif|svg|ico|avif|mp4|webm|mov|mp3|wav|pdf|docx?|xlsx?|pptx?|zip|gpg)$/i
           ],
           importScripts: ['/sw-extra.js'],
           runtimeCaching: [

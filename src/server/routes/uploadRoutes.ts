@@ -25,7 +25,9 @@ import {
   verifyUploadedAssetInCloud,
   isInlinePreviewableMime,
   SERVERLESS_PROXY_MAX_BYTES,
+  validateRemoteHttpsUrlForSsrf,
 } from '../storageService.ts';
+import { safeExternalHttpsFetch } from '../integrations/ssrfGuard.ts';
 import { recordUploadRejectionEvent } from '../securityMonitorService.ts';
 import {
   getMediaLibraryStorageOverview,
@@ -44,6 +46,12 @@ import {
   getMadeccMountedVolumeDir,
   StorageQuotaError,
 } from '../mediaStorageQuotaService.ts';
+import {
+  auditAllMediaInventory,
+  verifyMediaInventoryUrls,
+  getMediaAssignmentTargets,
+  assignMediaAssetToContentTarget,
+} from '../mediaHealthService.ts';
 
 // Lightweight sliding-window rate limiter for upload signing / verification
 function createSlidingWindowLimiter(maxRequests: number, windowMs: number, label: string) {
@@ -478,14 +486,58 @@ async function issueUploadTicket(opts: {
 }
 
 export function setupUploadRoutes(app: express.Express) {
-  app.get('/api/resolve-image', (req, res) => {
-    const rawUrl = req.query.url as string;
-    if (!rawUrl) return res.status(400).send('Missing url query parameter');
-    let targetUrl = rawUrl.trim();
-    if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
+  app.get('/api/resolve-image', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) return res.status(400).json({ success: false, error: 'Missing url query parameter' });
+    let targetUrl = rawUrl;
+    if (targetUrl.startsWith('http://')) {
+      targetUrl = 'https://' + targetUrl.slice('http://'.length);
+    } else if (!targetUrl.startsWith('https://')) {
       targetUrl = 'https://' + targetUrl;
     }
-    return res.redirect(targetUrl);
+
+    try {
+      const validated = await validateRemoteHttpsUrlForSsrf(targetUrl);
+      const probed = await safeExternalHttpsFetch(validated.toString(), {
+        method: 'GET',
+        timeoutMs: 6000,
+        maxBytes: 128 * 1024,
+        maxRedirects: 2,
+        headers: {
+          Accept: 'image/*, text/html;q=0.9',
+        },
+      });
+      const contentType = String(probed.headers['content-type'] || '').toLowerCase();
+      if (contentType.startsWith('image/')) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.redirect(probed.finalUrl || validated.toString());
+      }
+      if (contentType.includes('text/html') && probed.bodyText) {
+        const metaMatch =
+          probed.bodyText.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+          probed.bodyText.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i) ||
+          probed.bodyText.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i);
+        const extracted = metaMatch?.[1]?.trim();
+        if (extracted) {
+          const resolvedImageUrl = new URL(extracted, probed.finalUrl || validated.toString()).toString();
+          await validateRemoteHttpsUrlForSsrf(resolvedImageUrl);
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          return res.redirect(resolvedImageUrl);
+        }
+      }
+      return res.status(422).json({
+        success: false,
+        error: 'URL_NOT_DIRECT_IMAGE',
+        contentType: contentType || 'unknown',
+        message: 'Target URL does not serve an image binary or extractable preview image.',
+      });
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        error: 'INVALID_OR_UNREACHABLE_IMAGE_URL',
+        message: err?.message || 'Blocked or unreachable remote image URL.',
+      });
+    }
   });
 
   // Real-time provider capabilities inspection (never fabricates limits or leaks secrets)
@@ -1772,6 +1824,65 @@ export function setupUploadRoutes(app: express.Express) {
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed to load access logs.' });
+    }
+  });
+
+  // Read-only Website & CMS Media Delivery Health audit (never mutates/deletes DB rows)
+  app.get('/api/cms/media/health', requireStaffOrAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const report = await auditAllMediaInventory();
+      return res.json({ success: true, report });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to audit media health.' });
+    }
+  });
+
+  // SSRF-safe live URL probe across inventory URLs (HEAD / Range GET + HTML-page mismatch detection)
+  app.post('/api/cms/media/health/verify', requireStaffOrAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const limit = Number(req.body?.limit || 30);
+      const onlyAtRisk = Boolean(req.body?.onlyAtRisk);
+      const report = await verifyMediaInventoryUrls({ limit, onlyAtRisk });
+      return res.json({ success: true, report });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Live media verification probe failed.' });
+    }
+  });
+
+  // Real existing database assignment targets for uploaded assets (never fabricates records)
+  app.get('/api/cms/media/assignment-targets', requireStaffOrAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const targets = await getMediaAssignmentTargets();
+      return res.json({ success: true, targets });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to load assignment targets.' });
+    }
+  });
+
+  // Assign an uploaded media asset URL to a chosen existing content record
+  app.post('/api/cms/media/assign-target', requireStaffOrAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      const { mediaUrl, mediaId, targetType, targetRecordId, mediaKind } = req.body || {};
+      if (!mediaUrl || !targetType || !targetRecordId) {
+        return res.status(400).json({
+          success: false,
+          error: 'mediaUrl, targetType, and targetRecordId are required.',
+        });
+      }
+      const result = await assignMediaAssetToContentTarget({
+        mediaUrl: String(mediaUrl),
+        mediaId: mediaId ? Number(mediaId) : null,
+        targetType,
+        targetRecordId: Number(targetRecordId),
+        mediaKind,
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err?.message || 'Failed to assign media target.' });
     }
   });
 }

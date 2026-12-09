@@ -15,7 +15,13 @@ import { eq, desc, and } from 'drizzle-orm';
 import { reviewerCredentials } from '../../db/schema.ts';
 import { logAudit } from '../../lib/audit.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
-import { createDatabaseSession, revokeDatabaseSession, validateDatabaseSession } from '../../lib/sessionService.ts';
+import {
+  createDatabaseSession,
+  revokeDatabaseSession,
+  validateDatabaseSession,
+  getAuthSessionHealth,
+} from '../../lib/sessionService.ts';
+import { getFirebaseAdminStatus } from '../../lib/firebase-admin.ts';
 import { recordAuthSecurityEvent } from '../securityMonitorService.ts';
 import {
   PRIMARY_ADMIN_EMAIL,
@@ -269,6 +275,204 @@ export function setupAuthRoutes(app: express.Express) {
       provider: 'google.com',
       adminKeyEnabled: Boolean(getConfiguredAdminAccessKey()),
     });
+  });
+
+  // Strictly non-secret authentication diagnostics for production troubleshooting (Netlify / Vercel / cPanel)
+  app.get('/api/auth/diagnostics', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const [fbStatus, dbHealth] = await Promise.all([
+        Promise.resolve(getFirebaseAdminStatus()),
+        getAuthSessionHealth(),
+      ]);
+      const requestHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      res.json({
+        success: true,
+        firebaseProjectId: fbStatus.projectId,
+        adminSdkInitialized: fbStatus.initialized,
+        hasServiceAccountCredentials: fbStatus.hasServiceAccountCredentials,
+        googleAuthEnabled: true,
+        adminKeyEnabled: Boolean(getConfiguredAdminAccessKey()),
+        databaseConnected: dbHealth.databaseConnected,
+        authSessionsTableReady: dbHealth.authSessionsTableReady,
+        requestHost,
+        isHttpsRequest: isHttpsRequest(req),
+        authorizedDomainHint: requestHost
+          ? `Verify "${requestHost.split(':')[0]}" is added in Firebase Console → Authentication → Settings → Authorized domains.`
+          : 'Verify your production hostname is added in Firebase Console Authorized domains.',
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || 'Unable to inspect authentication diagnostics.',
+      });
+    }
+  });
+
+  // Unified Verified Firebase Admin/Staff Login (supports Google OAuth and verified Email/Password ID tokens)
+  app.post('/api/auth/firebase-admin-login', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    try {
+      let idToken = '';
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        idToken = authHeader.slice('Bearer '.length).trim();
+      } else if (typeof req.body?.idToken === 'string') {
+        idToken = req.body.idToken.trim();
+      }
+
+      if (!idToken || idToken.length > 8192 || !JWT_SHAPE_REGEX.test(idToken)) {
+        return res.status(400).json({
+          success: false,
+          code: 'MISSING_ID_TOKEN',
+          error: 'A valid Firebase authentication token is required.',
+        });
+      }
+
+      const { adminAuth } = await import('../../lib/firebase-admin.ts');
+      let decodedToken: any;
+      try {
+        decodedToken = await adminAuth.verifyIdToken(idToken);
+      } catch (verifyErr: any) {
+        const errCode = typeof verifyErr?.code === 'string' ? verifyErr.code : 'invalid-token';
+        void recordAuthSecurityEvent(req, {
+          eventCategory: 'AUTH_FAILURE',
+          threatType: 'INVALID_FIREBASE_ID_TOKEN',
+          httpStatus: 401,
+          reason: `Firebase ID token verification rejected (${errCode})`,
+        });
+        return res.status(401).json({
+          success: false,
+          code: errCode === 'auth/id-token-expired' ? 'TOKEN_EXPIRED' : 'INVALID_FIREBASE_TOKEN',
+          error:
+            errCode === 'auth/id-token-expired'
+              ? 'Your sign-in token expired. Please authenticate again.'
+              : 'Authentication token could not be verified. Check Firebase project alignment.',
+        });
+      }
+
+      const signInProvider = String(decodedToken?.firebase?.sign_in_provider || '');
+      if (signInProvider !== 'google.com' && signInProvider !== 'password') {
+        return res.status(403).json({
+          success: false,
+          code: 'UNSUPPORTED_AUTH_PROVIDER',
+          error: `Sign-in provider "${signInProvider || 'unknown'}" is not permitted for admin access.`,
+        });
+      }
+
+      const normalizedEmail =
+        typeof decodedToken.email === 'string' ? decodedToken.email.toLowerCase().trim() : '';
+      const emailVerified = decodedToken.email_verified === true;
+
+      if (!normalizedEmail) {
+        return res.status(403).json({
+          success: false,
+          code: 'EMAIL_REQUIRED',
+          error: 'Authenticated account is missing an email address.',
+        });
+      }
+      if (!emailVerified) {
+        return res.status(403).json({
+          success: false,
+          code: 'EMAIL_NOT_VERIFIED',
+          error: 'Please verify your email address in Firebase Authentication or sign in using Google OAuth.',
+        });
+      }
+
+      const authz = await resolveAuthorizedLoginEmail(normalizedEmail);
+      if (!authz.authorized) {
+        let denialMessage = `Access denied for ${normalizedEmail}. This account is not authorized to sign in. Please contact the administrator to request staff access.`;
+        if (authz.reason === 'SUSPENDED') {
+          denialMessage = `Access denied for ${normalizedEmail}. Your staff login access has been suspended by the administrator.`;
+        } else if (authz.reason === 'EXPIRED') {
+          denialMessage = `Access denied for ${normalizedEmail}. Your assigned staff login access has expired.`;
+        }
+        void recordAuthSecurityEvent(req, {
+          eventCategory: 'RBAC_DENIED',
+          threatType: 'FIREBASE_ADMIN_DENIED',
+          httpStatus: 403,
+          actorEmail: normalizedEmail,
+          actorUserId: decodedToken.uid,
+          reason: `Rejected Firebase login for ${normalizedEmail} (reason: ${authz.reason || 'NOT_ASSIGNED'})`,
+        });
+        return res.status(403).json({
+          success: false,
+          code: authz.reason || 'ADMIN_ACCESS_DENIED',
+          email: normalizedEmail,
+          error: denialMessage,
+        });
+      }
+
+      const displayName =
+        (!authz.isPrimaryAdmin && authz.fullName) ||
+        (typeof decodedToken.name === 'string' && decodedToken.name.trim()) ||
+        normalizedEmail.split('@')[0] ||
+        (authz.isPrimaryAdmin ? 'MADECC Administrator' : 'MADECC Staff');
+
+      const dbUser = await getOrCreateUser(
+        decodedToken.uid,
+        normalizedEmail,
+        displayName,
+        authz.isPrimaryAdmin
+          ? { emailVerified: true }
+          : {
+              emailVerified: true,
+              assignedRole: authz.role as 'staff' | 'social_media_reviewer',
+              assignedAdminRole: authz.adminRole,
+            }
+      );
+
+      const allowedRoles = authz.isPrimaryAdmin ? ['admin'] : ['staff', 'social_media_reviewer'];
+      if (!dbUser || !allowedRoles.includes(dbUser.role)) {
+        return res.status(403).json({
+          success: false,
+          code: 'ADMIN_ACCESS_DENIED',
+          error: 'Access denied. Only authorized administrator and admin-assigned staff accounts may sign in.',
+        });
+      }
+
+      if (!authz.isPrimaryAdmin) {
+        await touchAuthorizedStaffLastLogin(normalizedEmail);
+      }
+
+      const { sessionToken, expiresAt, persistedInDb } = await createDatabaseSession(
+        dbUser.uid || decodedToken.uid,
+        normalizedEmail,
+        dbUser.role
+      );
+
+      try {
+        await logAudit(
+          dbUser.uid || decodedToken.uid,
+          normalizedEmail,
+          authz.isPrimaryAdmin ? 'ADMIN_FIREBASE_LOGIN' : 'STAFF_FIREBASE_LOGIN',
+          `Verified Firebase login (${signInProvider}) succeeded for ${normalizedEmail} (role: ${dbUser.role}, persisted=${persistedInDb})`
+        );
+      } catch (auditErr) {
+        console.warn('[FIREBASE_LOGIN_AUDIT_NOTICE]', auditErr);
+      }
+
+      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+      res.cookie('madecc_auth_session', sessionToken, getSessionCookieOptions(req, sevenDaysMs));
+
+      return res.json({
+        success: true,
+        provider: signInProvider,
+        emailVerified: true,
+        isPrimaryAdmin: authz.isPrimaryAdmin,
+        persistedInDb,
+        expiresAt: expiresAt.toISOString(),
+        token: sessionToken,
+        user: dbUser,
+      });
+    } catch (err: any) {
+      console.error('[FIREBASE_ADMIN_LOGIN_ERROR]', err);
+      return res.status(500).json({
+        success: false,
+        code: 'FIREBASE_AUTH_SERVER_ERROR',
+        error: 'Unable to complete sign-in right now. Please try again.',
+      });
+    }
   });
 
   // Production-Ready Admin Google Login Endpoint

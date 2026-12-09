@@ -153,14 +153,58 @@ export interface GoogleAdminLoginResult {
   emailVerified: boolean;
 }
 
+export interface AuthDiagnosticsSnapshot {
+  firebaseProjectId: string;
+  adminSdkInitialized: boolean;
+  hasServiceAccountCredentials: boolean;
+  googleAuthEnabled: boolean;
+  adminKeyEnabled: boolean;
+  databaseConnected: boolean;
+  authSessionsTableReady: boolean;
+  requestHost: string;
+  isHttpsRequest: boolean;
+  authorizedDomainHint: string;
+}
+
+const GOOGLE_REDIRECT_PENDING_KEY = 'madecc_google_redirect_pending';
+
+function createTaggedAuthError(
+  message: string,
+  extra?: { code?: string; status?: number; canFallbackRedirect?: boolean }
+): Error & { code?: string; status?: number; canFallbackRedirect?: boolean } {
+  const err = new Error(message) as Error & {
+    code?: string;
+    status?: number;
+    canFallbackRedirect?: boolean;
+  };
+  if (extra?.code) err.code = extra.code;
+  if (typeof extra?.status === 'number') err.status = extra.status;
+  if (extra?.canFallbackRedirect) err.canFallbackRedirect = true;
+  return err;
+}
+
+export async function fetchAuthDiagnostics(): Promise<AuthDiagnosticsSnapshot | null> {
+  try {
+    const res = await fetch('/api/auth/diagnostics', {
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    const data = await parseJsonSafely(res);
+    return res.ok && data?.success ? (data as AuthDiagnosticsSnapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Exchanges a verified Firebase Google ID token for an authoritative server-side
- * Neon PostgreSQL session + HttpOnly/Secure/SameSite=None/Partitioned cookie.
+ * Exchanges a verified Firebase ID token (Google OAuth or verified Email/Password)
+ * for an authoritative server-side Neon PostgreSQL session + HttpOnly/Secure/SameSite=None/Partitioned cookie.
  */
 export async function exchangeGoogleIdTokenForAdminSession(
-  idToken: string
+  idToken: string,
+  endpoint: '/api/auth/google-admin-login' | '/api/auth/firebase-admin-login' = '/api/auth/firebase-admin-login'
 ): Promise<GoogleAdminLoginResult> {
-  const response = await fetch('/api/auth/google-admin-login', {
+  const response = await fetch(endpoint, {
     method: 'POST',
     credentials: 'include',
     headers: {
@@ -174,22 +218,22 @@ export async function exchangeGoogleIdTokenForAdminSession(
   const data = await parseJsonSafely(response);
   if (!data) {
     if (response.status === 502 || response.status === 503 || response.status === 504) {
-      throw new Error(
-        'Authentication server is temporarily unavailable. Please wait a moment and try again.'
+      throw createTaggedAuthError(
+        'Authentication server is temporarily unavailable. Please wait a moment and try again.',
+        { status: response.status, code: 'AUTH_SERVER_UNAVAILABLE' }
       );
     }
-    throw new Error(
-      `Unexpected authentication response (HTTP ${response.status}). Please refresh and try again.`
+    throw createTaggedAuthError(
+      `Unexpected authentication response (HTTP ${response.status}). Please refresh and try again.`,
+      { status: response.status, code: 'UNEXPECTED_AUTH_RESPONSE' }
     );
   }
 
   if (!response.ok || !data.success || !data.user) {
-    const err = new Error(
-      data.error || 'Could not verify your Google account with the server.'
-    ) as Error & { code?: string; status?: number };
-    err.code = data.code;
-    err.status = response.status;
-    throw err;
+    throw createTaggedAuthError(
+      data.error || 'Could not verify your account with the server.',
+      { code: data.code, status: response.status }
+    );
   }
 
   if (data.token) {
@@ -206,29 +250,149 @@ export async function exchangeGoogleIdTokenForAdminSession(
 }
 
 /**
- * Initiates genuine Google OAuth popup authentication via Firebase Auth and
- * verifies the resulting ID token cryptographically on the server.
+ * Initiates Google OAuth via Firebase Auth popup (or redirect fallback for mobile/iframe/popup-blocked browsers)
+ * and exchanges the resulting ID token for an authoritative Neon DB session cookie.
  */
-export async function signInWithGoogleAdmin(): Promise<GoogleAdminLoginResult> {
-  const [firebaseAuth, provider, { signInWithPopup, signOut }] = await Promise.all([
+export async function signInWithGoogleAdmin(options?: {
+  useRedirect?: boolean;
+}): Promise<GoogleAdminLoginResult> {
+  const [firebaseAuth, provider, { signInWithPopup, signInWithRedirect, signOut }] = await Promise.all([
     getFirebaseAuth(),
     getGoogleAuthProvider(),
     import('firebase/auth'),
   ]);
 
+  if (options?.useRedirect) {
+    try {
+      window.sessionStorage?.setItem(GOOGLE_REDIRECT_PENDING_KEY, '1');
+    } catch {}
+    await signInWithRedirect(firebaseAuth, provider);
+    // Browser will navigate away; return never-resolving promise cleanly if synchronous continuation occurs
+    return new Promise(() => {});
+  }
+
   let cred;
   try {
     cred = await signInWithPopup(firebaseAuth, provider);
   } catch (popupErr: any) {
-    throw new Error(formatFirebaseAuthError(popupErr));
+    const rawCode = typeof popupErr?.code === 'string' ? popupErr.code : '';
+    const isPopupIssue =
+      rawCode === 'auth/popup-blocked' ||
+      rawCode === 'auth/cancelled-popup-request' ||
+      rawCode === 'auth/internal-error' ||
+      rawCode === 'auth/operation-not-supported-in-this-environment';
+    throw createTaggedAuthError(formatFirebaseAuthError(popupErr), {
+      code: rawCode || undefined,
+      canFallbackRedirect: isPopupIssue,
+    });
   }
 
   try {
     const idToken = await cred.user.getIdToken(true);
-    return await exchangeGoogleIdTokenForAdminSession(idToken);
+    return await exchangeGoogleIdTokenForAdminSession(idToken, '/api/auth/google-admin-login');
   } catch (verifyErr: any) {
-    // If the authenticated Google account lacks admin privileges or fails verification,
-    // sign out immediately so the user can cleanly pick the authorized admin Google account.
+    if (verifyErr?.status === 403 || verifyErr?.code === 'ADMIN_ACCESS_DENIED') {
+      setStoredAuthToken(null);
+      setFirebaseSessionHint(false);
+      await signOut(firebaseAuth).catch(() => {});
+    }
+    throw verifyErr;
+  }
+}
+
+/**
+ * Completes a pending Google signInWithRedirect() flow on page load (Netlify mobile / popup-blocked fallback).
+ */
+export async function completeGoogleRedirectSignIn(): Promise<{
+  result: GoogleAdminLoginResult | null;
+  error?: { message: string; code?: string } | null;
+}> {
+  let hasPendingRedirect = false;
+  try {
+    hasPendingRedirect = window.sessionStorage?.getItem(GOOGLE_REDIRECT_PENDING_KEY) === '1';
+  } catch {}
+
+  if (!hasPendingRedirect && !hasStoredFirebaseUserHint()) {
+    return { result: null, error: null };
+  }
+
+  try {
+    const [firebaseAuth, { getRedirectResult, signOut }] = await Promise.all([
+      getFirebaseAuth(),
+      import('firebase/auth'),
+    ]);
+    const cred = await getRedirectResult(firebaseAuth);
+    try {
+      window.sessionStorage?.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    } catch {}
+    if (!cred?.user) {
+      return { result: null, error: null };
+    }
+    try {
+      const idToken = await cred.user.getIdToken(true);
+      const result = await exchangeGoogleIdTokenForAdminSession(idToken, '/api/auth/firebase-admin-login');
+      return { result, error: null };
+    } catch (verifyErr: any) {
+      if (verifyErr?.status === 403 || verifyErr?.code === 'ADMIN_ACCESS_DENIED') {
+        setStoredAuthToken(null);
+        setFirebaseSessionHint(false);
+        await signOut(firebaseAuth).catch(() => {});
+      }
+      return {
+        result: null,
+        error: {
+          message: verifyErr?.message || 'Google redirect verification failed.',
+          code: verifyErr?.code,
+        },
+      };
+    }
+  } catch (err: any) {
+    try {
+      window.sessionStorage?.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    } catch {}
+    return {
+      result: null,
+      error: {
+        message: formatFirebaseAuthError(err),
+        code: typeof err?.code === 'string' ? err.code : undefined,
+      },
+    };
+  }
+}
+
+/**
+ * Signs in with Firebase Email & Password and mints an authoritative Neon DB HttpOnly session cookie.
+ */
+export async function signInWithEmailAdmin(
+  email: string,
+  password: string
+): Promise<GoogleAdminLoginResult> {
+  const [firebaseAuth, { signInWithEmailAndPassword, signOut }] = await Promise.all([
+    getFirebaseAuth(),
+    import('firebase/auth'),
+  ]);
+
+  let cred;
+  try {
+    cred = await signInWithEmailAndPassword(firebaseAuth, email, password);
+  } catch (fbErr: any) {
+    const code = typeof fbErr?.code === 'string' ? fbErr.code : '';
+    let msg = formatFirebaseAuthError(fbErr);
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found' ||
+      code === 'auth/invalid-email'
+    ) {
+      msg = 'Invalid email address or password. Verify your Firebase account credentials or use Continue with Google.';
+    }
+    throw createTaggedAuthError(msg, { code: code || undefined });
+  }
+
+  try {
+    const idToken = await cred.user.getIdToken(true);
+    return await exchangeGoogleIdTokenForAdminSession(idToken, '/api/auth/firebase-admin-login');
+  } catch (verifyErr: any) {
     if (verifyErr?.status === 403 || verifyErr?.code === 'ADMIN_ACCESS_DENIED') {
       setStoredAuthToken(null);
       setFirebaseSessionHint(false);

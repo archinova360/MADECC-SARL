@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { PageSection } from '../../types.ts';
 import { useTheme } from '../../lib/ThemeContext.tsx';
+import { getOptimizedImageUrl, resolveVideoUrl, reportMediaLoadWarning } from '../../lib/mediaUrlResolver.ts';
 
 /**
  * Strips potentially unsafe script/event tags while preserving formatted HTML from CMS Rich Text Editor.
@@ -28,6 +29,7 @@ export const CmsCustomSections: React.FC<CmsCustomSectionsProps> = ({
 }) => {
   const { theme } = useTheme();
   const isLight = theme === 'light';
+  const [failedSections, setFailedSections] = useState<Record<string, boolean>>({});
 
   if (!Array.isArray(sections) || sections.length === 0) return null;
 
@@ -98,21 +100,30 @@ export const CmsCustomSections: React.FC<CmsCustomSectionsProps> = ({
                   )}
                 </div>
 
-                {sec.mediaUrl && (
+                {sec.mediaUrl && !failedSections[sec.id || `cms-custom-${idx}`] && (
                   <div className="lg:col-span-5">
                     <figure className={`rounded-2xl overflow-hidden border ${isLight ? 'border-slate-200 bg-slate-50' : 'border-slate-800 bg-slate-900'}`}>
                       {isVideoMedia ? (
                         <video
-                          src={sec.mediaUrl}
+                          src={resolveVideoUrl(sec.mediaUrl)}
                           controls
                           className="w-full h-auto max-h-[380px] object-cover"
+                          onError={() => {
+                            reportMediaLoadWarning('CmsCustomSections:video', sec.mediaUrl);
+                            setFailedSections((prev) => ({ ...prev, [sec.id || `cms-custom-${idx}`]: true }));
+                          }}
                         />
                       ) : (
                         <img
-                          src={sec.mediaUrl}
+                          src={getOptimizedImageUrl(sec.mediaUrl, 1000, 80)}
                           alt={sec.imageAlt || sec.title || 'MADECC Group Media'}
                           loading="lazy"
+                          referrerPolicy="no-referrer"
                           className="w-full h-auto max-h-[380px] object-cover"
+                          onError={() => {
+                            reportMediaLoadWarning('CmsCustomSections:image', sec.mediaUrl);
+                            setFailedSections((prev) => ({ ...prev, [sec.id || `cms-custom-${idx}`]: true }));
+                          }}
                         />
                       )}
                       {sec.caption && (

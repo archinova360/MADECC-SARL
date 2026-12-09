@@ -193,6 +193,9 @@ export function getAppBaseUrl(req?: Request, forceProduction?: boolean): string 
     return `${protocol}://${host}`;
   }
 
+  if (process.env.NODE_ENV === 'production' || Boolean(process.env.NETLIFY)) {
+    return 'https://madeccgroup.online';
+  }
   return 'http://localhost:3000';
 }
 
@@ -2793,9 +2796,10 @@ async function publishToYouTube(
       const uploadLocation = initUploadRes.headers.get('location');
       if (uploadLocation && resolvedMediaUrl) {
         try {
+          const mediaBaseOrigin = getAppBaseUrl();
           const fetchTarget = resolvedMediaUrl.startsWith('http')
             ? resolvedMediaUrl
-            : `http://localhost:3000${resolvedMediaUrl.startsWith('/') ? '' : '/'}${resolvedMediaUrl}`;
+            : `${mediaBaseOrigin}${resolvedMediaUrl.startsWith('/') ? '' : '/'}${resolvedMediaUrl}`;
 
           const vFetch = await fetch(fetchTarget);
           if (vFetch.ok) {

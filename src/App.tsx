@@ -945,14 +945,16 @@ export default function App() {
     }
   }, []);
 
-  // Sync backend session (via HttpOnly secure cookies) and optional Firebase authentication cleanly without 401 console errors
+  // Sync backend session (via HttpOnly secure cookies), pending Google redirect flows, and Firebase auth cleanly
   useEffect(() => {
     let active = true;
     setLoadingAuth(true);
 
     // 1. Check backend session silently via HttpOnly cookie (/api/auth/session always returns 200 OK)
     let hasFirebaseHint = false;
+    let hasPendingRedirect = false;
     try {
+      hasPendingRedirect = sessionStorage.getItem('madecc_google_redirect_pending') === '1';
       if (localStorage.getItem('madecc_fb_session_hint') === '1') {
         hasFirebaseHint = true;
       } else {
@@ -986,17 +988,38 @@ export default function App() {
         console.warn('Session check notice:', err);
       })
       .finally(() => {
-        if (active) setLoadingAuth(false);
+        if (active && !hasPendingRedirect) setLoadingAuth(false);
       });
+
+    // Complete pending signInWithRedirect() Google flow if returning from mobile/popup-blocked redirect
+    if (hasPendingRedirect) {
+      import('./lib/firebase.ts')
+        .then(({ completeGoogleRedirectSignIn }) => completeGoogleRedirectSignIn())
+        .then((res) => {
+          if (!active) return;
+          if (res.result?.user) {
+            sessionResolved = true;
+            setDbUser(res.result.user);
+          } else if (res.error?.message) {
+            try {
+              sessionStorage.setItem('madecc_last_auth_error', res.error.message);
+            } catch {}
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setLoadingAuth(false);
+        });
+    }
 
     // Fallback safety timer: ensure loadingAuth resolves quickly even on slow connections
     const fallbackTimer = setTimeout(() => {
       if (active) setLoadingAuth(false);
-    }, 1200);
+    }, 1500);
 
     // 2. Dynamically load Firebase Auth SDK only if user has an active Firebase/Google sign-in hint
     let unsubscribe = () => {};
-    if (hasFirebaseHint) {
+    if (hasFirebaseHint || hasPendingRedirect) {
       Promise.all([import('./lib/firebase.ts'), import('firebase/auth')])
         .then(async ([{ getFirebaseAuth, exchangeGoogleIdTokenForAdminSession, setFirebaseSessionHint }, { onAuthStateChanged }]) => {
           if (!active) return;
@@ -1011,22 +1034,17 @@ export default function App() {
                     (p) => p?.providerId === 'google.com'
                   );
                   const token = await firebaseUser.getIdToken();
-                  if (isGoogleUser) {
-                    const result = await exchangeGoogleIdTokenForAdminSession(token);
+                  if (isGoogleUser && !sessionResolved) {
+                    const result = await exchangeGoogleIdTokenForAdminSession(token, '/api/auth/google-admin-login');
                     if (active && result?.user) {
                       sessionResolved = true;
                       setDbUser(result.user);
                     }
                   } else if (!sessionResolved) {
-                    const response = await fetch('/api/auth/me', {
-                      credentials: 'include',
-                      headers: { Authorization: `Bearer ${token}` },
-                    });
-                    if (response.ok) {
-                      const data = await response.json();
-                      if (active && data.user) {
-                        setDbUser(data.user);
-                      }
+                    const result = await exchangeGoogleIdTokenForAdminSession(token, '/api/auth/firebase-admin-login');
+                    if (active && result?.user) {
+                      sessionResolved = true;
+                      setDbUser(result.user);
                     }
                   }
                 } catch (error) {

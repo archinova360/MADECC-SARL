@@ -36,6 +36,7 @@ import {
   Archive,
   KeyRound,
   Activity,
+  ExternalLink,
 } from 'lucide-react';
 import { MediaItem } from '../types.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
@@ -53,6 +54,10 @@ import {
   saveMediaBackupSchedule,
   verifyMediaAssetChecksum,
   createPrivateMediaSignedUrl,
+  fetchMediaHealthReport,
+  verifyMediaHealthUrls,
+  fetchMediaAssignmentTargets,
+  assignMediaToContentTarget,
   isPreviewableClientMedia,
   formatBytes,
   formatEta,
@@ -62,6 +67,8 @@ import {
   DirectUploadResult,
   UploadCapabilities,
   MediaStorageOverviewData,
+  MediaHealthReportData,
+  MediaAssignmentTargetGroup,
 } from '../lib/directMediaUpload.ts';
 
 interface CmsMediaLibraryProps {
@@ -91,6 +98,7 @@ export default function CmsMediaLibrary({
     id: string;
     file: File;
     title: string;
+    relativeSubfolder?: string;
     previewUrl: string | null;
     kind: 'image' | 'video' | 'audio' | 'document';
     status: 'queued' | 'uploading' | 'paused' | 'verifying' | 'completed' | 'error' | 'cancelled';
@@ -146,6 +154,25 @@ export default function CmsMediaLibrary({
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [uploadAbortController, setUploadAbortController] = useState<AbortController | null>(null);
   const [uploadError, setUploadError] = useState('');
+
+  // Library View Tabs + Media Health Console + Device Directory & Explicit Content Assignment State
+  const [libraryViewTab, setLibraryViewTab] = useState<'assets' | 'health' | 'storage'>('assets');
+  const [healthReport, setHealthReport] = useState<MediaHealthReportData | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthProbing, setHealthProbing] = useState(false);
+  const [healthFilter, setHealthFilter] = useState<'all' | 'at_risk' | 'live_broken' | 'ok'>('all');
+  const [assignmentTargets, setAssignmentTargets] = useState<MediaAssignmentTargetGroup[]>([]);
+  const [assignmentLoading, setAssignmentLoading] = useState(false);
+  const [assignTargetType, setAssignTargetType] = useState<string>('none');
+  const [assignTargetRecordId, setAssignTargetRecordId] = useState<string>('');
+  const [directoryImportStats, setDirectoryImportStats] = useState<{
+    folderName: string;
+    accepted: number;
+    skippedUnsupported: number;
+  } | null>(null);
+  const directoryInputRef = useRef<HTMLInputElement | null>(null);
+  const supportsDirectoryPickerApi =
+    typeof window !== 'undefined' && typeof (window as any).showDirectoryPicker === 'function';
 
   // Per-item pause/abort runtime refs so pause/resume works reliably without stale closures
   const itemControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -357,10 +384,59 @@ export default function CmsMediaLibrary({
     }
   };
 
+  const loadMediaHealth = async () => {
+    if (isPickerMode) return;
+    setHealthLoading(true);
+    try {
+      const token = await getAuthToken();
+      const report = await fetchMediaHealthReport({ authToken: token });
+      if (report) setHealthReport(report);
+    } finally {
+      setHealthLoading(false);
+    }
+  };
+
+  const handleRunLiveMediaVerification = async (onlyAtRisk = false) => {
+    setHealthProbing(true);
+    try {
+      const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
+      const report = await verifyMediaHealthUrls({
+        limit: 40,
+        onlyAtRisk,
+        authToken: token,
+        csrfHeaders: csrf,
+      });
+      if (report) {
+        setHealthReport(report);
+        showNotice(
+          report.summary.liveVerifiedBrokenCount > 0 ? 'error' : 'success',
+          `Live probe complete: ${report.summary.liveVerifiedOkCount} reachable, ${report.summary.liveVerifiedBrokenCount} issue(s) flagged.`
+        );
+      } else {
+        showNotice('error', 'Could not run live URL verification probe.');
+      }
+    } finally {
+      setHealthProbing(false);
+    }
+  };
+
+  const loadAssignmentTargets = async () => {
+    setAssignmentLoading(true);
+    try {
+      const token = await getAuthToken();
+      const targets = await fetchMediaAssignmentTargets({ authToken: token });
+      setAssignmentTargets(targets);
+    } finally {
+      setAssignmentLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadCapabilities(false);
     if (!isPickerMode) {
       loadStorageOverview(false);
+      loadMediaHealth();
     }
     return () => {
       previewUrlsRef.current.forEach((u) => {
@@ -371,6 +447,12 @@ export default function CmsMediaLibrary({
       previewUrlsRef.current = [];
     };
   }, []);
+
+  useEffect(() => {
+    if (showUploadModal && assignmentTargets.length === 0) {
+      void loadAssignmentTargets();
+    }
+  }, [showUploadModal]);
 
   const showNotice = (type: 'success' | 'error', text: string) => {
     setStatusNotice({ type, text });
@@ -414,11 +496,63 @@ export default function CmsMediaLibrary({
     uploadUrlDirect.endsWith('.webm') ||
     uploadFolder === 'Videos';
 
-  const enqueueFiles = (fileList: FileList | File[]) => {
-    const incoming = Array.from(fileList || []);
-    if (incoming.length === 0) return;
+  const isSafeUploadExtension = (filename: string): boolean => {
+    const extMatch = filename.toLowerCase().match(/\.([a-z0-9]{1,8})$/);
+    if (!extMatch) return false;
+    const ext = `.${extMatch[1]}`;
+    const blocked = /\.(exe|dll|bat|cmd|sh|ps1|vbs|js|mjs|cjs|php|py|rb|pl|cgi|jar|msi|scr|com|pif|hta|html|htm)$/i;
+    if (blocked.test(ext)) return false;
+    return SAFE_ADMIN_ALL_ACCEPT.toLowerCase().includes(ext);
+  };
 
-    const newItems: QueuedUploadItem[] = incoming.map((file) => {
+  const sanitizeSubfolderTag = (rawPath: string): string | undefined => {
+    const clean = rawPath
+      .replace(/^[A-Za-z]:[\\/]+/, '')
+      .replace(/^\/+/, '')
+      .replace(/\\/g, '/')
+      .split('/')
+      .slice(0, -1)
+      .filter((seg) => seg && seg !== '.' && seg !== '..')
+      .slice(-2)
+      .join('/');
+    return clean ? clean.slice(0, 80) : undefined;
+  };
+
+  const enqueueFiles = (
+    fileList: FileList | File[],
+    options?: { subfolderMap?: Map<File, string>; sourceFolderName?: string }
+  ) => {
+    const incomingAll = Array.from(fileList || []);
+    if (incomingAll.length === 0) return;
+
+    const accepted: File[] = [];
+    let skipped = 0;
+    for (const f of incomingAll) {
+      if (f.name.startsWith('.')) {
+        skipped++;
+        continue;
+      }
+      if (options?.sourceFolderName && !isSafeUploadExtension(f.name) && !f.type.startsWith('image/') && !f.type.startsWith('video/')) {
+        skipped++;
+        continue;
+      }
+      accepted.push(f);
+    }
+
+    if (options?.sourceFolderName) {
+      setDirectoryImportStats({
+        folderName: options.sourceFolderName,
+        accepted: accepted.length,
+        skippedUnsupported: skipped,
+      });
+    }
+
+    if (accepted.length === 0) {
+      setUploadError('No supported media/document files were found in the selected directory.');
+      return;
+    }
+
+    const newItems: QueuedUploadItem[] = accepted.map((file) => {
       const isVid = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(file.name);
       const isAud = file.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(file.name);
       const isImg =
@@ -433,11 +567,14 @@ export default function CmsMediaLibrary({
         mediaList.find(
           (m) => m.filename === file.name && Number(m.fileSize || 0) === file.size && m.status === 'ACTIVE'
         ) || null;
+      const relFromWebkit = (file as any).webkitRelativePath ? sanitizeSubfolderTag(String((file as any).webkitRelativePath)) : undefined;
+      const relativeSubfolder = options?.subfolderMap?.get(file) || relFromWebkit;
 
       return {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         file,
         title: file.name.replace(/\.[^/.]+$/, ''),
+        relativeSubfolder,
         previewUrl,
         kind: isVid ? 'video' : isAud ? 'audio' : isImg ? 'image' : 'document',
         status: 'queued',
@@ -445,7 +582,11 @@ export default function CmsMediaLibrary({
         loadedBytes: 0,
         speedBytesPerSec: 0,
         etaSeconds: null,
-        stageLabel: duplicateMatch ? 'Duplicate detected in library (ready to upload copy or remove)' : 'Queued',
+        stageLabel: duplicateMatch
+          ? 'Duplicate detected in library (ready to upload copy or remove)'
+          : relativeSubfolder
+            ? `Queued (${relativeSubfolder})`
+            : 'Queued',
         duplicateMatch,
       };
     });
@@ -458,6 +599,56 @@ export default function CmsMediaLibrary({
       return merged;
     });
     setUploadError('');
+  };
+
+  const handleSelectDeviceDirectory = async () => {
+    const showDirPicker = typeof window !== 'undefined' ? (window as any).showDirectoryPicker : null;
+    if (typeof showDirPicker === 'function') {
+      try {
+        const rootHandle = await showDirPicker({ mode: 'read' });
+        const collected: File[] = [];
+        const subfolderMap = new Map<File, string>();
+
+        const walkDir = async (dirHandle: any, relParts: string[], depth = 0) => {
+          if (depth > 5 || collected.length >= 200) return;
+          for await (const entry of dirHandle.values()) {
+            if (collected.length >= 200) break;
+            if (entry.kind === 'file') {
+              try {
+                const file = await entry.getFile();
+                if (relParts.length > 0) {
+                  subfolderMap.set(file, relParts.slice(0, 2).join('/'));
+                }
+                collected.push(file);
+              } catch {}
+            } else if (entry.kind === 'directory' && !String(entry.name || '').startsWith('.')) {
+              await walkDir(entry, [...relParts, entry.name], depth + 1);
+            }
+          }
+        };
+
+        await walkDir(rootHandle, [String(rootHandle.name || 'Imported')], 0);
+        enqueueFiles(collected, {
+          subfolderMap,
+          sourceFolderName: String(rootHandle.name || 'Selected Folder'),
+        });
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        // Fall through cleanly to <input webkitdirectory> fallback
+      }
+    }
+    directoryInputRef.current?.click();
+  };
+
+  const pauseOrResumeAllActive = (mode: 'pause' | 'resume') => {
+    uploadQueue.forEach((item) => {
+      if (mode === 'pause' && item.status === 'uploading') {
+        togglePauseQueueItem(item.id);
+      } else if (mode === 'resume' && item.status === 'paused') {
+        togglePauseQueueItem(item.id);
+      }
+    });
   };
 
   const removeQueueItem = (itemId: string) => {
@@ -631,7 +822,10 @@ export default function CmsMediaLibrary({
         )
       );
 
-      const tagsArray = uploadTags.split(',').map((t) => t.trim()).filter(Boolean);
+      const baseTags = uploadTags.split(',').map((t) => t.trim()).filter(Boolean);
+      const tagsArray = item.relativeSubfolder && !baseTags.includes(item.relativeSubfolder)
+        ? [...baseTags, item.relativeSubfolder]
+        : baseTags;
       const regData = await cmsFetch('/api/cms/media', {
         method: 'POST',
         body: JSON.stringify({
@@ -671,6 +865,18 @@ export default function CmsMediaLibrary({
 
       if (!regData.success) {
         throw new Error(regData.error || 'Failed to register media in database');
+      }
+
+      if (assignTargetType !== 'none' && assignTargetRecordId) {
+        await assignMediaToContentTarget({
+          mediaUrl: directRes.url,
+          mediaId: regData.media?.id || null,
+          targetType: assignTargetType as MediaAssignmentTargetGroup['targetType'],
+          targetRecordId: Number(assignTargetRecordId),
+          mediaKind: finalFileType,
+          authToken,
+          csrfHeaders: csrf,
+        }).catch(() => null);
       }
 
       setUploadQueue((prev) =>
@@ -756,6 +962,9 @@ export default function CmsMediaLibrary({
     setUploadError('');
     setUploadProgress(0);
     setUploadStatusLabel('');
+    setAssignTargetType('none');
+    setAssignTargetRecordId('');
+    setDirectoryImportStats(null);
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
@@ -770,6 +979,10 @@ export default function CmsMediaLibrary({
     }
     if (uploadMode === 'url' && !uploadTitle.trim()) {
       setUploadError('Please provide a title for the media item.');
+      return;
+    }
+    if (assignTargetType !== 'none' && !assignTargetRecordId) {
+      setUploadError('Select a destination record for content assignment or choose "Keep in Media Library Only".');
       return;
     }
 
@@ -791,15 +1004,24 @@ export default function CmsMediaLibrary({
         let successCount = 0;
         let failCount = 0;
 
-        for (const item of pending) {
-          if (controller.signal.aborted) break;
-          const ok = await uploadSingleQueueItem(item, uploadQueue.length, csrf, authToken);
-          if (ok) successCount++;
-          else failCount++;
-        }
+        // Concurrent worker pool (max 2 simultaneous uploads to stay fast and responsive on mobile & Netlify)
+        const workQueue = [...pending];
+        const workerCount = Math.min(2, Math.max(1, workQueue.length));
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (workQueue.length > 0 && !controller.signal.aborted) {
+              const item = workQueue.shift();
+              if (!item) break;
+              const ok = await uploadSingleQueueItem(item, uploadQueue.length, csrf, authToken);
+              if (ok) successCount++;
+              else failCount++;
+            }
+          })
+        );
 
         if (successCount > 0) {
           fetchMedia();
+          void loadMediaHealth();
         }
         if (failCount === 0 && successCount > 0) {
           setShowUploadModal(false);
@@ -878,12 +1100,25 @@ export default function CmsMediaLibrary({
         throw new Error(regData.error || 'Failed to register media in database');
       }
 
+      if (assignTargetType !== 'none' && assignTargetRecordId) {
+        await assignMediaToContentTarget({
+          mediaUrl: ingested.url,
+          mediaId: regData.media?.id || null,
+          targetType: assignTargetType as MediaAssignmentTargetGroup['targetType'],
+          targetRecordId: Number(assignTargetRecordId),
+          mediaKind: finalFileType,
+          authToken,
+          csrfHeaders: csrf,
+        }).catch(() => null);
+      }
+
       setUploadProgress(100);
       setUploadStatusLabel('Saved!');
       setShowUploadModal(false);
       resetUploadModal();
       showNotice('success', 'Asset ingested & registered in CMS Media Library.');
       fetchMedia();
+      void loadMediaHealth();
     } catch (err: any) {
       if (err?.name === 'AbortError') {
         setUploadError('Upload cancelled.');
@@ -1141,8 +1376,298 @@ export default function CmsMediaLibrary({
         </div>
       </div>
 
-      {/* Integrated 200 GB Real-Time Storage Capacity Overview (Existing MADECC Media Library) */}
+      {/* View Mode Switcher (Media Assets / Media Delivery Health / Storage Overview) */}
       {!isPickerMode && (
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 pb-1">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              id="media-tab-assets"
+              onClick={() => setLibraryViewTab('assets')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+                libraryViewTab === 'assets'
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              Media Assets ({mediaList.length})
+            </button>
+            <button
+              type="button"
+              id="media-tab-health"
+              onClick={() => {
+                setLibraryViewTab('health');
+                if (!healthReport && !healthLoading) void loadMediaHealth();
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+                libraryViewTab === 'health'
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              Media Delivery Health
+              {healthReport && healthReport.summary.atRiskCount > 0 && (
+                <span className="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px]">
+                  {healthReport.summary.atRiskCount} risk
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              id="media-tab-storage"
+              onClick={() => {
+                setLibraryViewTab('storage');
+                setStorageDetailsOpen(true);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+                libraryViewTab === 'storage'
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              Storage Overview (200 GB)
+            </button>
+          </div>
+          {healthReport && (
+            <div className="text-[11px] text-slate-400 font-mono">
+              Audited {healthReport.summary.totalUniqueUrls} unique URLs across {healthReport.summary.totalReferences} references
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Media Delivery Health Console Tab */}
+      {!isPickerMode && libraryViewTab === 'health' && (
+        <div className="mt-4 rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-4" id="madecc-media-health-console">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Activity className="w-4 h-4 text-amber-500" />
+                Production Media Delivery Health Audit (Dev → Netlify Parity)
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Read-only inventory across Neon PostgreSQL tables (Hero Banners, Projects, Blog, Team, Bookshop, Documents, Media Library). Flags localhost leaks, ephemeral /uploads/ paths, HTML share links, and HTTP 4xx/5xx failures without deleting any records.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={loadMediaHealth}
+                disabled={healthLoading || healthProbing}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${healthLoading ? 'animate-spin text-amber-400' : ''}`} />
+                Re-Scan DB
+              </button>
+              <button
+                type="button"
+                id="verify-live-media-urls-btn"
+                onClick={() => handleRunLiveMediaVerification(false)}
+                disabled={healthProbing || healthLoading}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <ShieldCheck className={`w-3.5 h-3.5 ${healthProbing ? 'animate-pulse' : ''}`} />
+                {healthProbing ? 'Probing Live URLs...' : 'Verify Live URLs (HEAD/GET)'}
+              </button>
+            </div>
+          </div>
+
+          {healthReport ? (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs tabular-nums">
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] uppercase text-slate-400">Unique URLs</div>
+                  <div className="text-lg font-bold text-white">{healthReport.summary.totalUniqueUrls}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] uppercase text-slate-400">Cloud / CDN OK</div>
+                  <div className="text-lg font-bold text-emerald-400">{healthReport.summary.healthyCount}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] uppercase text-slate-400">At Risk (Static)</div>
+                  <div className={`text-lg font-bold ${healthReport.summary.atRiskCount > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                    {healthReport.summary.atRiskCount}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] uppercase text-slate-400">HTML Share Links</div>
+                  <div className={`text-lg font-bold ${healthReport.summary.htmlShareUrlCount > 0 ? 'text-amber-400' : 'text-slate-300'}`}>
+                    {healthReport.summary.htmlShareUrlCount}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] uppercase text-slate-400">Localhost / Ephemeral</div>
+                  <div className={`text-lg font-bold ${healthReport.summary.localhostLeakCount + healthReport.summary.ephemeralUploadCount > 0 ? 'text-rose-400' : 'text-slate-300'}`}>
+                    {healthReport.summary.localhostLeakCount + healthReport.summary.ephemeralUploadCount}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <div className="text-[10px] uppercase text-slate-400">Live Probe</div>
+                  <div className="text-sm font-bold text-white mt-0.5">
+                    <span className="text-emerald-400">{healthReport.summary.liveVerifiedOkCount} OK</span>
+                    {' / '}
+                    <span className={healthReport.summary.liveVerifiedBrokenCount > 0 ? 'text-rose-400' : 'text-slate-400'}>
+                      {healthReport.summary.liveVerifiedBrokenCount} ERR
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: `All URLs (${healthReport.entries.length})` },
+                    { id: 'at_risk', label: `At-Risk / Warnings (${healthReport.summary.atRiskCount})` },
+                    {
+                      id: 'live_broken',
+                      label: `Live Probe Issues (${
+                        healthReport.entries.filter(
+                          (e) => e.liveProbe && e.liveProbe.status !== 'healthy' && e.liveProbe.status !== 'healthy_local'
+                        ).length
+                      })`,
+                    },
+                    { id: 'ok', label: `CDN Healthy (${healthReport.summary.healthyCount})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setHealthFilter(f.id)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold border ${
+                      healthFilter === f.id
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+                {healthReport.entries
+                  .filter((entry) => {
+                    if (healthFilter === 'at_risk') return entry.staticStatus !== 'ok_remote';
+                    if (healthFilter === 'ok') return entry.staticStatus === 'ok_remote';
+                    if (healthFilter === 'live_broken') {
+                      return Boolean(
+                        entry.liveProbe &&
+                          entry.liveProbe.status !== 'healthy' &&
+                          entry.liveProbe.status !== 'healthy_local'
+                      );
+                    }
+                    return true;
+                  })
+                  .map((entry, idx) => {
+                    const matchedMediaItem = entry.mediaLibraryId
+                      ? mediaList.find((m) => m.id === entry.mediaLibraryId) || null
+                      : null;
+                    const isHealthy = entry.staticStatus === 'ok_remote';
+                    return (
+                      <div
+                        key={`${entry.url}-${idx}`}
+                        className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-2 text-xs"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold uppercase ${
+                                  isHealthy
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                    : entry.staticStatus.startsWith('risk_')
+                                      ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                                      : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                }`}
+                              >
+                                {entry.staticStatus.replace(/_/g, ' ')}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">
+                                {entry.provider} · {entry.expectedKind}
+                              </span>
+                              {entry.liveProbe && (
+                                <span
+                                  className={`px-2 py-0.5 rounded font-mono text-[10px] ${
+                                    entry.liveProbe.status === 'healthy' || entry.liveProbe.status === 'healthy_local'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                  }`}
+                                >
+                                  LIVE: {entry.liveProbe.httpStatus || entry.liveProbe.status} ({entry.liveProbe.latencyMs}ms)
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-200 break-all">{entry.url}</div>
+                            <p className="text-[11px] text-slate-400">
+                              {entry.liveProbe ? entry.liveProbe.message : entry.staticReason}
+                            </p>
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {entry.references.slice(0, 6).map((ref, rIdx) => (
+                                <span
+                                  key={`${ref.table}-${ref.recordId}-${rIdx}`}
+                                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-300"
+                                >
+                                  {ref.label}: <strong>{ref.recordTitle}</strong> ({ref.field})
+                                </span>
+                              ))}
+                              {entry.references.length > 6 && (
+                                <span className="text-[10px] text-slate-500">
+                                  +{entry.references.length - 6} more reference(s)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(entry.url);
+                                showNotice('success', 'Copied URL to clipboard.');
+                              }}
+                              className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] flex items-center gap-1"
+                            >
+                              <Copy className="w-3 h-3" /> Copy
+                            </button>
+                            {matchedMediaItem && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReplace(matchedMediaItem)}
+                                className="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] flex items-center gap-1"
+                              >
+                                <Replace className="w-3 h-3" /> Replace
+                              </button>
+                            )}
+                            {entry.url.startsWith('http') && (
+                              <a
+                                href={entry.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                                title="Open URL in new tab"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-slate-400">
+              {healthLoading ? 'Scanning Neon PostgreSQL media references...' : 'Click Re-Scan DB to inspect media delivery health.'}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Integrated 200 GB Real-Time Storage Capacity Overview (Existing MADECC Media Library) */}
+      {!isPickerMode && (libraryViewTab === 'storage' || libraryViewTab === 'assets') && (
         <div className="mt-4 rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-3" id="madecc-storage-overview">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
             <div>
@@ -1855,58 +2380,60 @@ export default function CmsMediaLibrary({
         </div>
       )}
 
-      {/* Filter & Search Toolbar */}
-      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 py-4">
-        <div className="sm:col-span-4 relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search by title, filename, tags..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-4 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500/70"
-          />
-        </div>
+      {/* Filter & Search Toolbar (Assets View) */}
+      {(isPickerMode || libraryViewTab === 'assets') && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 py-4">
+            <div className="sm:col-span-4 relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search by title, filename, tags..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-4 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500/70"
+              />
+            </div>
 
-        <div className="sm:col-span-3">
-          <select
-            value={selectedFolder}
-            onChange={(e) => setSelectedFolder(e.target.value)}
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500/70"
-          >
-            {FOLDERS.map((f) => (
-              <option key={f} value={f}>{f === 'All' ? 'All Folders' : `Folder: ${f}`}</option>
-            ))}
-          </select>
-        </div>
+            <div className="sm:col-span-3">
+              <select
+                value={selectedFolder}
+                onChange={(e) => setSelectedFolder(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500/70"
+              >
+                {FOLDERS.map((f) => (
+                  <option key={f} value={f}>{f === 'All' ? 'All Folders' : `Folder: ${f}`}</option>
+                ))}
+              </select>
+            </div>
 
-        <div className="sm:col-span-3">
-          <select
-            value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500/70"
-          >
-            {categories.map((c) => (
-              <option key={c} value={c}>{c === 'All' ? 'All Categories' : c}</option>
-            ))}
-          </select>
-        </div>
+            <div className="sm:col-span-3">
+              <select
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500/70"
+              >
+                {categories.map((c) => (
+                  <option key={c} value={c}>{c === 'All' ? 'All Categories' : c}</option>
+                ))}
+              </select>
+            </div>
 
-        <div className="sm:col-span-2">
-          <select
-            value={selectedType}
-            onChange={(e) => setSelectedType(e.target.value)}
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500/70"
-          >
-            {mediaTypes.map((t) => (
-              <option key={t.value} value={t.value}>{t.label}</option>
-            ))}
-          </select>
-        </div>
-      </div>
+            <div className="sm:col-span-2">
+              <select
+                value={selectedType}
+                onChange={(e) => setSelectedType(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500/70"
+              >
+                {mediaTypes.map((t) => (
+                  <option key={t.value} value={t.value}>{t.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
 
-      {/* Media Grid */}
-      {loading ? (
+          {/* Media Grid */}
+          {loading ? (
         <div className="py-24 text-center">
           <div className="w-10 h-10 border-4 border-slate-800 border-t-amber-500 rounded-full animate-spin mx-auto mb-3" />
           <p className="text-xs font-mono uppercase tracking-widest text-slate-400">Loading Media Library...</p>
@@ -2143,6 +2670,8 @@ export default function CmsMediaLibrary({
           })}
         </div>
       )}
+        </>
+      )}
 
       {/* Upload Media Modal (Multi-File Resumable Queue + Live Provider Limits) */}
       {showUploadModal && (
@@ -2275,24 +2804,81 @@ export default function CmsMediaLibrary({
                   }`}
                 >
                   <label className="block text-xs font-medium text-slate-300">
-                    Select or Drop Single / Multiple Files (Max{' '}
+                    Select or Drop Files or Import a Device Folder (Max{' '}
                     {capabilities ? formatBytes(capabilities.overallMaxUploadBytes) : 'Configured Limit'})
                   </label>
-                  <input
-                    type="file"
-                    multiple
-                    accept={SAFE_ADMIN_ALL_ACCEPT}
-                    onChange={(e) => {
-                      if (e.target.files?.length) {
-                        enqueueFiles(e.target.files);
-                        e.target.value = '';
-                      }
-                    }}
-                    className="w-full text-xs text-slate-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-amber-400 hover:file:bg-slate-700 bg-slate-900 border border-slate-800 rounded-lg p-2"
-                  />
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="file"
+                      multiple
+                      accept={SAFE_ADMIN_ALL_ACCEPT}
+                      onChange={(e) => {
+                        if (e.target.files?.length) {
+                          enqueueFiles(e.target.files);
+                          e.target.value = '';
+                        }
+                      }}
+                      className="flex-1 text-xs text-slate-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-amber-400 hover:file:bg-slate-700 bg-slate-900 border border-slate-800 rounded-lg p-2"
+                    />
+                    <button
+                      type="button"
+                      id="cms-select-device-folder-btn"
+                      onClick={handleSelectDeviceDirectory}
+                      className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-amber-300 flex items-center justify-center gap-1.5 shrink-0"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      Select Device Folder
+                    </button>
+                    <input
+                      ref={directoryInputRef}
+                      type="file"
+                      multiple
+                      {...({ webkitdirectory: '', directory: '' } as any)}
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files?.length) {
+                          enqueueFiles(e.target.files, { sourceFolderName: 'Selected Device Folder' });
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </div>
+                  {directoryImportStats && (
+                    <div className="p-2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300">
+                      Scanned <strong>{directoryImportStats.folderName}</strong>: {directoryImportStats.accepted} supported file(s) queued
+                      {directoryImportStats.skippedUnsupported > 0 ? ` (${directoryImportStats.skippedUnsupported} unsupported/hidden skipped)` : ''}. Local device filesystem paths are stripped automatically.
+                    </div>
+                  )}
                   <p className="text-[10px] text-slate-400 leading-relaxed">
-                    Supported: {SAFE_ADMIN_SUPPORTED_FORMATS_LABEL}. Executables and scripts are blocked for security.
+                    Supported: {SAFE_ADMIN_SUPPORTED_FORMATS_LABEL}.{' '}
+                    {supportsDirectoryPickerApi
+                      ? 'Folder tree scanning preserves clean subfolder tags without storing raw local disk paths.'
+                      : 'On mobile browsers without folder-picker API support, use the multi-file selector above.'}
                   </p>
+
+                  {isUploading && uploadQueue.length > 1 && (
+                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                      <span className="text-slate-400">
+                        Batch queue ({uploadQueue.filter((q) => q.status === 'completed').length}/{uploadQueue.length} completed)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => pauseOrResumeAllActive('pause')}
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold"
+                        >
+                          Pause Active
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => pauseOrResumeAllActive('resume')}
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 font-semibold"
+                        >
+                          Resume Paused
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Multi-File Resumable Upload Queue */}
                   {uploadQueue.length > 0 && (
@@ -2500,6 +3086,53 @@ export default function CmsMediaLibrary({
                     Private
                   </button>
                 </div>
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-200 flex items-center gap-1.5">
+                    <Link2 className="w-3.5 h-3.5 text-amber-400" />
+                    Content Assignment Target (Optional)
+                  </span>
+                  {assignmentLoading && <span className="text-[10px] text-slate-400">Loading targets...</span>}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={assignTargetType}
+                    onChange={(e) => {
+                      setAssignTargetType(e.target.value);
+                      setAssignTargetRecordId('');
+                    }}
+                    className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="none">Keep in Media Library Only (Default)</option>
+                    {assignmentTargets
+                      .filter((g) => g.records.length > 0)
+                      .map((g) => (
+                        <option key={g.targetType} value={g.targetType}>
+                          {g.label} ({g.records.length})
+                        </option>
+                      ))}
+                  </select>
+                  {assignTargetType !== 'none' && (
+                    <select
+                      value={assignTargetRecordId}
+                      onChange={(e) => setAssignTargetRecordId(e.target.value)}
+                      className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value="">Select existing record...</option>
+                      {(assignmentTargets.find((g) => g.targetType === assignTargetType)?.records || []).map((rec) => (
+                        <option key={rec.id} value={String(rec.id)}>
+                          {rec.title}
+                          {rec.subtitle ? ` — ${rec.subtitle}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  Attach uploaded files directly to an existing website record or leave unassigned in the library.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-2">

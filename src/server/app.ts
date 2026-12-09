@@ -129,7 +129,7 @@ export async function getApp(): Promise<express.Express> {
     const extraOriginClause = extraStorageOrigins.length > 0 ? ` ${extraStorageOrigins.join(' ')}` : '';
     res.setHeader(
       'Content-Security-Policy',
-      `frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.ai.studio; base-uri 'self'; object-src 'none'; media-src 'self' blob: https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://vjs.zencdn.net https://cdn.jsdelivr.net https://assets.mixkit.co${extraOriginClause}; connect-src 'self' ws: wss: https://api.cloudinary.com https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.google-analytics.com https://rdap.org${extraOriginClause};`
+      `frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.ai.studio; base-uri 'self'; object-src 'none'; media-src 'self' data: blob: https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://madeccgroup.online https://*.madeccgroup.online https://*.madecccloud.com https://vjs.zencdn.net https://cdn.jsdelivr.net https://assets.mixkit.co${extraOriginClause}; connect-src 'self' ws: wss: https://api.cloudinary.com https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.google-analytics.com https://rdap.org${extraOriginClause};`
     );
     const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
     if (isHttps) {
@@ -152,11 +152,15 @@ export async function getApp(): Promise<express.Express> {
     next();
   });
 
-  // Support Netlify Serverless environment path forwarding
-  app.use((req, res, next) => {
+  // Support Netlify Serverless environment path forwarding (preserving /uploads/* routes)
+  app.use((req, _res, next) => {
     if (req.url.startsWith('/.netlify/functions/api')) {
       const remainder = req.url.slice('/.netlify/functions/api'.length);
-      req.url = remainder.startsWith('/api') ? remainder : `/api${remainder || ''}`;
+      if (remainder.startsWith('/api') || remainder.startsWith('/uploads')) {
+        req.url = remainder;
+      } else {
+        req.url = `/api${remainder || ''}`;
+      }
     } else if (process.env.NETLIFY && !req.url.startsWith('/api') && !req.url.startsWith('/uploads')) {
       req.url = `/api${req.url.startsWith('/') ? '' : '/'}${req.url}`;
     }
@@ -394,21 +398,76 @@ export async function getApp(): Promise<express.Express> {
     app.use('/uploads', express.static(tmpUploadsDir));
   }
 
-  // Fallback explicit endpoint for serving local files
-  app.get('/uploads/:filename', (req, res, next) => {
-    const filename = path.basename(req.params.filename);
-    const candidatePaths = [
-      ...(customMountedDir ? [path.join(path.resolve(customMountedDir), filename)] : []),
-      path.join(process.cwd(), 'uploads', filename),
-      path.join(os.tmpdir(), 'madecc_uploads', filename),
-      path.join(os.tmpdir(), filename)
+  // Explicit endpoint for serving local/mounted files with MADECC storage server proxy fallback
+  app.get('/uploads/*', async (req, res) => {
+    const rawRelPath = String((req.params as any)?.[0] || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+    const segments = rawRelPath
+      .split('/')
+      .map((s) => {
+        try {
+          return decodeURIComponent(s);
+        } catch {
+          return s;
+        }
+      })
+      .filter((s) => s.length > 0 && s !== '.');
+    if (segments.length === 0 || segments.some((s) => s === '..' || s.includes('\0'))) {
+      return res.status(400).json({ success: false, error: 'INVALID_FILENAME' });
+    }
+
+    const baseDirs = [
+      ...(customMountedDir ? [path.resolve(customMountedDir)] : []),
+      path.join(process.cwd(), 'uploads'),
+      path.join(os.tmpdir(), 'madecc_uploads'),
+      os.tmpdir(),
     ];
-    for (const filePath of candidatePaths) {
-      if (fs.existsSync(filePath)) {
-        return res.sendFile(filePath);
+
+    for (const baseDir of baseDirs) {
+      const candidate = path.resolve(baseDir, ...segments);
+      if (!candidate.startsWith(path.resolve(baseDir) + path.sep) && candidate !== path.resolve(baseDir)) {
+        continue;
+      }
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.sendFile(candidate);
       }
     }
-    next();
+
+    const remoteStorageBase = String(
+      process.env.MADECC_STORAGE_SERVER_URL || process.env.MADECC_STORAGE_PUBLIC_BASE_URL || ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    if (remoteStorageBase) {
+      try {
+        const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
+        const upstreamUrl = `${remoteStorageBase}/uploads/${encodedPath}`;
+        const parsedUpstream = new URL(upstreamUrl);
+        if (parsedUpstream.protocol === 'https:' || parsedUpstream.protocol === 'http:') {
+          const upstream = await fetch(parsedUpstream.toString(), {
+            signal: AbortSignal.timeout(10000),
+          });
+          if (upstream.ok) {
+            const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            res.setHeader('Content-Type', contentType);
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            return res.status(200).send(buf);
+          }
+        }
+      } catch (proxyErr: any) {
+        console.warn('[UPLOADS_PROXY_WARN]', segments.join('/'), proxyErr?.message || proxyErr);
+      }
+    }
+
+    return res.status(404).json({
+      success: false,
+      error: 'MEDIA_NOT_FOUND_ON_NODE',
+      filename: segments.join('/'),
+      message: 'The requested uploaded file is not present on this runtime node.',
+    });
   });
 
 

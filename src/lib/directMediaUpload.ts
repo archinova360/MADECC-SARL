@@ -1952,3 +1952,177 @@ export async function createPrivateMediaSignedUrl(
   }
   return { success: true, signedUrl: data.signedUrl, expiresAt: data.expiresAt };
 }
+
+export interface MediaHealthReferenceItem {
+  table: string;
+  label: string;
+  recordId: number | string;
+  recordTitle: string;
+  field: string;
+  expectedKind: 'image' | 'video' | 'document' | 'any';
+  isPublicRecord: boolean;
+}
+
+export interface MediaHealthAuditEntry {
+  url: string;
+  provider: 'cloudinary' | 'supabase' | 'madecc_library' | 'external_https' | 'local_uploads' | 'localhost' | 'unknown';
+  staticStatus:
+    | 'ok_remote'
+    | 'warn_local_uploads'
+    | 'risk_ephemeral_uploads'
+    | 'risk_localhost'
+    | 'warn_html_share'
+    | 'warn_insecure_http'
+    | 'warn_malformed';
+  staticReason: string;
+  expectedKind: 'image' | 'video' | 'document' | 'any';
+  references: MediaHealthReferenceItem[];
+  mediaLibraryId: number | null;
+  liveProbe?: {
+    status: string;
+    httpStatus: number | null;
+    contentType: string | null;
+    latencyMs: number;
+    message: string;
+    checkedAt: string;
+  };
+}
+
+export interface MediaHealthReportData {
+  generatedAt: string;
+  runtime: {
+    serverless: boolean;
+    hasMadeccStorageServer: boolean;
+    hasMountedVolume: boolean;
+    nodeEnv: string;
+  };
+  summary: {
+    totalUniqueUrls: number;
+    totalReferences: number;
+    healthyCount: number;
+    atRiskCount: number;
+    localhostLeakCount: number;
+    ephemeralUploadCount: number;
+    htmlShareUrlCount: number;
+    insecureHttpCount: number;
+    malformedCount: number;
+    liveVerifiedOkCount: number;
+    liveVerifiedBrokenCount: number;
+  };
+  entries: MediaHealthAuditEntry[];
+}
+
+export interface MediaAssignmentTargetGroup {
+  targetType:
+    | 'hero_banner'
+    | 'project_cover'
+    | 'project_gallery'
+    | 'blog_post'
+    | 'team_member'
+    | 'sales_product'
+    | 'company_document'
+    | 'service'
+    | 'business_division'
+    | 'site_settings_logo';
+  label: string;
+  records: Array<{
+    id: number;
+    title: string;
+    subtitle?: string;
+    currentUrl?: string | null;
+  }>;
+}
+
+export async function fetchMediaHealthReport(opts?: {
+  authToken?: string | null;
+}): Promise<MediaHealthReportData | null> {
+  try {
+    const headers: Record<string, string> = {};
+    if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+    const res = await fetch('/api/cms/media/health', {
+      headers,
+      credentials: 'include',
+    });
+    const data = await res.json().catch(() => null);
+    return res.ok && data?.success && data?.report ? (data.report as MediaHealthReportData) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyMediaHealthUrls(opts?: {
+  limit?: number;
+  onlyAtRisk?: boolean;
+  authToken?: string | null;
+  csrfHeaders?: Record<string, string>;
+}): Promise<MediaHealthReportData | null> {
+  const csrf = opts?.csrfHeaders || (await getCsrfHeaders().catch(() => ({})));
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...csrf };
+  if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+  const res = await fetch('/api/cms/media/health/verify', {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify({
+      limit: opts?.limit ?? 35,
+      onlyAtRisk: Boolean(opts?.onlyAtRisk),
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok && data?.success && data?.report ? (data.report as MediaHealthReportData) : null;
+}
+
+export async function fetchMediaAssignmentTargets(opts?: {
+  authToken?: string | null;
+}): Promise<MediaAssignmentTargetGroup[]> {
+  try {
+    const headers: Record<string, string> = {};
+    if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+    const res = await fetch('/api/cms/media/assignment-targets', {
+      headers,
+      credentials: 'include',
+    });
+    const data = await res.json().catch(() => null);
+    return res.ok && data?.success && Array.isArray(data.targets)
+      ? (data.targets as MediaAssignmentTargetGroup[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function assignMediaToContentTarget(payload: {
+  mediaUrl: string;
+  mediaId?: number | null;
+  targetType: MediaAssignmentTargetGroup['targetType'];
+  targetRecordId: number;
+  mediaKind?: 'image' | 'video' | 'document' | 'logo' | 'audio';
+  authToken?: string | null;
+  csrfHeaders?: Record<string, string>;
+}): Promise<{ success: boolean; updatedRecordTitle?: string; targetLabel?: string; error?: string }> {
+  const csrf = payload.csrfHeaders || (await getCsrfHeaders().catch(() => ({})));
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...csrf };
+  if (payload.authToken) headers['Authorization'] = `Bearer ${payload.authToken}`;
+  const res = await fetch('/api/cms/media/assign-target', {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify({
+      mediaUrl: payload.mediaUrl,
+      mediaId: payload.mediaId,
+      targetType: payload.targetType,
+      targetRecordId: payload.targetRecordId,
+      mediaKind: payload.mediaKind,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    return { success: false, error: data?.error || `Assignment failed (HTTP ${res.status})` };
+  }
+  return {
+    success: true,
+    updatedRecordTitle: data.updatedRecordTitle,
+    targetLabel: data.targetLabel,
+  };
+}
+

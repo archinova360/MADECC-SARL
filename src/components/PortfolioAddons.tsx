@@ -25,6 +25,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import RotatingMovingText from './RotatingMovingText.tsx';
 import { HeroSectionConfig } from '../types.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
+import { getOptimizedImageUrl, reportMediaLoadWarning } from '../lib/mediaUrlResolver.ts';
 
 // ==========================================
 // 1. BEFORE AND AFTER INTERACTIVE SLIDER
@@ -32,6 +33,8 @@ import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 export function BeforeAfterGallery() {
   const [sliderPos, setSliderPos] = useState(50);
   const [isDragging, setIsDragging] = useState(false);
+  const [afterFailed, setAfterFailed] = useState(false);
+  const [beforeFailed, setBeforeFailed] = useState(false);
 
   const handleMove = (clientX: number, containerRect: DOMRect) => {
     const x = clientX - containerRect.left;
@@ -77,13 +80,23 @@ export function BeforeAfterGallery() {
           }}
         >
           {/* AFTER IMAGE (Background) */}
-          <div className="absolute inset-0">
-            <img 
-              src="https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1200&q=80" 
-              alt="Completed Structural Execution" 
-              className="w-full h-full object-cover"
-              referrerPolicy="no-referrer"
-            />
+          <div className="absolute inset-0 bg-slate-900">
+            {!afterFailed ? (
+              <img 
+                src={getOptimizedImageUrl('https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1200&q=80', 1200, 80)} 
+                alt="Completed Structural Execution" 
+                className="w-full h-full object-cover"
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  reportMediaLoadWarning('BeforeAfterGallery:after', 'phase-2');
+                  setAfterFailed(true);
+                }}
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-400 text-xs font-mono">
+                Phase 2 Preview Unavailable
+              </div>
+            )}
             <div className="absolute bottom-6 right-6 bg-emerald-600 text-white font-mono text-xs font-bold uppercase tracking-wider px-3.5 py-1.5 rounded-md shadow-lg border border-emerald-400/40">
               Phase 2: Completed Handover
             </div>
@@ -91,15 +104,25 @@ export function BeforeAfterGallery() {
 
           {/* BEFORE IMAGE (Foreground clip-path) */}
           <div 
-            className="absolute inset-0 transition-all duration-75"
+            className="absolute inset-0 transition-all duration-75 bg-slate-950"
             style={{ clipPath: `polygon(0 0, ${sliderPos}% 0, ${sliderPos}% 100%, 0 100%)` }}
           >
-            <img 
-              src="https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1200&q=80" 
-              alt="Initial Site Excavation" 
-              className="w-full h-full object-cover filter contrast-110"
-              referrerPolicy="no-referrer"
-            />
+            {!beforeFailed ? (
+              <img 
+                src={getOptimizedImageUrl('https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1200&q=80', 1200, 80)} 
+                alt="Initial Site Excavation" 
+                className="w-full h-full object-cover filter contrast-110"
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  reportMediaLoadWarning('BeforeAfterGallery:before', 'phase-1');
+                  setBeforeFailed(true);
+                }}
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-slate-950 text-slate-400 text-xs font-mono">
+                Phase 1 Preview Unavailable
+              </div>
+            )}
             <div className="absolute bottom-6 left-6 bg-slate-900/90 text-amber-400 font-mono text-xs font-bold uppercase tracking-wider px-3.5 py-1.5 rounded-md shadow-lg border border-amber-500/30">
               Phase 1: Substructure & Foundation Pour
             </div>

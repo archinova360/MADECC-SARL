@@ -104,7 +104,10 @@ function normalizeApiPath(rawPathname: string): string {
   const pathname = rawPathname || '/api';
   if (pathname.startsWith('/.netlify/functions/api')) {
     const remainder = pathname.slice('/.netlify/functions/api'.length);
-    return remainder.startsWith('/api') ? remainder : `/api${remainder || ''}`;
+    if (remainder.startsWith('/api') || remainder.startsWith('/uploads')) {
+      return remainder;
+    }
+    return `/api${remainder || ''}`;
   }
   if (!pathname.startsWith('/api') && !pathname.startsWith('/uploads')) {
     return `/api${pathname.startsWith('/') ? '' : '/'}${pathname}`;

@@ -3,7 +3,9 @@ import {
   setStoredAuthToken,
   signInWithGoogleAdmin,
   signInWithEmailAdmin,
-  logoutUser
+  fetchAuthDiagnostics,
+  logoutUser,
+  type AuthDiagnosticsSnapshot,
 } from '../lib/firebase.ts';
 import { useTheme } from '../lib/ThemeContext.tsx';
 import { useLanguage } from '../lib/LanguageContext.tsx';
@@ -124,6 +126,7 @@ export default function Navbar({
   const [loginError, setLoginError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [popupFallbackAvailable, setPopupFallbackAvailable] = useState(false);
+  const [authDiagnostics, setAuthDiagnostics] = useState<AuthDiagnosticsSnapshot | null>(null);
   const [adminSecretKey, setAdminSecretKey] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -206,6 +209,13 @@ export default function Navbar({
       setLoginError(
         error?.message || 'Google sign-in failed. Please verify your authorized Google account and try again.'
       );
+      if (!authDiagnostics) {
+        fetchAuthDiagnostics()
+          .then((diag) => {
+            if (diag) setAuthDiagnostics(diag);
+          })
+          .catch(() => {});
+      }
     } finally {
       setSigningIn(false);
     }
@@ -269,29 +279,6 @@ export default function Navbar({
     setSigningIn(true);
     setLoginError(null);
 
-    // 1. Direct Reviewer / Universal Backend Login Check
-    try {
-      const response = await fetch('/api/auth/reviewer-login', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-      });
-      const data = await response.json();
-      if (response.ok && data.success) {
-        if (data.token) setStoredAuthToken(data.token);
-        setDbUser(data.user);
-        setLoginModalOpen(false);
-        setEmailInput('');
-        setPasswordInput('');
-        setCurrentTab('admin');
-        return;
-      }
-    } catch (revErr: any) {
-      console.warn('Reviewer endpoint pre-check notice:', revErr);
-    }
-
-    // 2. Firebase Email & Password authentication with server-side ID token verification + Neon DB cookie issuance
     try {
       const result = await signInWithEmailAdmin(email, password);
       setDbUser(result.user);
@@ -307,34 +294,14 @@ export default function Navbar({
       }
     } catch (error: any) {
       console.error('Email password login failed:', error);
-
-      // Preserve explicit server authorization denials rather than overwriting with fallback generic messages
-      if (error?.status === 403 || error?.code === 'ADMIN_ACCESS_DENIED' || error?.code === 'auth/unauthorized-domain') {
-        setLoginError(error.message);
-        return;
-      }
-
-      // Fallback: If Firebase credential check did not succeed, try backend database-verified login endpoint
-      try {
-        const uniRes = await fetch('/api/auth/login', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password })
-        });
-        const uniData = await uniRes.json();
-        if (uniRes.ok && uniData.success) {
-          if (uniData.token) setStoredAuthToken(uniData.token);
-          setDbUser(uniData.user);
-          setLoginModalOpen(false);
-          setEmailInput('');
-          setPasswordInput('');
-          setCurrentTab('admin');
-          return;
-        }
-      } catch (_) {}
-
       setLoginError(error?.message || 'Authentication failed. Please verify your credentials.');
+      if (!authDiagnostics) {
+        fetchAuthDiagnostics()
+          .then((diag) => {
+            if (diag) setAuthDiagnostics(diag);
+          })
+          .catch(() => {});
+      }
     } finally {
       setSigningIn(false);
     }
@@ -1303,9 +1270,12 @@ export default function Navbar({
             {loginError && (
               <div className="mb-4 p-3.5 bg-red-500/10 border border-red-500/20 text-red-200 rounded-xl text-xs space-y-1 flex gap-2.5 items-start" id="signin-error-banner">
                 <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                <div>
+                <div className="space-y-1">
                   <p className="font-bold uppercase tracking-wider text-[10px] text-red-400">Authentication Error</p>
                   <p className="leading-relaxed">{loginError}</p>
+                  {authDiagnostics?.projectIdMismatch && (
+                    <p className="text-[11px] text-amber-300 leading-snug">{authDiagnostics.authorizedDomainHint}</p>
+                  )}
                 </div>
               </div>
             )}

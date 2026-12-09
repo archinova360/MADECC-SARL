@@ -5,20 +5,6 @@ import * as schema from './schema.ts';
 
 // Function to resolve database connection string across all standard naming conventions
 export const getDatabaseConnectionString = (): string | undefined => {
-  if (
-    !process.env.DATABASE_URL &&
-    !process.env.DIRECT_DATABASE_URL &&
-    !process.env.POSTGRES_URL &&
-    !process.env.NEON_DATABASE_URL &&
-    !process.env.SUPABASE_DATABASE_URL
-  ) {
-    try {
-      // Lazily attempt loading .env if available
-      const dotenv = require('dotenv');
-      dotenv.config();
-    } catch (_) {}
-  }
-
   return (
     process.env.DATABASE_URL ||
     process.env.DIRECT_DATABASE_URL ||
@@ -51,9 +37,9 @@ export const createPool = () => {
 
   return new Pool({
     connectionString,
-    connectionTimeoutMillis: 15000,
-    max: process.env.NETLIFY ? 3 : 10, // Optimize pool size for serverless environments
-    idleTimeoutMillis: process.env.NETLIFY ? 1000 : 30000,
+    connectionTimeoutMillis: process.env.NETLIFY ? 7000 : 15000,
+    max: process.env.NETLIFY ? 5 : 10, // Optimize pool size for serverless environments
+    idleTimeoutMillis: process.env.NETLIFY ? 10000 : 30000,
     ssl: needsSsl ? { rejectUnauthorized: false } : false
   });
 };

@@ -155,6 +155,8 @@ export interface GoogleAdminLoginResult {
 
 export interface AuthDiagnosticsSnapshot {
   firebaseProjectId: string;
+  clientProjectId?: string;
+  projectIdMismatch?: boolean;
   adminSdkInitialized: boolean;
   hasServiceAccountCredentials: boolean;
   googleAuthEnabled: boolean;
@@ -196,6 +198,30 @@ export async function fetchAuthDiagnostics(): Promise<AuthDiagnosticsSnapshot | 
   }
 }
 
+function extractReadableServerAuthError(data: any, status: number): string | null {
+  if (!data || typeof data !== 'object') return null;
+
+  const rawError = typeof data.error === 'string' ? data.error.trim() : '';
+  const rawMessage = typeof data.message === 'string' ? data.message.trim() : '';
+  const rawErrorMessage = typeof data.errorMessage === 'string' ? data.errorMessage.trim() : '';
+  const rawDetail = typeof data.detail === 'string' ? data.detail.trim() : '';
+
+  // Prefer human-readable message when `error` is an ALL_CAPS machine code (e.g. ACCESS_BLOCKED, RATE_LIMIT_EXCEEDED)
+  if (rawMessage && (!rawError || /^[A-Z0-9_]+$/.test(rawError))) {
+    return rawMessage;
+  }
+  if (rawError) return rawError;
+  if (rawMessage) return rawMessage;
+  if (rawErrorMessage) {
+    if (/timed out/i.test(rawErrorMessage)) {
+      return `Authentication server timed out (HTTP ${status}). Please try again now that the server has warmed up.`;
+    }
+    return `Server error (HTTP ${status}): ${rawErrorMessage}`;
+  }
+  if (rawDetail) return rawDetail;
+  return null;
+}
+
 /**
  * Exchanges a verified Firebase ID token (Google OAuth or verified Email/Password)
  * for an authoritative server-side Neon PostgreSQL session + HttpOnly/Secure/SameSite=None/Partitioned cookie.
@@ -204,22 +230,43 @@ export async function exchangeGoogleIdTokenForAdminSession(
   idToken: string,
   endpoint: '/api/auth/google-admin-login' | '/api/auth/firebase-admin-login' = '/api/auth/firebase-admin-login'
 ): Promise<GoogleAdminLoginResult> {
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({}),
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 15000) : null;
+
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ idToken }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch (networkErr: any) {
+    if (timeoutId) clearTimeout(timeoutId);
+    if (networkErr?.name === 'AbortError') {
+      throw createTaggedAuthError(
+        'Server verification timed out while contacting the backend. Please click Continue with Google again.',
+        { code: 'AUTH_REQUEST_TIMEOUT', status: 504 }
+      );
+    }
+    throw createTaggedAuthError(
+      'Unable to reach the authentication server. Please check your connection and try again.',
+      { code: 'AUTH_NETWORK_ERROR' }
+    );
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
 
   const data = await parseJsonSafely(response);
   if (!data) {
     if (response.status === 502 || response.status === 503 || response.status === 504) {
       throw createTaggedAuthError(
-        'Authentication server is temporarily unavailable. Please wait a moment and try again.',
+        `Authentication server is temporarily unavailable (HTTP ${response.status}). Please wait a moment and try again.`,
         { status: response.status, code: 'AUTH_SERVER_UNAVAILABLE' }
       );
     }
@@ -230,9 +277,22 @@ export async function exchangeGoogleIdTokenForAdminSession(
   }
 
   if (!response.ok || !data.success || !data.user) {
+    const extracted = extractReadableServerAuthError(data, response.status);
+    if (extracted) {
+      throw createTaggedAuthError(extracted, {
+        code: typeof data.code === 'string' ? data.code : undefined,
+        status: response.status,
+      });
+    }
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      throw createTaggedAuthError(
+        `Authentication gateway returned HTTP ${response.status}. Please retry sign-in.`,
+        { code: 'AUTH_SERVER_UNAVAILABLE', status: response.status }
+      );
+    }
     throw createTaggedAuthError(
-      data.error || 'Could not verify your account with the server.',
-      { code: data.code, status: response.status }
+      `Server could not complete session verification (HTTP ${response.status}). Please refresh and try again.`,
+      { code: typeof data.code === 'string' ? data.code : 'AUTH_VERIFY_FAILED', status: response.status }
     );
   }
 

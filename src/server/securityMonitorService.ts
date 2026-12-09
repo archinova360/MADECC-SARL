@@ -917,6 +917,7 @@ export function createSecurityGateMiddleware() {
         req.method === 'POST' &&
         (path === '/api/auth/admin-login' ||
           path === '/api/auth/google-admin-login' ||
+          path === '/api/auth/firebase-admin-login' ||
           path === '/api/auth/login' ||
           path === '/api/auth/reviewer-login');
 

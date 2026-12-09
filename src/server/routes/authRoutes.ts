@@ -21,7 +21,7 @@ import {
   validateDatabaseSession,
   getAuthSessionHealth,
 } from '../../lib/sessionService.ts';
-import { getFirebaseAdminStatus } from '../../lib/firebase-admin.ts';
+import { getFirebaseAdminStatus, FIREBASE_PROJECT_ID } from '../../lib/firebase-admin.ts';
 import { recordAuthSecurityEvent } from '../securityMonitorService.ts';
 import {
   PRIMARY_ADMIN_EMAIL,
@@ -289,6 +289,8 @@ export function setupAuthRoutes(app: express.Express) {
       res.json({
         success: true,
         firebaseProjectId: fbStatus.projectId,
+        clientProjectId: fbStatus.clientProjectId,
+        projectIdMismatch: fbStatus.projectIdMismatch,
         adminSdkInitialized: fbStatus.initialized,
         hasServiceAccountCredentials: fbStatus.hasServiceAccountCredentials,
         googleAuthEnabled: true,
@@ -297,9 +299,11 @@ export function setupAuthRoutes(app: express.Express) {
         authSessionsTableReady: dbHealth.authSessionsTableReady,
         requestHost,
         isHttpsRequest: isHttpsRequest(req),
-        authorizedDomainHint: requestHost
-          ? `Verify "${requestHost.split(':')[0]}" is added in Firebase Console → Authentication → Settings → Authorized domains.`
-          : 'Verify your production hostname is added in Firebase Console Authorized domains.',
+        authorizedDomainHint: fbStatus.projectIdMismatch
+          ? `Server FIREBASE_PROJECT_ID (${fbStatus.projectId}) does not match frontend (${fbStatus.clientProjectId}). Align Netlify env vars to "${fbStatus.clientProjectId}".`
+          : requestHost
+            ? `Verify "${requestHost.split(':')[0]}" is added in Firebase Console → Authentication → Settings → Authorized domains.`
+            : 'Verify your production hostname is added in Firebase Console Authorized domains.',
       });
     } catch (err: any) {
       res.status(500).json({
@@ -308,6 +312,79 @@ export function setupAuthRoutes(app: express.Express) {
       });
     }
   });
+
+  function classifyFirebaseVerifyError(verifyErr: any, mode: 'google' | 'firebase'): {
+    status: number;
+    code: string;
+    error: string;
+    reasonCode: string;
+  } {
+    const errCode = typeof verifyErr?.code === 'string' ? verifyErr.code : 'invalid-token';
+    const errMsg = typeof verifyErr?.message === 'string' ? verifyErr.message : '';
+    const lowerMsg = errMsg.toLowerCase();
+
+    if (errCode === 'auth/id-token-expired') {
+      return {
+        status: 401,
+        code: 'TOKEN_EXPIRED',
+        reasonCode: errCode,
+        error:
+          mode === 'google'
+            ? 'Your Google sign-in token expired. Please click Continue with Google again.'
+            : 'Your sign-in token expired. Please authenticate again.',
+      };
+    }
+
+    if (errCode === 'auth/id-token-revoked') {
+      return {
+        status: 401,
+        code: 'TOKEN_REVOKED',
+        reasonCode: errCode,
+        error: 'Your authentication session was revoked. Please sign in again.',
+      };
+    }
+
+    if (
+      lowerMsg.includes('aud') ||
+      lowerMsg.includes('iss') ||
+      lowerMsg.includes('project') ||
+      lowerMsg.includes('audience')
+    ) {
+      const fbStatus = getFirebaseAdminStatus();
+      return {
+        status: 401,
+        code: 'FIREBASE_PROJECT_MISMATCH',
+        reasonCode: `${errCode}:project-mismatch`,
+        error: `Firebase project mismatch during token verification (server="${FIREBASE_PROJECT_ID}", app="${fbStatus.clientProjectId}"). Align Netlify FIREBASE_PROJECT_ID / service account credentials.`,
+      };
+    }
+
+    if (
+      lowerMsg.includes('etimedout') ||
+      lowerMsg.includes('econnreset') ||
+      lowerMsg.includes('enotfound') ||
+      lowerMsg.includes('certificate') ||
+      lowerMsg.includes('fetch') ||
+      lowerMsg.includes('network')
+    ) {
+      return {
+        status: 503,
+        code: 'GOOGLE_CERTS_UNAVAILABLE',
+        reasonCode: `${errCode}:upstream-network`,
+        error: 'Unable to reach Google public key servers to verify your token right now. Please wait a moment and try again.',
+      };
+    }
+
+    return {
+      status: 401,
+      code: mode === 'google' ? 'INVALID_GOOGLE_TOKEN' : 'INVALID_FIREBASE_TOKEN',
+      reasonCode: errCode,
+      error:
+        mode === 'google'
+          ? 'Google sign-in could not be verified. Please try again with a genuine Google account.'
+          : 'Authentication token could not be verified. Check Firebase project alignment.',
+    };
+  }
 
   // Unified Verified Firebase Admin/Staff Login (supports Google OAuth and verified Email/Password ID tokens)
   app.post('/api/auth/firebase-admin-login', async (req, res) => {
@@ -334,20 +411,17 @@ export function setupAuthRoutes(app: express.Express) {
       try {
         decodedToken = await adminAuth.verifyIdToken(idToken);
       } catch (verifyErr: any) {
-        const errCode = typeof verifyErr?.code === 'string' ? verifyErr.code : 'invalid-token';
+        const classified = classifyFirebaseVerifyError(verifyErr, 'firebase');
         void recordAuthSecurityEvent(req, {
           eventCategory: 'AUTH_FAILURE',
           threatType: 'INVALID_FIREBASE_ID_TOKEN',
-          httpStatus: 401,
-          reason: `Firebase ID token verification rejected (${errCode})`,
+          httpStatus: classified.status,
+          reason: `Firebase ID token verification rejected (${classified.reasonCode})`,
         });
-        return res.status(401).json({
+        return res.status(classified.status).json({
           success: false,
-          code: errCode === 'auth/id-token-expired' ? 'TOKEN_EXPIRED' : 'INVALID_FIREBASE_TOKEN',
-          error:
-            errCode === 'auth/id-token-expired'
-              ? 'Your sign-in token expired. Please authenticate again.'
-              : 'Authentication token could not be verified. Check Firebase project alignment.',
+          code: classified.code,
+          error: classified.error,
         });
       }
 
@@ -432,7 +506,7 @@ export function setupAuthRoutes(app: express.Express) {
       }
 
       if (!authz.isPrimaryAdmin) {
-        await touchAuthorizedStaffLastLogin(normalizedEmail);
+        void touchAuthorizedStaffLastLogin(normalizedEmail).catch(() => {});
       }
 
       const { sessionToken, expiresAt, persistedInDb } = await createDatabaseSession(
@@ -509,20 +583,17 @@ export function setupAuthRoutes(app: express.Express) {
       try {
         decodedToken = await adminAuth.verifyIdToken(idToken);
       } catch (verifyErr: any) {
-        const errCode = typeof verifyErr?.code === 'string' ? verifyErr.code : 'invalid-token';
+        const classified = classifyFirebaseVerifyError(verifyErr, 'google');
         void recordAuthSecurityEvent(req, {
           eventCategory: 'AUTH_FAILURE',
           threatType: 'INVALID_GOOGLE_ID_TOKEN',
-          httpStatus: 401,
-          reason: `Google ID token verification rejected (${errCode})`,
+          httpStatus: classified.status,
+          reason: `Google ID token verification rejected (${classified.reasonCode})`,
         });
-        return res.status(401).json({
+        return res.status(classified.status).json({
           success: false,
-          code: errCode === 'auth/id-token-expired' ? 'TOKEN_EXPIRED' : 'INVALID_GOOGLE_TOKEN',
-          error:
-            errCode === 'auth/id-token-expired'
-              ? 'Your Google sign-in token expired. Please click Continue with Google again.'
-              : 'Google sign-in could not be verified. Please try again with a genuine Google account.',
+          code: classified.code,
+          error: classified.error,
         });
       }
 
@@ -618,7 +689,7 @@ export function setupAuthRoutes(app: express.Express) {
       }
 
       if (!authz.isPrimaryAdmin) {
-        await touchAuthorizedStaffLastLogin(normalizedEmail);
+        void touchAuthorizedStaffLastLogin(normalizedEmail).catch(() => {});
       }
 
       const { sessionToken, expiresAt } = await createDatabaseSession(

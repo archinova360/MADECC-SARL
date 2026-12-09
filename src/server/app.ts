@@ -57,40 +57,73 @@ import {
 import apiPlatformRoutes from './routes/apiPlatformRoutes.ts';
 
 let isDatabaseSeeded = false;
+let schemaInitPromise: Promise<void> | null = null;
+
+async function initializeAppSchemas(): Promise<void> {
+  const isNetlify = Boolean(
+    process.env.NETLIFY === 'true' ||
+      process.env.NETLIFY === '1' ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME !== undefined ||
+      process.env.LAMBDA_TASK_ROOT !== undefined
+  );
+
+  // Critical auth, security & site-settings tables required immediately by middleware/auth routes
+  const criticalEnsures = Promise.allSettled([
+    ensureSecurityMonitoringTables(),
+    ensureAuthSessionsTable(),
+    ensureAuthorizedLoginEmailsTable(),
+    ensureSiteSettingsTable(),
+  ]);
+
+  const secondaryEnsures = () =>
+    Promise.allSettled([
+      ensureReviewerCredentialsTable(),
+      ensureSalesTables(),
+      ensureErpTables(),
+      ensureSaasTables(),
+      ensureProDocStudioTables(),
+      ensureCorporatePlatformTables(),
+      ensureCmsTables(),
+      ensureIntegrationsTables(),
+      ensurePublishingTables(),
+      ensureApiPlatformTables(),
+      ensureSustainabilityTables(),
+      ensureMediaStorageTables(),
+    ]);
+
+  if (isNetlify) {
+    // Bound cold-start schema checks tightly so Netlify Functions stay well below the 10s timeout
+    await Promise.race([
+      criticalEnsures,
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]);
+    void secondaryEnsures().catch((e: any) =>
+      console.warn('[NETLIFY_SCHEMA_ASYNC]', e?.message || e)
+    );
+    isDatabaseSeeded = true;
+    return;
+  }
+
+  await criticalEnsures;
+  await secondaryEnsures();
+  try {
+    await seedDatabase();
+  } catch (seedErr) {
+    console.error('[SEED_INITIALIZATION_ERROR] Failed to run database seeding:', seedErr);
+  }
+  isDatabaseSeeded = true;
+}
 
 export async function getApp(): Promise<express.Express> {
   if (!isDatabaseSeeded) {
-    try {
-      await ensureSecurityMonitoringTables();
-    } catch (secErr) {
-      console.error('[SECURITY_DB_INIT_ERROR]', secErr);
+    if (!schemaInitPromise) {
+      schemaInitPromise = initializeAppSchemas().finally(() => {
+        if (!isDatabaseSeeded) {
+          schemaInitPromise = null;
+        }
+      });
     }
-    try {
-      await ensureReviewerCredentialsTable();
-      await ensureAuthSessionsTable();
-      await ensureAuthorizedLoginEmailsTable();
-      await ensureSiteSettingsTable();
-      await ensureSalesTables();
-      await ensureErpTables();
-      await ensureSaasTables();
-      await ensureProDocStudioTables();
-      await ensureCorporatePlatformTables();
-      await ensureCmsTables();
-      await ensureIntegrationsTables();
-      await ensurePublishingTables();
-      await ensureApiPlatformTables();
-      await ensureSustainabilityTables();
-      await ensureMediaStorageTables();
-      if (!process.env.NETLIFY) {
-        await seedDatabase();
-      } else {
-        // Run full database seed non-blockingly on Netlify to avoid 10s lambda timeout on cold start
-        seedDatabase().catch((e: any) => console.warn('[NETLIFY_SEED_ASYNC]', e.message));
-      }
-      isDatabaseSeeded = true;
-    } catch (seedErr) {
-      console.error('[SEED_INITIALIZATION_ERROR] Failed to run database seeding:', seedErr);
-    }
+    await schemaInitPromise;
   }
 
   const app = express();

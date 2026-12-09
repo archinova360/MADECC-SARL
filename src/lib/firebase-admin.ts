@@ -64,6 +64,8 @@ export const adminAuth = getAuth(adminApp);
 export function getFirebaseAdminStatus() {
   return {
     projectId: FIREBASE_PROJECT_ID,
+    clientProjectId: firebaseConfig.projectId,
+    projectIdMismatch: FIREBASE_PROJECT_ID !== firebaseConfig.projectId,
     initialized: getApps().length > 0,
     hasServiceAccountCredentials,
     warning: initWarning,

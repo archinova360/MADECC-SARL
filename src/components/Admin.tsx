@@ -1022,29 +1022,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     setSigningIn(true);
     setLoginError(null);
     try {
-      // 1. Check dedicated database-verified reviewer credentials endpoint first
-      try {
-        const revRes = await fetch('/api/auth/reviewer-login', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password }),
-        });
-        const revData = await revRes.json();
-        if (revRes.ok && revData.success && revData.user) {
-          if (revData.token) setStoredAuthToken(revData.token);
-          setDbUser(revData.user);
-          setAdminEmailInput('');
-          setAdminPasswordInput('');
-          if (revData.user.role === 'social_media_reviewer') {
-            setActiveAdminTab('social-studio');
-          }
-          showToast(`Signed in as ${revData.user.email}`, 'success');
-          return;
-        }
-      } catch (_) {}
-
-      // 2. Firebase Email & Password authentication with server-side ID token verification + Neon DB cookie issuance
+      // Firebase Email & Password authentication with server-side ID token verification + Neon DB cookie issuance
       const result = await signInWithEmailAdmin(email, password);
       setDbUser(result.user);
       setAdminEmailInput('');

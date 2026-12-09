@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../lib/ThemeContext.tsx';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
+import { getOptimizedImageUrl, resolveVideoUrl } from '../lib/mediaUrlResolver.ts';
 
 interface ClientUser {
   id: number;
@@ -1027,8 +1028,9 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                   <div className="md:col-span-2 relative rounded-2xl overflow-hidden aspect-video border border-slate-800">
                     <img
-                      src={currentProject.image || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1200&q=80'}
+                      src={getOptimizedImageUrl(currentProject.image, 1200, 80) || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1200&q=80'}
                       alt={currentProject.title}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent flex items-end p-4">
@@ -1138,9 +1140,9 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
                       className="rounded-xl overflow-hidden aspect-video border border-slate-800 relative group cursor-pointer"
                     >
                       {isVideoMedia(item.media_url, item.media_type) ? (
-                        <video src={item.media_url} className="w-full h-full object-cover" muted />
+                        <video src={resolveVideoUrl(item.media_url)} className="w-full h-full object-cover" muted />
                       ) : (
-                        <img src={item.media_url} alt={item.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                        <img src={getOptimizedImageUrl(item.media_url, 600, 75)} alt={item.title} referrerPolicy="no-referrer" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                       )}
                       <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950 text-left">
                         <div className="text-[10px] font-bold text-white line-clamp-1">{item.title}</div>
@@ -1304,9 +1306,9 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
                         {upd.attachment_url && (
                           <div className="w-full md:w-52 aspect-video rounded-xl overflow-hidden bg-slate-950 shrink-0 border border-slate-800">
                             {isVideoMedia(upd.attachment_url, upd.attachment_type) ? (
-                              <video src={upd.attachment_url} controls playsInline className="w-full h-full object-cover" />
+                              <video src={resolveVideoUrl(upd.attachment_url)} controls playsInline className="w-full h-full object-cover" />
                             ) : (
-                              <img src={upd.attachment_url} alt={upd.title} className="w-full h-full object-cover" />
+                              <img src={getOptimizedImageUrl(upd.attachment_url, 600, 80)} alt={upd.title} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                             )}
                           </div>
                         )}
@@ -1430,11 +1432,12 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
                     >
                       <div className="relative aspect-video bg-slate-950 overflow-hidden group">
                         {isVid ? (
-                          <video src={item.media_url} controls playsInline preload="metadata" className="w-full h-full object-cover" />
+                          <video src={resolveVideoUrl(item.media_url)} controls playsInline preload="metadata" className="w-full h-full object-cover" />
                         ) : (
                           <img
-                            src={item.media_url}
+                            src={getOptimizedImageUrl(item.media_url, 800, 80)}
                             alt={item.title}
+                            referrerPolicy="no-referrer"
                             onClick={() => setLightboxMedia(item)}
                             className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 cursor-pointer"
                           />

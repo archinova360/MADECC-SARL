@@ -23,6 +23,7 @@ import {
 import { CompanyDocument, TeamMember } from '../types.ts';
 import { FadeIn, StaggerContainer, StaggerItem, InteractiveCard } from './MotionReveal.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
+import { getOptimizedImageUrl } from '../lib/mediaUrlResolver.ts';
 import { CmsCustomSections, sanitizeClientHtml } from './cms/CmsCustomSections.tsx';
 import {
   usePublicCorporateData,
@@ -439,7 +440,7 @@ export default function About() {
                     {/* Headshot */}
                     <div className="aspect-square rounded-xl overflow-hidden relative bg-slate-950 border border-slate-850">
                       <img 
-                        src={failedImages[member.id] || !member.image ? DEFAULT_FALLBACK : member.image} 
+                        src={failedImages[member.id] || !member.image ? DEFAULT_FALLBACK : getOptimizedImageUrl(member.image, 600, 80)} 
                         alt={member.name}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"

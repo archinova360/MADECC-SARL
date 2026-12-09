@@ -16,6 +16,13 @@ import {
 } from 'lucide-react';
 import { Project, Category, ProjectProgress, GalleryItem } from '../types.ts';
 import { getOptimizedImageUrl, formatCurrency } from '../lib/utils.ts';
+import { resolveVideoUrl } from '../lib/mediaUrlResolver.ts';
+
+function getYouTubeId(url?: string | null): string | null {
+  if (!url) return null;
+  const match = url.match(/^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/);
+  return match && match[2].length === 11 ? match[2] : null;
+}
 import { ProjectListSkeleton } from './Skeleton.tsx';
 import { FadeIn, StaggerContainer, StaggerItem, InteractiveCard } from './MotionReveal.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
@@ -237,19 +244,36 @@ export default function Projects({ selectedProjectId, setSelectedProjectId }: Pr
                     {activeProject.description}
                   </p>
 
-                  {activeProject.videoUrl && (
-                    <div className="pt-6 border-t border-slate-800">
-                      <span className="block text-[10px] text-slate-500 uppercase font-mono mb-2">Project Video Briefing</span>
-                      <div className="rounded-xl overflow-hidden border border-slate-800 bg-black aspect-video relative">
-                        <video 
-                          src={activeProject.videoUrl} 
-                          controls 
-                          className="w-full h-full object-contain"
-                          preload="metadata"
-                        />
+                  {activeProject.videoUrl && (() => {
+                    const resolvedVid = resolveVideoUrl(activeProject.videoUrl);
+                    const ytId = getYouTubeId(resolvedVid);
+                    return (
+                      <div className="pt-6 border-t border-slate-800">
+                        <span className="block text-[10px] text-slate-500 uppercase font-mono mb-2">Project Video Briefing</span>
+                        <div className="rounded-xl overflow-hidden border border-slate-800 bg-black aspect-video relative">
+                          {ytId ? (
+                            <iframe
+                              className="w-full h-full"
+                              src={`https://www.youtube.com/embed/${ytId}?rel=0`}
+                              title={`${activeProject.title} video briefing`}
+                              loading="lazy"
+                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                              allowFullScreen
+                            />
+                          ) : (
+                            <video
+                              src={resolvedVid}
+                              poster={activeProject.image ? getOptimizedImageUrl(activeProject.image, 1000, 80) : undefined}
+                              controls
+                              playsInline
+                              className="w-full h-full object-contain"
+                              preload="metadata"
+                            />
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   <div className="grid grid-cols-2 gap-6 pt-4 border-t border-slate-800 text-sm">
                     <div className="flex items-start gap-2.5">
@@ -554,17 +578,31 @@ export default function Projects({ selectedProjectId, setSelectedProjectId }: Pr
                       className="bg-slate-900/50 border border-slate-800/85 rounded-xl overflow-hidden shadow-sm hover:border-slate-750 transition-all flex flex-col h-full group"
                     >
                       <div className="relative h-60 bg-slate-950 overflow-hidden flex items-center justify-center">
-                        {item.videoUrl ? (
-                          <video
-                            src={item.videoUrl}
-                            poster={item.imageUrl}
-                            controls
-                            className="w-full h-full object-cover"
-                            preload="none"
-                          />
-                        ) : (
+                        {item.videoUrl ? (() => {
+                          const resolvedVid = resolveVideoUrl(item.videoUrl);
+                          const ytId = getYouTubeId(resolvedVid);
+                          return ytId ? (
+                            <iframe
+                              className="w-full h-full"
+                              src={`https://www.youtube.com/embed/${ytId}?rel=0`}
+                              title={item.title}
+                              loading="lazy"
+                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                              allowFullScreen
+                            />
+                          ) : (
+                            <video
+                              src={resolvedVid}
+                              poster={getOptimizedImageUrl(item.imageUrl, 800, 75)}
+                              controls
+                              playsInline
+                              className="w-full h-full object-cover"
+                              preload="metadata"
+                            />
+                          );
+                        })() : (
                           <img
-                            src={item.imageUrl}
+                            src={getOptimizedImageUrl(item.imageUrl, 800, 80)}
                             alt={item.title}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             referrerPolicy="no-referrer"

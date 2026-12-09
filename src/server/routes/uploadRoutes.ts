@@ -488,6 +488,7 @@ async function issueUploadTicket(opts: {
 export function setupUploadRoutes(app: express.Express) {
   app.get('/api/resolve-image', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const forceRedirect = String(req.query.redirect || '') === '1';
     if (!rawUrl) return res.status(400).json({ success: false, error: 'Missing url query parameter' });
     let targetUrl = rawUrl;
     if (targetUrl.startsWith('http://')) {
@@ -495,6 +496,38 @@ export function setupUploadRoutes(app: express.Express) {
     } else if (!targetUrl.startsWith('https://')) {
       targetUrl = 'https://' + targetUrl;
     }
+
+    const sendImageOrRedirect = async (imageUrl: string) => {
+      await validateRemoteHttpsUrlForSsrf(imageUrl);
+      if (forceRedirect) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.redirect(imageUrl);
+      }
+      try {
+        const imgResp = await fetch(imageUrl, {
+          method: 'GET',
+          headers: { Accept: 'image/*,*/*;q=0.5', 'User-Agent': 'MADECC-Media-Resolver/1.0' },
+          signal: AbortSignal.timeout(7000),
+        });
+        const imgCt = String(imgResp.headers.get('content-type') || '').toLowerCase();
+        const declaredLen = Number(imgResp.headers.get('content-length') || '0');
+        const MAX_PROXY_IMAGE_BYTES = 4 * 1024 * 1024;
+        if (imgResp.ok && imgCt.startsWith('image/') && (!declaredLen || declaredLen <= MAX_PROXY_IMAGE_BYTES)) {
+          const buf = Buffer.from(await imgResp.arrayBuffer());
+          if (buf.byteLength > 0 && buf.byteLength <= MAX_PROXY_IMAGE_BYTES) {
+            res.setHeader('Content-Type', imgCt.split(';')[0].trim());
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+            res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+            return res.status(200).send(buf);
+          }
+        }
+      } catch {
+        // Fallback to redirect when upstream streaming times out or exceeds serverless cap
+      }
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.redirect(imageUrl);
+    };
 
     try {
       const validated = await validateRemoteHttpsUrlForSsrf(targetUrl);
@@ -509,8 +542,7 @@ export function setupUploadRoutes(app: express.Express) {
       });
       const contentType = String(probed.headers['content-type'] || '').toLowerCase();
       if (contentType.startsWith('image/')) {
-        res.setHeader('Cache-Control', 'public, max-age=3600');
-        return res.redirect(probed.finalUrl || validated.toString());
+        return await sendImageOrRedirect(probed.finalUrl || validated.toString());
       }
       if (contentType.includes('text/html') && probed.bodyText) {
         const metaMatch =
@@ -520,9 +552,7 @@ export function setupUploadRoutes(app: express.Express) {
         const extracted = metaMatch?.[1]?.trim();
         if (extracted) {
           const resolvedImageUrl = new URL(extracted, probed.finalUrl || validated.toString()).toString();
-          await validateRemoteHttpsUrlForSsrf(resolvedImageUrl);
-          res.setHeader('Cache-Control', 'public, max-age=3600');
-          return res.redirect(resolvedImageUrl);
+          return await sendImageOrRedirect(resolvedImageUrl);
         }
       }
       return res.status(422).json({

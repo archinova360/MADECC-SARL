@@ -7,6 +7,7 @@ import {
 } from '../lib/firebase.ts';
 import { useTheme } from '../lib/ThemeContext.tsx';
 import { useLanguage } from '../lib/LanguageContext.tsx';
+import { resolveMediaUrl } from '../lib/mediaUrlResolver.ts';
 import { 
   HardHat, 
   Menu, 
@@ -419,9 +420,11 @@ export default function Navbar({
 
   const isFlagship = currentTenant.isFlagship !== false;
   const resolvedBrandName = (isFlagship && settings?.siteName) ? settings.siteName : currentTenant.name;
-  const resolvedLogoUrl = isFlagship
-    ? (settings?.logoUrl && settings.logoUrl !== '/logo.png' ? settings.logoUrl : '/logo.webp')
-    : (currentTenant.logoUrl && currentTenant.logoUrl !== '/logo.png' ? currentTenant.logoUrl : '/logo.webp');
+  const resolvedLogoUrl = resolveMediaUrl(
+    isFlagship
+      ? (settings?.logoUrl && settings.logoUrl !== '/logo.png' ? settings.logoUrl : '/logo.webp')
+      : (currentTenant.logoUrl && currentTenant.logoUrl !== '/logo.png' ? currentTenant.logoUrl : '/logo.webp')
+  ) || '/logo.webp';
 
   const headerStyle = settings?.themeSettings?.headerStyle || 'sticky';
   const navPositionClass = headerStyle === 'static' ? 'relative' : 'sticky top-0';

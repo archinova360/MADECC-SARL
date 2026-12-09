@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { useCmsPagesRegistry } from '../lib/useCmsPage.ts';
+import { resolveMediaUrl } from '../lib/mediaUrlResolver.ts';
 
 interface FooterProps {
   setCurrentTab: (tab: string) => void;
@@ -114,7 +115,7 @@ export default function Footer({ setCurrentTab }: FooterProps) {
             <div className="flex items-center gap-3">
               <div className="h-10 w-10 rounded-lg overflow-hidden bg-slate-900 border border-slate-800 flex items-center justify-center shrink-0">
                 <img 
-                  src={settings?.logoUrl && settings.logoUrl !== '/logo.png' ? settings.logoUrl : '/logo.webp'} 
+                  src={resolveMediaUrl(settings?.logoUrl && settings.logoUrl !== '/logo.png' ? settings.logoUrl : '/logo.webp') || '/logo.webp'} 
                   alt={`${settings?.siteName || 'MADECC GROUP'} Logo`} 
                   width={40}
                   height={40}

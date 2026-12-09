@@ -181,6 +181,7 @@ export default function HeroVideoPlayer({
   const [touchEnd, setTouchEnd] = useState<number | null>(null);
   const [videoRequested, setVideoRequested] = useState(Boolean(isPreview));
   const [brokenPosters, setBrokenPosters] = useState<Record<string, boolean>>({});
+  const [posterFallbackLevel, setPosterFallbackLevel] = useState<Record<string, number>>({});
 
   const [isMobileViewport, setIsMobileViewport] = useState(
     () => typeof window !== 'undefined' && window.innerWidth < 768
@@ -335,26 +336,46 @@ export default function HeroVideoPlayer({
               aria-hidden={!isActive}
               aria-label={`Slide ${idx + 1} of ${slides.length}: ${item.title}`}
             >
-              {/* Cinematic Background Poster Image - LCP optimized with responsive srcSet & priority for first slide */}
-              {!brokenPosters[String(item.id)] && (
-                <img
-                  src={getOptimizedImageUrl(item.posterUrl, 800, 75)}
-                  srcSet={`${getOptimizedImageUrl(item.posterUrl, 480, 70)} 480w, ${getOptimizedImageUrl(item.posterUrl, 768, 75)} 768w, ${getOptimizedImageUrl(item.posterUrl, 1200, 80)} 1200w`}
-                  sizes="(max-width: 768px) 100vw, 1200px"
-                  alt={item.alt || (idx === 0 && config?.imageAlt ? config.imageAlt : item.title)}
-                  width={800}
-                  height={450}
-                  decoding={idx === 0 ? 'sync' : 'async'}
-                  loading={idx === 0 ? 'eager' : 'lazy'}
-                  referrerPolicy="no-referrer"
-                  {...({ fetchPriority: idx === 0 ? 'high' : 'low' } as any)}
-                  className="absolute inset-0 w-full h-full object-cover"
-                  onError={() => {
-                    reportMediaLoadWarning('HeroVideoPlayer:poster', item.posterUrl);
-                    setBrokenPosters((prev) => ({ ...prev, [String(item.id)]: true }));
-                  }}
-                />
-              )}
+              {/* Cinematic Background Poster Image - LCP optimized with multi-step fallback */}
+              {!brokenPosters[String(item.id)] && (() => {
+                const key = String(item.id);
+                const level = posterFallbackLevel[key] || 0;
+                const fallbackStaticPoster = DEFAULT_HERO_VIDEOS[idx % DEFAULT_HERO_VIDEOS.length].posterUrl;
+                const activePosterSrc =
+                  level === 0
+                    ? getOptimizedImageUrl(item.posterUrl, 800, 75)
+                    : level === 1
+                      ? resolveMediaUrl(item.posterUrl)
+                      : fallbackStaticPoster;
+                const activePosterSrcSet =
+                  level === 0
+                    ? `${getOptimizedImageUrl(item.posterUrl, 480, 70)} 480w, ${getOptimizedImageUrl(item.posterUrl, 768, 75)} 768w, ${getOptimizedImageUrl(item.posterUrl, 1200, 80)} 1200w`
+                    : undefined;
+
+                return (
+                  <img
+                    src={activePosterSrc || fallbackStaticPoster}
+                    srcSet={activePosterSrcSet}
+                    sizes="(max-width: 768px) 100vw, 1200px"
+                    alt={item.alt || (idx === 0 && config?.imageAlt ? config.imageAlt : item.title)}
+                    width={800}
+                    height={450}
+                    decoding={idx === 0 ? 'sync' : 'async'}
+                    loading={idx === 0 ? 'eager' : 'lazy'}
+                    referrerPolicy="no-referrer"
+                    {...({ fetchPriority: idx === 0 ? 'high' : 'low' } as any)}
+                    className="absolute inset-0 w-full h-full object-cover"
+                    onError={() => {
+                      reportMediaLoadWarning('HeroVideoPlayer:poster', item.posterUrl);
+                      if (level < 2) {
+                        setPosterFallbackLevel((prev) => ({ ...prev, [key]: level + 1 }));
+                      } else {
+                        setBrokenPosters((prev) => ({ ...prev, [key]: true }));
+                      }
+                    }}
+                  />
+                );
+              })()}
 
               {/* YouTube Video Player Embed - only active slide on explicit user request */}
               {effectiveShowVideo && ytId && isActive && videoRequested && (
@@ -373,6 +394,7 @@ export default function HeroVideoPlayer({
               {effectiveShowVideo && videoRequested && isActive && item.videoUrl && !ytId && (
                 <video
                   ref={el => { videoRefs.current[idx] = el; }}
+                  src={item.videoUrl}
                   className="absolute inset-0 w-full h-full object-cover opacity-80 transition-opacity duration-500"
                   poster={brokenPosters[String(item.id)] ? undefined : getOptimizedImageUrl(item.posterUrl, 1280, 80)}
                   playsInline
@@ -380,15 +402,12 @@ export default function HeroVideoPlayer({
                   muted={isMuted}
                   loop
                   preload="metadata"
-                  crossOrigin="anonymous"
                   onError={(e) => {
                     reportMediaLoadWarning('HeroVideoPlayer:video', item.videoUrl);
                     const target = e.currentTarget;
                     target.style.display = 'none';
                   }}
-                >
-                  <source src={item.videoUrl} type="video/mp4" />
-                </video>
+                />
               )}
 
               {/* Subtle ambient gradient vignette */}

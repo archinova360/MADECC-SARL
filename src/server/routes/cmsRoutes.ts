@@ -1504,8 +1504,8 @@ export function setupCmsRoutes(app: express.Express) {
         const DEFAULT_MEDIA_ASSETS = [
           {
             title: 'Cinematic Construction & Crane Aerial Video Reel',
-            filename: 'mixkit-construction-site-cranes.mp4',
-            fileUrl: 'https://assets.mixkit.co/videos/preview/mixkit-construction-site-with-cranes-and-workers-40915-large.mp4',
+            filename: 'madecc-construction-aerial-reel.mp4',
+            fileUrl: 'https://res.cloudinary.com/vx70nmfp/video/upload/v1784352352/madecc/vndehtcguqnlavawz1cp.mp4',
             fileType: 'video',
             mimeType: 'video/mp4',
             fileSize: 14500000,

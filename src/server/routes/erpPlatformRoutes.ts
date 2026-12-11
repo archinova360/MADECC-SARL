@@ -1,12 +1,122 @@
 import express from 'express';
+import crypto from 'crypto';
 import { pool, getOrInitPool } from '../../db/index.ts';
 import { ensureErpTables } from '../../db/ensureErpTables.ts';
+import { requireStaffOrAdmin } from '../../middleware/auth.ts';
+import { sanitizeRichHtml } from '../cmsSanitizer.ts';
+import { resolveSafePublicOrigin } from '../corsOrigins.ts';
 import {
   sendEmail,
   sendNotificationEmail,
   buildBrandedHtmlTemplate,
   SMTP_CANONICAL_USER
 } from '../mailService.ts';
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getClientSessionSecret(): string {
+  const secret =
+    process.env.SESSION_SECRET ||
+    process.env.CSRF_SECRET ||
+    process.env.ADMIN_ACCESS_KEY ||
+    process.env.DATABASE_URL;
+  if (secret && secret.trim().length >= 8) {
+    return crypto.createHash('sha256').update(`madecc-client-session:${secret}`).digest('hex');
+  }
+  return 'madecc-dev-ephemeral-client-secret';
+}
+
+function hashClientPassword(plainPassword: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plainPassword, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyClientPassword(candidate: string, storedHash?: string | null): { valid: boolean; needsRehash: boolean } {
+  if (!storedHash || typeof storedHash !== 'string' || !candidate) {
+    return { valid: false, needsRehash: false };
+  }
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return { valid: false, needsRehash: false };
+    const [, salt, expectedHex] = parts;
+    try {
+      const candidateBuf = crypto.scryptSync(candidate, salt, 64);
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      if (candidateBuf.length !== expectedBuf.length) return { valid: false, needsRehash: false };
+      return { valid: crypto.timingSafeEqual(candidateBuf, expectedBuf), needsRehash: false };
+    } catch {
+      return { valid: false, needsRehash: false };
+    }
+  }
+  // Legacy plaintext compatibility: constant-time compare and trigger seamless upgrade to scrypt
+  const a = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(storedHash, 'utf8').digest();
+  const valid = crypto.timingSafeEqual(a, b);
+  return { valid, needsRehash: valid };
+}
+
+function signClientSessionToken(clientId: number, ttlMs = 7 * 24 * 60 * 60 * 1000): string {
+  const exp = Date.now() + ttlMs;
+  const payload = `clt2.${clientId}.${exp}`;
+  const sig = crypto.createHmac('sha256', getClientSessionSecret()).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyClientSessionToken(token?: string | null): number | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 4 || parts[0] !== 'clt2') return null;
+  const clientId = Number(parts[1]);
+  const exp = Number(parts[2]);
+  const sig = parts[3];
+  if (!Number.isInteger(clientId) || clientId <= 0 || !Number.isFinite(exp) || exp <= Date.now()) {
+    return null;
+  }
+  const payload = `${parts[0]}.${parts[1]}.${parts[2]}`;
+  const expectedSig = crypto.createHmac('sha256', getClientSessionSecret()).update(payload).digest('base64url');
+  try {
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    return clientId;
+  } catch {
+    return null;
+  }
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production' || process.env.NETLIFY || process.env.VERCEL);
+}
+
+function getClientCookieOptions(req: express.Request, maxAge?: number): express.CookieOptions {
+  const isHttps = isHttpsRequest(req);
+  const opts: express.CookieOptions & { partitioned?: boolean } = {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    path: '/',
+    ...(isHttps ? { partitioned: true } : {}),
+    ...(typeof maxAge === 'number' ? { maxAge } : {})
+  };
+  return opts;
+}
+
+function hasStaffAuthCandidate(req: express.Request): boolean {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const candidate = authHeader.slice('Bearer '.length).trim();
+    if (candidate && candidate !== 'null' && candidate !== 'undefined') return true;
+  }
+  return Boolean((req as any).cookies?.madecc_auth_session || (req as any).cookies?.madecc_reviewer_session);
+}
 
 function inferMediaType(url: string, explicitType?: string): 'PHOTO' | 'VIDEO' {
   if (explicitType && explicitType.toUpperCase() === 'VIDEO') return 'VIDEO';
@@ -40,8 +150,7 @@ function formatClientRow(r: any) {
 
 export function setupErpPlatformRoutes(app: express.Express) {
   const router = express.Router();
-  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.NETLIFY);
-  const siteBaseUrl = process.env.URL || process.env.DEPLOY_PRIME_URL || 'https://madeccgroup.online';
+  const siteBaseUrl = resolveSafePublicOrigin();
 
   // Ensure tables on first ERP/Client request (no-op after first pass)
   router.use(async (_req, _res, next) => {
@@ -59,6 +168,68 @@ export function setupErpPlatformRoutes(app: express.Express) {
       throw new Error('Database pool not available');
     }
     return await activePool.connect();
+  };
+
+  const requireClientSelfOrStaff = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (hasStaffAuthCandidate(req)) {
+      return requireStaffOrAdmin(req as any, res, next);
+    }
+    const verifiedClientId = verifyClientSessionToken((req as any).cookies?.madecc_client_token);
+    if (!verifiedClientId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Client authentication required.' });
+    }
+    const requestedId = Number(req.params.id);
+    if (!Number.isInteger(requestedId) || requestedId !== verifiedClientId) {
+      return res.status(403).json({ success: false, message: 'Forbidden: You may only access your own client portal account.' });
+    }
+    (req as any).authenticatedClientId = verifiedClientId;
+    return next();
+  };
+
+  const requireClientProjectAccessOrStaff = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (hasStaffAuthCandidate(req)) {
+      return requireStaffOrAdmin(req as any, res, next);
+    }
+    const verifiedClientId = verifyClientSessionToken((req as any).cookies?.madecc_client_token);
+    if (!verifiedClientId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Authentication required.' });
+    }
+    const projectId = Number(req.params.projectId || req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid project ID.' });
+    }
+    let dbClient;
+    try {
+      dbClient = await getDbClient();
+      const accessRes = await dbClient.query(
+        `SELECT 1 FROM client_projects WHERE client_id = $1 AND project_id = $2
+         UNION ALL
+         SELECT 1 FROM project_invoices WHERE client_id = $1 AND project_id = $2
+         LIMIT 1`,
+        [verifiedClientId, projectId]
+      );
+      if (accessRes.rows.length === 0) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Project is not assigned to your client account.' });
+      }
+      (req as any).authenticatedClientId = verifiedClientId;
+      return next();
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err.message });
+    } finally {
+      if (dbClient) dbClient.release();
+    }
+  };
+
+  const requireClientOrStaff = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (hasStaffAuthCandidate(req)) {
+      return requireStaffOrAdmin(req as any, res, next);
+    }
+    const verifiedClientId = verifyClientSessionToken((req as any).cookies?.madecc_client_token);
+    if (!verifiedClientId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Authentication required.' });
+    }
+    (req as any).authenticatedClientId = verifiedClientId;
+    return next();
   };
 
   // ==========================================
@@ -90,23 +261,23 @@ export function setupErpPlatformRoutes(app: express.Express) {
         return res.status(403).json({ success: false, message: 'This client portal account is currently suspended. Please contact MADECC administration.' });
       }
 
-      const validPassword =
-        !clientRecord.password_hash ||
-        clientRecord.password_hash === password;
+      const { valid, needsRehash } = verifyClientPassword(String(password), clientRecord.password_hash);
 
-      if (!validPassword) {
+      if (!valid) {
         return res.status(401).json({ success: false, message: 'Invalid password provided. Use Forgot Password if you need a reset.' });
       }
 
-      await client.query('UPDATE clients SET last_login = now() WHERE id = $1', [clientRecord.id]);
+      if (needsRehash) {
+        await client.query(
+          'UPDATE clients SET password_hash = $1, last_login = now() WHERE id = $2',
+          [hashClientPassword(String(password)), clientRecord.id]
+        );
+      } else {
+        await client.query('UPDATE clients SET last_login = now() WHERE id = $1', [clientRecord.id]);
+      }
 
-      res.cookie('madecc_client_token', `clt_${clientRecord.id}_${Date.now()}`, {
-        httpOnly: true,
-        secure: isProd,
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        sameSite: 'lax',
-        path: '/'
-      });
+      const signedToken = signClientSessionToken(clientRecord.id);
+      res.cookie('madecc_client_token', signedToken, getClientCookieOptions(req, 7 * 24 * 60 * 60 * 1000));
 
       return res.json({
         success: true,
@@ -122,29 +293,14 @@ export function setupErpPlatformRoutes(app: express.Express) {
   });
 
   // Client Logout
-  router.post('/client/logout', (_req, res) => {
-    res.clearCookie('madecc_client_token', {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: 'lax',
-      path: '/'
-    });
+  router.post('/client/logout', (req, res) => {
+    res.clearCookie('madecc_client_token', getClientCookieOptions(req));
     return res.json({ success: true, message: 'Signed out cleanly' });
   });
 
   // Current Authenticated Client Session Check
   router.get('/client/me', async (req, res) => {
-    const token = req.cookies?.madecc_client_token;
-    const queryId = req.query.clientId ? Number(req.query.clientId) : null;
-
-    let targetId: number | null = null;
-    if (token && typeof token === 'string' && token.startsWith('clt_')) {
-      const parts = token.split('_');
-      const parsed = Number(parts[1]);
-      if (Number.isFinite(parsed) && parsed > 0) targetId = parsed;
-    } else if (queryId && Number.isFinite(queryId)) {
-      targetId = queryId;
-    }
+    const targetId = verifyClientSessionToken(req.cookies?.madecc_client_token);
 
     if (!targetId) {
       return res.status(401).json({ success: false, message: 'Not authenticated' });
@@ -185,19 +341,20 @@ export function setupErpPlatformRoutes(app: express.Express) {
       }
 
       const rec = result.rows[0];
-      const tempPassword = `Madecc-${Math.floor(100000 + Math.random() * 900000)}`;
-      await client.query('UPDATE clients SET password_hash = $1, updated_at = now() WHERE id = $2', [tempPassword, rec.id]);
+      const tempPassword = `Madecc-${crypto.randomBytes(4).toString('hex')}`;
+      const hashedTemp = hashClientPassword(tempPassword);
+      await client.query('UPDATE clients SET password_hash = $1, updated_at = now() WHERE id = $2', [hashedTemp, rec.id]);
 
       const html = buildBrandedHtmlTemplate({
         title: 'Client Portal Password Reset',
         badge: 'SECURITY & PORTAL ACCESS',
-        recipientName: rec.full_name,
+        recipientName: escapeHtml(rec.full_name),
         leadParagraph: 'A password reset was requested for your MADECC GROUP Client Construction Portal account.',
         sectionsHtml: `
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-            <p style="margin:0 0 8px 0;font-size:13px;color:#475569;"><strong>Client Code:</strong> ${rec.client_code}</p>
-            <p style="margin:0 0 8px 0;font-size:13px;color:#475569;"><strong>Login Email:</strong> ${rec.email}</p>
-            <p style="margin:0;font-size:15px;color:#0f172a;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:3px 8px;border-radius:6px;color:#b45309;font-weight:700;">${tempPassword}</code></p>
+            <p style="margin:0 0 8px 0;font-size:13px;color:#475569;"><strong>Client Code:</strong> ${escapeHtml(rec.client_code)}</p>
+            <p style="margin:0 0 8px 0;font-size:13px;color:#475569;"><strong>Login Email:</strong> ${escapeHtml(rec.email)}</p>
+            <p style="margin:0;font-size:15px;color:#0f172a;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:3px 8px;border-radius:6px;color:#b45309;font-weight:700;">${escapeHtml(tempPassword)}</code></p>
           </div>
           <p style="font-size:13px;color:#64748b;">Please sign in and update your password inside the Profile tab for ongoing security.</p>
         `,
@@ -224,7 +381,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   });
 
   // Client Profile Read
-  router.get('/client/profile/:id', async (req, res) => {
+  router.get('/client/profile/:id', requireClientSelfOrStaff, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -244,7 +401,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   });
 
   // Client Profile & Password Update
-  router.put('/client/profile/:id', async (req, res) => {
+  router.put('/client/profile/:id', requireClientSelfOrStaff, async (req, res) => {
     const {
       fullName,
       companyName,
@@ -268,13 +425,17 @@ export function setupErpPlatformRoutes(app: express.Express) {
 
       let updatedPassword = rec.password_hash;
       if (newPassword && String(newPassword).trim().length > 0) {
-        if (String(newPassword).trim().length < 6) {
+        const trimmedNew = String(newPassword).trim();
+        if (trimmedNew.length < 6) {
           return res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });
         }
-        if (rec.password_hash && currentPassword !== rec.password_hash) {
-          return res.status(400).json({ success: false, message: 'Current password is incorrect.' });
+        if (rec.password_hash) {
+          const check = verifyClientPassword(String(currentPassword || ''), rec.password_hash);
+          if (!check.valid) {
+            return res.status(400).json({ success: false, message: 'Current password is incorrect.' });
+          }
         }
-        updatedPassword = String(newPassword).trim();
+        updatedPassword = hashClientPassword(trimmedNew);
       }
 
       const updateRes = await client.query(
@@ -306,7 +467,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   });
 
   // Client Assigned Projects (Enriched with Live Admin Updates, Milestones & Media Counts)
-  router.get('/client/:id/projects', async (req, res) => {
+  router.get('/client/:id/projects', requireClientSelfOrStaff, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -354,54 +515,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
         WHERE cp.client_id = $1
         ORDER BY p.id DESC
       `;
-      let result = await client.query(query, [req.params.id]);
-
-      if (result.rows.length === 0) {
-        const fallback = await client.query(`
-          SELECT 
-            p.id,
-            COALESCE(p.title, 'MADECC Construction Project') as title,
-            p.description,
-            COALESCE(cat.name, 'Civil Construction') as category,
-            p.location,
-            p.budget,
-            p.status,
-            p.image,
-            p.video_url,
-            TO_CHAR(p.start_date, 'YYYY-MM-DD') as start_date,
-            TO_CHAR(p.end_date, 'YYYY-MM-DD') as end_date,
-            'PROJECT_SPONSOR' as client_role,
-            'FULL' as access_level,
-            lu.phase as current_phase,
-            lu.title as latest_update_title,
-            lu.summary as latest_update_summary,
-            lu.status_badge as schedule_status,
-            lu.schedule_variance,
-            lu.delay_explanation,
-            lu.supervisor_name,
-            lu.supervisor_phone,
-            lu.workforce_on_site,
-            TO_CHAR(lu.update_date, 'YYYY-MM-DD') as last_update_date,
-            COALESCE(
-              lu.completion_percentage,
-              (SELECT ROUND(AVG(percentage))::int FROM project_progress WHERE project_id = p.id),
-              CASE WHEN LOWER(p.status) = 'completed' THEN 100 ELSE 35 END
-            ) as completion_percentage,
-            (SELECT COUNT(*)::int FROM project_progress WHERE project_id = p.id) as milestones_count,
-            (SELECT COUNT(*)::int FROM project_media WHERE project_id = p.id AND is_client_visible = true) as media_count
-          FROM projects p
-          LEFT JOIN categories cat ON cat.id = p.category_id
-          LEFT JOIN LATERAL (
-            SELECT * FROM project_updates u
-            WHERE u.project_id = p.id AND u.is_client_visible = true
-            ORDER BY u.update_date DESC, u.id DESC
-            LIMIT 1
-          ) lu ON TRUE
-          ORDER BY p.id ASC
-          LIMIT 2
-        `);
-        result = fallback;
-      }
+      const result = await client.query(query, [req.params.id]);
 
       return res.json({ success: true, projects: result.rows });
     } catch (err: any) {
@@ -413,7 +527,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   });
 
   // Client Project Live Updates (Published & Visible Only)
-  router.get('/client/projects/:projectId/updates', async (req, res) => {
+  router.get('/client/projects/:projectId/updates', requireClientProjectAccessOrStaff, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -439,7 +553,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   });
 
   // Client Project Media (Published only)
-  router.get('/client/projects/:projectId/media', async (req, res) => {
+  router.get('/client/projects/:projectId/media', requireClientProjectAccessOrStaff, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -459,8 +573,36 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
+  // Client Project Milestones (Assigned project only)
+  router.get('/client/projects/:projectId/milestones', requireClientProjectAccessOrStaff, async (req, res) => {
+    let client;
+    try {
+      client = await getDbClient();
+      const result = await client.query(
+        `SELECT 
+           id,
+           project_id,
+           milestone_name,
+           milestone_name as milestone,
+           description,
+           percentage,
+           status,
+           TO_CHAR(date, 'YYYY-MM-DD') as date
+         FROM project_progress
+         WHERE project_id = $1
+         ORDER BY date ASC, id ASC`,
+        [req.params.projectId]
+      );
+      return res.json({ success: true, milestones: result.rows });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err.message });
+    } finally {
+      if (client) client.release();
+    }
+  });
+
   // Client Invoices
-  router.get('/client/:id/invoices', async (req, res) => {
+  router.get('/client/:id/invoices', requireClientSelfOrStaff, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -472,7 +614,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
           COALESCE(p.title, 'Project #' || i.project_id) as project_title
         FROM project_invoices i
         LEFT JOIN projects p ON p.id = i.project_id
-        WHERE i.client_id = $1 OR i.client_id IS NULL
+        WHERE i.client_id = $1
         ORDER BY i.id DESC
       `;
       const invoices = await client.query(invQuery, [req.params.id]);
@@ -507,13 +649,15 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 2. ADMIN ERP: CLIENT MANAGEMENT
   // ==========================================
 
-  router.get('/erp/clients', async (_req, res) => {
+  router.get('/erp/clients', requireStaffOrAdmin, async (_req, res) => {
     let client;
     try {
       client = await getDbClient();
       const query = `
         SELECT 
-          c.*,
+          c.id, c.client_code, c.full_name, c.company_name, c.email,
+          c.phone, c.phone_secondary, c.address, c.city, c.country,
+          c.notes, c.status, c.created_at, c.updated_at, c.last_login,
           COUNT(DISTINCT cp.project_id) as assigned_projects_count,
           COALESCE(SUM(i.total_amount_xaf), 0) as total_invoiced_xaf,
           COALESCE(SUM(i.paid_amount_xaf), 0) as total_paid_xaf,
@@ -533,7 +677,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/clients', async (req, res) => {
+  router.post('/erp/clients', requireStaffOrAdmin, async (req, res) => {
     const {
       fullName, companyName, email, phone, phoneSecondary,
       address, city, notes, defaultPassword, projectId, sendEmailInvite
@@ -546,13 +690,14 @@ export function setupErpPlatformRoutes(app: express.Express) {
     try {
       client = await getDbClient();
       const code = `CLT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
-      const pwd = defaultPassword || 'Client2026@Madecc';
+      const plainPwd = defaultPassword ? String(defaultPassword).trim() : `Madecc-${crypto.randomBytes(4).toString('hex')}`;
+      const hashedPwd = hashClientPassword(plainPwd);
 
       const result = await client.query(
         `INSERT INTO clients (client_code, full_name, company_name, email, password_hash, phone, phone_secondary, address, city, notes, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'ACTIVE')
-         RETURNING *`,
-        [code, fullName, companyName || '', email.trim(), pwd, phone || '', phoneSecondary || '', address || '', city || 'Yaoundé', notes || '']
+         RETURNING id, client_code, full_name, company_name, email, phone, phone_secondary, address, city, country, notes, status, created_at, updated_at, last_login`,
+        [code, fullName, companyName || '', email.trim(), hashedPwd, phone || '', phoneSecondary || '', address || '', city || 'Yaoundé', notes || '']
       );
 
       const createdClient = result.rows[0];
@@ -571,13 +716,13 @@ export function setupErpPlatformRoutes(app: express.Express) {
           const html = buildBrandedHtmlTemplate({
             title: 'Your MADECC GROUP Client Portal Access Is Ready',
             badge: 'CLIENT PORTAL INVITATION',
-            recipientName: createdClient.full_name,
+            recipientName: escapeHtml(createdClient.full_name),
             leadParagraph: 'Your dedicated Client Construction Monitoring Portal has been provisioned. Track real-time engineering updates, site photos/videos, milestones, and invoices securely.',
             sectionsHtml: `
               <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-                <p style="margin:0 0 8px 0;font-size:13px;"><strong>Client Reference Code:</strong> ${createdClient.client_code}</p>
-                <p style="margin:0 0 8px 0;font-size:13px;"><strong>Login Email:</strong> ${createdClient.email}</p>
-                <p style="margin:0;font-size:14px;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:2px 8px;border-radius:4px;color:#b45309;font-weight:700;">${pwd}</code></p>
+                <p style="margin:0 0 8px 0;font-size:13px;"><strong>Client Reference Code:</strong> ${escapeHtml(createdClient.client_code)}</p>
+                <p style="margin:0 0 8px 0;font-size:13px;"><strong>Login Email:</strong> ${escapeHtml(createdClient.email)}</p>
+                <p style="margin:0;font-size:14px;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:2px 8px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml(plainPwd)}</code></p>
               </div>
             `,
             actionButton: { label: 'Sign In to Client Portal', url: `${siteBaseUrl}/client-portal` }
@@ -585,7 +730,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
           await sendEmail(
             createdClient.email,
             `Welcome to MADECC GROUP Client Portal (${createdClient.client_code})`,
-            `Welcome ${createdClient.full_name},\nLogin: ${createdClient.email}\nPassword: ${pwd}\nPortal: ${siteBaseUrl}/client-portal`,
+            `Welcome ${createdClient.full_name},\nLogin: ${createdClient.email}\nPassword: ${plainPwd}\nPortal: ${siteBaseUrl}/client-portal`,
             html
           );
         } catch (mailErr) {
@@ -605,11 +750,14 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.put('/erp/clients/:id', async (req, res) => {
+  router.put('/erp/clients/:id', requireStaffOrAdmin, async (req, res) => {
     const { fullName, companyName, email, phone, phoneSecondary, address, city, status, notes, passwordHash } = req.body;
     let client;
     try {
       client = await getDbClient();
+      const hashedNewPassword = passwordHash && String(passwordHash).trim()
+        ? hashClientPassword(String(passwordHash).trim())
+        : null;
       const result = await client.query(
         `UPDATE clients 
          SET full_name = COALESCE($1, full_name),
@@ -624,8 +772,8 @@ export function setupErpPlatformRoutes(app: express.Express) {
              password_hash = COALESCE($10, password_hash),
              updated_at = now()
          WHERE id = $11
-         RETURNING *`,
-        [fullName, companyName, email, phone, phoneSecondary, address, city, status, notes, passwordHash, req.params.id]
+         RETURNING id, client_code, full_name, company_name, email, phone, phone_secondary, address, city, country, notes, status, created_at, updated_at, last_login`,
+        [fullName, companyName, email, phone, phoneSecondary, address, city, status, notes, hashedNewPassword, req.params.id]
       );
       return res.json({ success: true, client: result.rows[0] });
     } catch (err: any) {
@@ -635,7 +783,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/clients/:id', async (req, res) => {
+  router.delete('/erp/clients/:id', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -648,7 +796,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/clients/:id/send-credentials', async (req, res) => {
+  router.post('/erp/clients/:id/send-credentials', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -657,19 +805,24 @@ export function setupErpPlatformRoutes(app: express.Express) {
         return res.status(404).json({ success: false, message: 'Client not found' });
       }
       const c = result.rows[0];
-      const pwd = c.password_hash || 'Client2026@Madecc';
+      const tempPwd = `Madecc-${crypto.randomBytes(4).toString('hex')}`;
+      await client.query('UPDATE clients SET password_hash = $1, updated_at = now() WHERE id = $2', [
+        hashClientPassword(tempPwd),
+        c.id
+      ]);
 
       const html = buildBrandedHtmlTemplate({
         title: 'Client Portal Login Credentials',
         badge: 'ACCOUNT ACCESS CREDENTIALS',
-        recipientName: c.full_name,
-        leadParagraph: 'Here are your active login credentials for the MADECC GROUP Construction Monitoring Client Portal.',
+        recipientName: escapeHtml(c.full_name),
+        leadParagraph: 'A fresh temporary password has been generated for your MADECC GROUP Construction Monitoring Client Portal account.',
         sectionsHtml: `
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-            <p style="margin:0 0 8px 0;font-size:13px;"><strong>Client Code:</strong> ${c.client_code}</p>
-            <p style="margin:0 0 8px 0;font-size:13px;"><strong>Email:</strong> ${c.email}</p>
-            <p style="margin:0;font-size:14px;"><strong>Password:</strong> <code style="background:#fef3c7;padding:2px 8px;border-radius:4px;color:#b45309;font-weight:700;">${pwd}</code></p>
+            <p style="margin:0 0 8px 0;font-size:13px;"><strong>Client Code:</strong> ${escapeHtml(c.client_code)}</p>
+            <p style="margin:0 0 8px 0;font-size:13px;"><strong>Email:</strong> ${escapeHtml(c.email)}</p>
+            <p style="margin:0;font-size:14px;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:2px 8px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml(tempPwd)}</code></p>
           </div>
+          <p style="font-size:12px;color:#64748b;">Please sign in and update your password from your Profile tab.</p>
         `,
         actionButton: { label: 'Access Client Portal', url: `${siteBaseUrl}/client-portal` }
       });
@@ -677,11 +830,11 @@ export function setupErpPlatformRoutes(app: express.Express) {
       await sendEmail(
         c.email,
         `MADECC GROUP Client Portal Access - ${c.client_code}`,
-        `Hello ${c.full_name},\n\nPortal URL: ${siteBaseUrl}/client-portal\nEmail: ${c.email}\nClient Code: ${c.client_code}\nPassword: ${pwd}`,
+        `Hello ${c.full_name},\n\nPortal URL: ${siteBaseUrl}/client-portal\nEmail: ${c.email}\nClient Code: ${c.client_code}\nTemporary Password: ${tempPwd}`,
         html
       );
 
-      return res.json({ success: true, message: `Credentials emailed to ${c.email} from ${SMTP_CANONICAL_USER}` });
+      return res.json({ success: true, message: `Fresh temporary credentials emailed to ${c.email} from ${SMTP_CANONICAL_USER}` });
     } catch (err: any) {
       return res.status(500).json({ success: false, message: err.message });
     } finally {
@@ -689,7 +842,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.get('/erp/clients/:id/projects', async (req, res) => {
+  router.get('/erp/clients/:id/projects', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -709,7 +862,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/clients/:id/assign-project', async (req, res) => {
+  router.post('/erp/clients/:id/assign-project', requireStaffOrAdmin, async (req, res) => {
     const { projectId, role, accessLevel } = req.body;
     let client;
     try {
@@ -728,7 +881,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/clients/:id/projects/:projectId', async (req, res) => {
+  router.delete('/erp/clients/:id/projects/:projectId', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -748,7 +901,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 2B. LIVE PROJECT PROGRESS UPDATES (ADMIN <-> CLIENT SYNC)
   // ==========================================
 
-  router.get('/erp/projects/:id/updates', async (req, res) => {
+  router.get('/erp/projects/:id/updates', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -773,7 +926,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/projects/:id/updates', async (req, res) => {
+  router.post('/erp/projects/:id/updates', requireStaffOrAdmin, async (req, res) => {
     const projectId = Number(req.params.id);
     const {
       phase,
@@ -855,18 +1008,18 @@ export function setupErpPlatformRoutes(app: express.Express) {
 
           for (const c of clientRows.rows) {
             const html = buildBrandedHtmlTemplate({
-              title: `Live Site Progress Update: ${projTitle}`,
-              badge: `SITE REPORT • ${phase || 'EXECUTION'}`,
-              recipientName: c.full_name,
-              leadParagraph: `New engineering progress has been published for <strong>${projTitle}</strong>.`,
+              title: `Live Site Progress Update: ${escapeHtml(projTitle)}`,
+              badge: `SITE REPORT • ${escapeHtml(phase || 'EXECUTION')}`,
+              recipientName: escapeHtml(c.full_name),
+              leadParagraph: `New engineering progress has been published for <strong>${escapeHtml(projTitle)}</strong>.`,
               sectionsHtml: `
                 <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-                  <p style="margin:0 0 8px 0;font-size:15px;font-weight:700;color:#0f172a;">${title}</p>
-                  <p style="margin:0 0 12px 0;font-size:13px;color:#334155;line-height:1.6;">${summary}</p>
+                  <p style="margin:0 0 8px 0;font-size:15px;font-weight:700;color:#0f172a;">${escapeHtml(title)}</p>
+                  <p style="margin:0 0 12px 0;font-size:13px;color:#334155;line-height:1.6;">${escapeHtml(summary)}</p>
                   <p style="margin:0 0 6px 0;font-size:12px;color:#475569;"><strong>Overall Completion:</strong> ${Number(completionPercentage ?? 0)}%</p>
-                  <p style="margin:0 0 6px 0;font-size:12px;color:#475569;"><strong>Schedule Status:</strong> ${scheduleVariance || statusBadge || 'On Schedule'}</p>
-                  ${delayExplanation ? `<p style="margin:0 0 6px 0;font-size:12px;color:#b45309;"><strong>Site Delay Note:</strong> ${delayExplanation}</p>` : ''}
-                  <p style="margin:0;font-size:12px;color:#475569;"><strong>Supervising Engineer:</strong> ${supervisorName || 'Ing. Arnaud Fopa'}</p>
+                  <p style="margin:0 0 6px 0;font-size:12px;color:#475569;"><strong>Schedule Status:</strong> ${escapeHtml(scheduleVariance || statusBadge || 'On Schedule')}</p>
+                  ${delayExplanation ? `<p style="margin:0 0 6px 0;font-size:12px;color:#b45309;"><strong>Site Delay Note:</strong> ${escapeHtml(delayExplanation)}</p>` : ''}
+                  <p style="margin:0;font-size:12px;color:#475569;"><strong>Supervising Engineer:</strong> ${escapeHtml(supervisorName || 'Ing. Arnaud Fopa')}</p>
                 </div>
               `,
               actionButton: { label: 'View Live Site Progress in Client Portal', url: `${siteBaseUrl}/client-portal` }
@@ -899,7 +1052,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.put('/erp/updates/:id', async (req, res) => {
+  router.put('/erp/updates/:id', requireStaffOrAdmin, async (req, res) => {
     const {
       phase,
       title,
@@ -954,7 +1107,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/updates/:id', async (req, res) => {
+  router.delete('/erp/updates/:id', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -971,7 +1124,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 3. PROJECT MEDIA (PHOTOS & VIDEOS)
   // ==========================================
 
-  router.get('/erp/projects/:id/media', async (req, res) => {
+  router.get('/erp/projects/:id/media', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -991,7 +1144,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/projects/:id/media', async (req, res) => {
+  router.post('/erp/projects/:id/media', requireStaffOrAdmin, async (req, res) => {
     const { phase, mediaType, title, description, mediaUrl, isClientVisible, uploadedBy, notifyClient } = req.body;
     if (!title || !mediaUrl) {
       return res.status(400).json({ success: false, message: 'Title and media URL are required' });
@@ -1030,10 +1183,10 @@ export function setupErpPlatformRoutes(app: express.Express) {
           for (const c of clientRows.rows) {
             const html = buildBrandedHtmlTemplate({
               title: `New Site ${detectedType === 'VIDEO' ? 'Video' : 'Photo'} Uploaded`,
-              badge: phase || 'PROGRESS GALLERY',
-              recipientName: c.full_name,
-              leadParagraph: `A new ${detectedType.toLowerCase()} titled <strong>${title}</strong> has been published to your Client Portal gallery.`,
-              sectionsHtml: `<p style="font-size:13px;color:#334155;">${description || 'Uploaded directly from the construction site by the supervising team.'}</p>`,
+              badge: escapeHtml(phase || 'PROGRESS GALLERY'),
+              recipientName: escapeHtml(c.full_name),
+              leadParagraph: `A new ${detectedType.toLowerCase()} titled <strong>${escapeHtml(title)}</strong> has been published to your Client Portal gallery.`,
+              sectionsHtml: `<p style="font-size:13px;color:#334155;">${escapeHtml(description || 'Uploaded directly from the construction site by the supervising team.')}</p>`,
               actionButton: { label: 'Open Photos & Videos Gallery', url: `${siteBaseUrl}/client-portal` }
             });
             await sendEmail(c.email, `New Site ${detectedType}: ${title}`, `${title}\n${description || ''}\n${mediaUrl}`, html);
@@ -1051,7 +1204,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.put('/erp/media/:id', async (req, res) => {
+  router.put('/erp/media/:id', requireStaffOrAdmin, async (req, res) => {
     const { isClientVisible, title, description, phase, mediaType } = req.body;
     let client;
     try {
@@ -1075,7 +1228,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/media/:id', async (req, res) => {
+  router.delete('/erp/media/:id', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1092,7 +1245,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 4. PROJECT MILESTONES (CRUD on project_progress.milestone_name)
   // ==========================================
 
-  router.get('/erp/projects/:id/milestones', async (req, res) => {
+  router.get('/erp/projects/:id/milestones', requireClientProjectAccessOrStaff, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1119,7 +1272,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/projects/:id/milestones', async (req, res) => {
+  router.post('/erp/projects/:id/milestones', requireStaffOrAdmin, async (req, res) => {
     const { milestone, milestoneName, description, percentage, status, date } = req.body;
     const finalName = milestoneName || milestone;
     if (!finalName) {
@@ -1145,7 +1298,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.put('/erp/milestones/:id', async (req, res) => {
+  router.put('/erp/milestones/:id', requireStaffOrAdmin, async (req, res) => {
     const { milestone, milestoneName, description, percentage, status, date } = req.body;
     const finalName = milestoneName ?? milestone ?? null;
     let client;
@@ -1170,7 +1323,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/milestones/:id', async (req, res) => {
+  router.delete('/erp/milestones/:id', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1187,7 +1340,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 5. INVOICES & PAYMENTS
   // ==========================================
 
-  router.get('/erp/invoices', async (_req, res) => {
+  router.get('/erp/invoices', requireStaffOrAdmin, async (_req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1234,7 +1387,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/invoices', async (req, res) => {
+  router.post('/erp/invoices', requireStaffOrAdmin, async (req, res) => {
     const { projectId, clientId, issueDate, dueDate, items, taxRatePercent, discountXaf, notes, status, notifyClient } = req.body;
     let client;
     try {
@@ -1304,17 +1457,17 @@ export function setupErpPlatformRoutes(app: express.Express) {
           if (cRes.rows.length > 0 && cRes.rows[0].email) {
             const rec = cRes.rows[0];
             const html = buildBrandedHtmlTemplate({
-              title: `Official Project Invoice Issued: ${invoiceNum}`,
+              title: `Official Project Invoice Issued: ${escapeHtml(invoiceNum)}`,
               badge: 'BILLING & ACCOUNTS RECEIVABLE',
-              recipientName: rec.full_name,
-              leadParagraph: `Invoice <strong>${invoiceNum}</strong> has been issued to your MADECC GROUP Client Portal.`,
+              recipientName: escapeHtml(rec.full_name),
+              leadParagraph: `Invoice <strong>${escapeHtml(invoiceNum)}</strong> has been issued to your MADECC GROUP Client Portal.`,
               sectionsHtml: `
                 <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Invoice Number:</strong> ${invoiceNum}</p>
+                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Invoice Number:</strong> ${escapeHtml(invoiceNum)}</p>
                   <p style="margin:0 0 6px 0;font-size:13px;"><strong>Subtotal (HT):</strong> ${subtotal.toLocaleString()} XAF</p>
                   <p style="margin:0 0 6px 0;font-size:13px;"><strong>TVA (${taxRate}%):</strong> ${taxAmount.toLocaleString()} XAF</p>
                   <p style="margin:0 0 6px 0;font-size:15px;color:#b45309;"><strong>Total Due (TTC):</strong> ${totalAmount.toLocaleString()} XAF</p>
-                  <p style="margin:0;font-size:12px;color:#64748b;"><strong>Due Date:</strong> ${dueDate || '14 Days'}</p>
+                  <p style="margin:0;font-size:12px;color:#64748b;"><strong>Due Date:</strong> ${escapeHtml(dueDate || '14 Days')}</p>
                 </div>
               `,
               actionButton: { label: 'View & Pay Invoice in Client Portal', url: `${siteBaseUrl}/client-portal` }
@@ -1340,7 +1493,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/invoices/:id', async (req, res) => {
+  router.delete('/erp/invoices/:id', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1353,8 +1506,12 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/invoices/:id/record-payment', async (req, res) => {
+  router.post('/erp/invoices/:id/record-payment', requireClientOrStaff, async (req, res) => {
     const { amountXaf, paymentMethod, paymentReference, notes } = req.body;
+    const paidAmt = Number(amountXaf);
+    if (!Number.isFinite(paidAmt) || paidAmt <= 0) {
+      return res.status(400).json({ success: false, message: 'Payment amount must be a positive number' });
+    }
     let client;
     try {
       client = await getDbClient();
@@ -1367,7 +1524,12 @@ export function setupErpPlatformRoutes(app: express.Express) {
       }
 
       const inv = invCheck.rows[0];
-      const paidAmt = Number(amountXaf || 0);
+      const authenticatedClientId = (req as any).authenticatedClientId;
+      if (authenticatedClientId && Number(inv.client_id) !== authenticatedClientId) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ success: false, message: 'Forbidden: you can only submit payments on your own invoices.' });
+      }
+
       const newPaid = Number(inv.paid_amount_xaf) + paidAmt;
       const newBalance = Math.max(0, Number(inv.total_amount_xaf) - newPaid);
       const newStatus = newBalance <= 0 ? 'PAID' : 'PARTIALLY_PAID';
@@ -1403,14 +1565,14 @@ export function setupErpPlatformRoutes(app: express.Express) {
         }
 
         const adminHtml = buildBrandedHtmlTemplate({
-          title: `Payment Recorded on Invoice ${updatedInv.invoice_number}`,
+          title: `Payment Recorded on Invoice ${escapeHtml(updatedInv.invoice_number)}`,
           badge: 'FINANCE & RECONCILIATION',
-          leadParagraph: `A payment of <strong>${paidAmt.toLocaleString()} XAF</strong> via <strong>${paymentMethod || 'MTN_MOMO'}</strong> has been logged for invoice ${updatedInv.invoice_number}.`,
+          leadParagraph: `A payment of <strong>${paidAmt.toLocaleString()} XAF</strong> via <strong>${escapeHtml(paymentMethod || 'MTN_MOMO')}</strong> has been logged for invoice ${escapeHtml(updatedInv.invoice_number)}.`,
           sectionsHtml: `
             <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
-              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Client:</strong> ${clientName} (${clientEmail || 'N/A'})</p>
-              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Reference:</strong> ${paymentReference || 'N/A'}</p>
-              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Status:</strong> ${updatedInv.status}</p>
+              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Client:</strong> ${escapeHtml(clientName)} (${escapeHtml(clientEmail || 'N/A')})</p>
+              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Reference:</strong> ${escapeHtml(paymentReference || 'N/A')}</p>
+              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Status:</strong> ${escapeHtml(updatedInv.status)}</p>
               <p style="margin:0;font-size:13px;"><strong>Remaining Balance:</strong> ${Number(updatedInv.balance_due_xaf).toLocaleString()} XAF</p>
             </div>
           `
@@ -1447,25 +1609,30 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 5B. REAL SMTP SHARING ENDPOINT (kreboya603@gmail.com)
   // ==========================================
 
-  router.post('/erp/share-email', async (req, res) => {
+  router.post('/erp/share-email', requireClientOrStaff, async (req, res) => {
     const { recipientEmail, subject, title, summary, detailsHtml, actionLabel, actionUrl, senderName } = req.body;
     if (!recipientEmail || !String(recipientEmail).includes('@')) {
       return res.status(400).json({ success: false, message: 'Valid recipient email address is required' });
     }
 
+    const safeActionUrl =
+      typeof actionUrl === 'string' && /^https?:\/\//i.test(actionUrl.trim())
+        ? actionUrl.trim()
+        : undefined;
+
     try {
       const html = buildBrandedHtmlTemplate({
-        title: title || subject || 'MADECC GROUP Construction Report',
+        title: escapeHtml(title || subject || 'MADECC GROUP Construction Report'),
         badge: 'SHARED CONSTRUCTION INTELLIGENCE',
-        leadParagraph: summary || `Shared by ${senderName || 'MADECC GROUP Portal'}.`,
-        sectionsHtml: detailsHtml || '',
-        actionButton: actionUrl ? { label: actionLabel || 'Open Portal', url: actionUrl } : undefined
+        leadParagraph: escapeHtml(summary || `Shared by ${senderName || 'MADECC GROUP Portal'}.`),
+        sectionsHtml: detailsHtml ? sanitizeRichHtml(String(detailsHtml)) : '',
+        actionButton: safeActionUrl ? { label: escapeHtml(actionLabel || 'Open Portal'), url: safeActionUrl } : undefined
       });
 
       await sendEmail(
         String(recipientEmail).trim(),
-        subject || title || 'MADECC GROUP Shared Document',
-        `${title || ''}\n\n${summary || ''}\n${actionUrl || siteBaseUrl}`,
+        String(subject || title || 'MADECC GROUP Shared Document').replace(/[\r\n]/g, ' ').slice(0, 180),
+        `${title || ''}\n\n${summary || ''}\n${safeActionUrl || siteBaseUrl}`,
         html
       );
 
@@ -1482,7 +1649,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 6. MATERIALS & INVENTORY MOVEMENTS
   // ==========================================
 
-  router.get('/erp/inventory/movements', async (_req, res) => {
+  router.get('/erp/inventory/movements', requireStaffOrAdmin, async (_req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1500,7 +1667,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/inventory/movements', async (req, res) => {
+  router.post('/erp/inventory/movements', requireStaffOrAdmin, async (req, res) => {
     const { inventoryItemId, movementType, quantity, unit, unitCostXaf, projectId, receiverName, notes } = req.body;
     let client;
     try {
@@ -1540,7 +1707,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 7. EQUIPMENT & MAINTENANCE
   // ==========================================
 
-  router.get('/erp/equipment', async (_req, res) => {
+  router.get('/erp/equipment', requireStaffOrAdmin, async (_req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1565,7 +1732,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/equipment', async (req, res) => {
+  router.post('/erp/equipment', requireStaffOrAdmin, async (req, res) => {
     const { name, category, brandModel, status, condition, assignedProjectId, assignedOperator, hourlyRateXaf, location } = req.body;
     let client;
     try {
@@ -1596,7 +1763,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.put('/erp/equipment/:id', async (req, res) => {
+  router.put('/erp/equipment/:id', requireStaffOrAdmin, async (req, res) => {
     const { status, condition, assignedProjectId, assignedOperator, location, notes } = req.body;
     let client;
     try {
@@ -1621,7 +1788,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/equipment/:id', async (req, res) => {
+  router.delete('/erp/equipment/:id', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1634,7 +1801,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/equipment/:id/maintenance', async (req, res) => {
+  router.post('/erp/equipment/:id/maintenance', requireStaffOrAdmin, async (req, res) => {
     const { maintenanceType, description, partsReplaced, technicianName, costXaf } = req.body;
     let client;
     try {
@@ -1659,7 +1826,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 8. SUBCONTRACTORS
   // ==========================================
 
-  router.get('/erp/subcontractors', async (_req, res) => {
+  router.get('/erp/subcontractors', requireStaffOrAdmin, async (_req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1672,7 +1839,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/subcontractors', async (req, res) => {
+  router.post('/erp/subcontractors', requireStaffOrAdmin, async (req, res) => {
     const { companyName, contactPerson, phone, email, specialization, rccmNumber, niuTaxNumber, rating, address } = req.body;
     let client;
     try {
@@ -1701,7 +1868,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.put('/erp/subcontractors/:id', async (req, res) => {
+  router.put('/erp/subcontractors/:id', requireStaffOrAdmin, async (req, res) => {
     const { status, rating, totalContractValueXaf } = req.body;
     let client;
     try {
@@ -1723,7 +1890,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/subcontractors/:id', async (req, res) => {
+  router.delete('/erp/subcontractors/:id', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1740,7 +1907,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 9. WORKFORCE & ATTENDANCE
   // ==========================================
 
-  router.get('/erp/workers', async (_req, res) => {
+  router.get('/erp/workers', requireStaffOrAdmin, async (_req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1761,7 +1928,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/workers', async (req, res) => {
+  router.post('/erp/workers', requireStaffOrAdmin, async (req, res) => {
     const { fullName, nationalId, phone, tradeCategory, skillLevel, dailyRateXaf, assignedProjectId, emergencyContact } = req.body;
     let client;
     try {
@@ -1791,7 +1958,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.delete('/erp/workers/:id', async (req, res) => {
+  router.delete('/erp/workers/:id', requireStaffOrAdmin, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -1804,7 +1971,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.get('/erp/attendance', async (req, res) => {
+  router.get('/erp/attendance', requireStaffOrAdmin, async (req, res) => {
     const { date } = req.query;
     let client;
     try {
@@ -1833,7 +2000,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/erp/attendance/batch', async (req, res) => {
+  router.post('/erp/attendance/batch', requireStaffOrAdmin, async (req, res) => {
     const { records, date, projectId, supervisorSignoff } = req.body;
     if (!records || !Array.isArray(records)) {
       return res.status(400).json({ success: false, message: 'Invalid records array' });
@@ -1962,7 +2129,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
   // 11. REPORTS & OVERVIEW ANALYTICS
   // ==========================================
 
-  router.get('/erp/reports/overview', async (_req, res) => {
+  router.get('/erp/reports/overview', requireStaffOrAdmin, async (_req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -2088,7 +2255,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     `);
   }
 
-  router.get('/client/:id/quote-requests', async (req, res) => {
+  router.get('/client/:id/quote-requests', requireClientSelfOrStaff, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -2126,7 +2293,7 @@ export function setupErpPlatformRoutes(app: express.Express) {
     }
   });
 
-  router.post('/client/:id/quote-requests', async (req, res) => {
+  router.post('/client/:id/quote-requests', requireClientSelfOrStaff, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -2273,20 +2440,20 @@ export function setupErpPlatformRoutes(app: express.Express) {
       const emailErrors: string[] = [];
 
       const adminHtml = buildBrandedHtmlTemplate({
-        title: `New Website Development Request — ${refNumber}`,
+        title: `New Website Development Request — ${escapeHtml(refNumber)}`,
         badge: 'CLIENT PORTAL • WEB ENGINEERING',
         recipientName: 'MADECC Engineering & Digital Desk',
-        leadParagraph: `Authenticated client <strong>${c.full_name}</strong> (${c.client_code}) submitted a new Website Development request via the Client Portal.`,
+        leadParagraph: `Authenticated client <strong>${escapeHtml(c.full_name)}</strong> (${escapeHtml(c.client_code)}) submitted a new Website Development request via the Client Portal.`,
         sectionsHtml: `
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;font-size:13px;line-height:1.7;">
-            <p style="margin:0 0 6px 0;"><strong>Reference:</strong> ${refNumber}</p>
-            <p style="margin:0 0 6px 0;"><strong>Client:</strong> ${c.full_name} (${c.company_name || 'Private Client'}) • ${c.email} • ${c.phone || 'N/A'}</p>
-            <p style="margin:0 0 6px 0;"><strong>Project Title:</strong> ${cleanProjectName}</p>
-            <p style="margin:0 0 6px 0;"><strong>Platform Type:</strong> ${cleanProjectType}</p>
-            <p style="margin:0 0 6px 0;"><strong>Services Requested:</strong> ${servicesJoined}</p>
-            <p style="margin:0 0 6px 0;"><strong>Domain / Hosting / Payments:</strong> ${domainPreference || 'TBD'} / ${hostingPreference || 'Managed Cloud'} / ${paymentIntegration || 'Standard'}</p>
-            <p style="margin:0 0 6px 0;"><strong>Budget / Urgency:</strong> ${budgetRangeText || 'TBD'} (${cleanBudgetCurrency}) • ${cleanUrgency}</p>
-            <p style="margin:8px 0 0 0;color:#334155;"><strong>Technical Brief:</strong><br/>${cleanDescription}</p>
+            <p style="margin:0 0 6px 0;"><strong>Reference:</strong> ${escapeHtml(refNumber)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Client:</strong> ${escapeHtml(c.full_name)} (${escapeHtml(c.company_name || 'Private Client')}) • ${escapeHtml(c.email)} • ${escapeHtml(c.phone || 'N/A')}</p>
+            <p style="margin:0 0 6px 0;"><strong>Project Title:</strong> ${escapeHtml(cleanProjectName)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Platform Type:</strong> ${escapeHtml(cleanProjectType)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Services Requested:</strong> ${escapeHtml(servicesJoined)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Domain / Hosting / Payments:</strong> ${escapeHtml(domainPreference || 'TBD')} / ${escapeHtml(hostingPreference || 'Managed Cloud')} / ${escapeHtml(paymentIntegration || 'Standard')}</p>
+            <p style="margin:0 0 6px 0;"><strong>Budget / Urgency:</strong> ${escapeHtml(budgetRangeText || 'TBD')} (${escapeHtml(cleanBudgetCurrency)}) • ${escapeHtml(cleanUrgency)}</p>
+            <p style="margin:8px 0 0 0;color:#334155;"><strong>Technical Brief:</strong><br/>${escapeHtml(cleanDescription)}</p>
           </div>
         `,
         actionButton: { label: 'Review in Admin Dashboard', url: `${siteBaseUrl}/admin` }
@@ -2306,15 +2473,15 @@ export function setupErpPlatformRoutes(app: express.Express) {
       }
 
       const clientHtml = buildBrandedHtmlTemplate({
-        title: `Website Development Request Logged — ${refNumber}`,
+        title: `Website Development Request Logged — ${escapeHtml(refNumber)}`,
         badge: 'MADECC DIGITAL ENGINEERING',
-        recipientName: c.full_name,
-        leadParagraph: `Your website development specification <strong>"${cleanProjectName}"</strong> has been recorded in your MADECC Client Portal and routed to our engineering team.`,
+        recipientName: escapeHtml(c.full_name),
+        leadParagraph: `Your website development specification <strong>"${escapeHtml(cleanProjectName)}"</strong> has been recorded in your MADECC Client Portal and routed to our engineering team.`,
         sectionsHtml: `
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;font-size:13px;line-height:1.7;">
-            <p style="margin:0 0 6px 0;"><strong>Reference Number:</strong> <code style="background:#fef3c7;padding:2px 6px;border-radius:4px;color:#b45309;font-weight:700;">${refNumber}</code></p>
-            <p style="margin:0 0 6px 0;"><strong>Services Selected:</strong> ${servicesJoined}</p>
-            <p style="margin:0 0 6px 0;"><strong>Platform Category:</strong> ${cleanProjectType}</p>
+            <p style="margin:0 0 6px 0;"><strong>Reference Number:</strong> <code style="background:#fef3c7;padding:2px 6px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml(refNumber)}</code></p>
+            <p style="margin:0 0 6px 0;"><strong>Services Selected:</strong> ${escapeHtml(servicesJoined)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Platform Category:</strong> ${escapeHtml(cleanProjectType)}</p>
             <p style="margin:0;"><strong>Estimated Response Window:</strong> Within 24–48 business hours</p>
           </div>
         `,

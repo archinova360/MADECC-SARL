@@ -1,4 +1,5 @@
 import { HeroSectionConfig, PageSection, SeoConfig } from '../types.ts';
+import { resolveSafePublicOrigin } from './corsOrigins.ts';
 
 export interface DefaultPageSeedSpec {
   slug: string;
@@ -9,7 +10,7 @@ export interface DefaultPageSeedSpec {
   seo: SeoConfig;
 }
 
-const CANONICAL_ORIGIN = 'https://madeccgroup.online';
+const CANONICAL_ORIGIN = resolveSafePublicOrigin();
 
 const defaultHero = (
   title: string,
@@ -58,8 +59,8 @@ export const ALL_PUBLIC_PAGE_TEMPLATES: DefaultPageSeedSpec[] = [
     heroConfig: {
       ...defaultHero(
         'Engineering Resilient Infrastructure | Modernizing Urban Housing | Delivering Precision Execution',
-        'MADECC GROUP is a multi-disciplinary civil engineering, architectural design, and construction firm based in Yaoundé & Douala. We deliver structurally certified villas, commercial complexes, highways, and digital solutions nationwide.',
-        'Mbankolo, Yaoundé & Akwa, Douala — Cameroon',
+        'MADECC GROUP is a multi-disciplinary civil engineering, architectural design, and construction firm headquartered in Yaoundé, Centre Region, Cameroon. We engineer and deliver villas, commercial complexes, highways, and digital solutions nationwide.',
+        'Yaoundé, Centre Region — Nationwide Cameroon Operations',
         'From geotechnical groundworks to turnkey structural handover with transparent XAF Bills of Quantities.'
       ),
     },
@@ -203,7 +204,7 @@ export const ALL_PUBLIC_PAGE_TEMPLATES: DefaultPageSeedSpec[] = [
         id: 'sec-about-codes',
         type: 'process',
         title: 'Engineering Standards & Structural Governance',
-        subtitle: 'Eurocode 2, BAEL 91, ISO 9001 quality workflows, and QHSE site protocols.',
+        subtitle: 'Eurocode 2, BAEL 91, structured quality workflows, and QHSE site protocols.',
         enabled: true,
         displayOrder: 5,
       },
@@ -394,7 +395,7 @@ export const ALL_PUBLIC_PAGE_TEMPLATES: DefaultPageSeedSpec[] = [
     group: 'contact',
     heroConfig: defaultHero(
       'Connect With MADECC GROUP Engineering Offices',
-      'Reach our headquarters in Mbankolo, Yaoundé or our Littoral operations desk in Akwa, Douala for quotes, tenders, and site inspections.',
+      'Reach our headquarters in Yaoundé, Centre Region or coordinate field operations across Cameroon for quotes, tenders, and site inspections.',
       'Direct Engineering Dispatch'
     ),
     sections: [
@@ -408,8 +409,8 @@ export const ALL_PUBLIC_PAGE_TEMPLATES: DefaultPageSeedSpec[] = [
       },
     ],
     seo: {
-      seoTitle: 'Contact MADECC GROUP | Yaoundé & Douala Engineering Offices',
-      metaDescription: 'Contact MADECC GROUP in Mbankolo, Yaoundé or Akwa, Douala by phone, WhatsApp, email, or online project inquiry form.',
+      seoTitle: 'Contact MADECC GROUP | Yaoundé Engineering Headquarters',
+      metaDescription: 'Contact MADECC GROUP in Yaoundé, Cameroon by phone, WhatsApp, email, or online project inquiry form.',
       canonicalUrl: `${CANONICAL_ORIGIN}/contact`,
       keywords: 'contact madecc group, construction company yaounde phone, douala contractor contact',
       robotsIndex: true,
@@ -550,7 +551,7 @@ export const ALL_PUBLIC_PAGE_TEMPLATES: DefaultPageSeedSpec[] = [
     ],
     seo: {
       seoTitle: 'Careers & Engineering Jobs | MADECC GROUP Cameroon',
-      metaDescription: 'Explore engineering, architecture, and site management careers with MADECC GROUP in Yaoundé and Douala.',
+      metaDescription: 'Explore engineering, architecture, and site management careers with MADECC GROUP in Yaoundé and nationwide project sites.',
       canonicalUrl: `${CANONICAL_ORIGIN}/careers`,
       keywords: 'engineering jobs cameroon, construction careers yaounde',
       robotsIndex: true,
@@ -591,7 +592,7 @@ export const ALL_PUBLIC_PAGE_TEMPLATES: DefaultPageSeedSpec[] = [
     group: 'services',
     heroConfig: defaultHero(
       'Schedule an Engineering & Quantity Surveying Consultation',
-      'Book an in-person meeting in Yaoundé or Douala, or schedule a video review session for diaspora clients.',
+      'Book an in-person meeting at our Yaoundé headquarters, or schedule a remote video review session for diaspora clients.',
       '1-on-1 Project Advisory'
     ),
     sections: [
@@ -690,7 +691,7 @@ export const ALL_PUBLIC_PAGE_TEMPLATES: DefaultPageSeedSpec[] = [
     ],
     seo: {
       seoTitle: 'Enterprise Website & SaaS Development | MADECC GROUP Cameroon',
-      metaDescription: 'Custom websites, client portals, e-commerce with MTN MoMo & Orange Money, and technical SEO in Yaoundé & Douala.',
+      metaDescription: 'Custom websites, client portals, e-commerce with MTN MoMo & Orange Money, and technical SEO based in Yaoundé, Cameroon.',
       canonicalUrl: `${CANONICAL_ORIGIN}/website-development`,
       keywords: 'website development cameroon, momo integration, enterprise software yaounde',
       robotsIndex: true,

@@ -28,6 +28,7 @@ import { SiteSettings } from '../types.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
 import { getAuthToken } from '../lib/firebase.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
+import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 import { uploadMediaAssetDirect, SAFE_ADMIN_IMAGE_ACCEPT } from '../lib/directMediaUpload.ts';
 import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
 import CmsMediaLibrary from './CmsMediaLibrary.tsx';
@@ -131,6 +132,7 @@ export default function CmsSiteSettings() {
         setSettings(parsed.data.settings);
         setLastSavedSnapshot(JSON.stringify(parsed.data.settings));
         await refreshSettings();
+        notifyCmsContentUpdated('settings');
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 3000);
       }
@@ -268,10 +270,10 @@ export default function CmsSiteSettings() {
                       <div className="w-12 h-12 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-[10px] text-slate-500 shrink-0">Logo</div>
                     )}
                     <input
-                      type="url"
+                      type="text"
                       value={settings.logoUrl || ''}
                       onChange={e => setSettings({ ...settings, logoUrl: e.target.value })}
-                      placeholder="https://res.cloudinary.com/..."
+                      placeholder="https://res.cloudinary.com/... or /images/logo.png"
                       className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
                     />
                   </div>
@@ -300,10 +302,10 @@ export default function CmsSiteSettings() {
                       <div className="w-12 h-12 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-[10px] text-slate-500 shrink-0">Icon</div>
                     )}
                     <input
-                      type="url"
+                      type="text"
                       value={settings.faviconUrl || ''}
                       onChange={e => setSettings({ ...settings, faviconUrl: e.target.value })}
-                      placeholder="https://res.cloudinary.com/..."
+                      placeholder="https://res.cloudinary.com/... or /favicon.ico"
                       className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
                     />
                   </div>

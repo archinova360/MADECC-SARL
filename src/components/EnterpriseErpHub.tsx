@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { useToast } from './Toast.tsx';
 import { getAuthToken } from '../lib/firebase.ts';
+import { getCsrfHeaders } from '../lib/csrf.ts';
 
 interface EnterpriseErpHubProps {
   currentBoq?: any;
@@ -105,25 +106,30 @@ export default function EnterpriseErpHub({ currentBoq, onSelectBoq, userRole = '
   // Filter/Search
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  const getAuthHeaders = async () => {
-    const token = await getAuthToken();
-    return {
+  const getAuthHeaders = async (includeCsrf = true) => {
+    const token = await getAuthToken().catch(() => null);
+    const csrf = includeCsrf ? await getCsrfHeaders().catch(() => ({})) : {};
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`
+      ...csrf,
     };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
   };
 
   // Fetch all ERP data from Neon PostgreSQL
   const fetchErpData = async () => {
     setLoading(true);
     try {
+      const readHeaders = await getAuthHeaders(false);
+      const readOpts: RequestInit = { credentials: 'include', headers: readHeaders };
       const [resCosts, resVos, resInv, resIpcs, resSubs, resLogs] = await Promise.all([
-        fetch('/api/cost-library').then(r => r.ok ? r.json() : []),
-        fetch('/api/change-orders').then(r => r.ok ? r.json() : []),
-        fetch('/api/inventory').then(r => r.ok ? r.json() : []),
-        fetch('/api/payment-certificates').then(r => r.ok ? r.json() : []),
-        fetch('/api/subcontracts').then(r => r.ok ? r.json() : []),
-        fetch('/api/site-daily-logs').then(r => r.ok ? r.json() : [])
+        fetch('/api/cost-library', readOpts).then(r => r.ok ? r.json() : []),
+        fetch('/api/change-orders', readOpts).then(r => r.ok ? r.json() : []),
+        fetch('/api/inventory', readOpts).then(r => r.ok ? r.json() : []),
+        fetch('/api/payment-certificates', readOpts).then(r => r.ok ? r.json() : []),
+        fetch('/api/subcontracts', readOpts).then(r => r.ok ? r.json() : []),
+        fetch('/api/site-daily-logs', readOpts).then(r => r.ok ? r.json() : [])
       ]);
 
       setCostItems(resCosts || []);
@@ -150,6 +156,7 @@ export default function EnterpriseErpHub({ currentBoq, onSelectBoq, userRole = '
       const headers = await getAuthHeaders();
       const res = await fetch('/api/cost-library', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           name: costName,
@@ -178,6 +185,7 @@ export default function EnterpriseErpHub({ currentBoq, onSelectBoq, userRole = '
       const headers = await getAuthHeaders();
       const res = await fetch('/api/change-orders', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           boqId: currentBoq?.id || 1,
@@ -211,6 +219,7 @@ export default function EnterpriseErpHub({ currentBoq, onSelectBoq, userRole = '
 
       const res = await fetch('/api/payment-certificates', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           projectId: currentBoq?.projectId || 'PROJECT-001',
@@ -240,6 +249,7 @@ export default function EnterpriseErpHub({ currentBoq, onSelectBoq, userRole = '
       const headers = await getAuthHeaders();
       const res = await fetch('/api/site-daily-logs', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           projectId: currentBoq?.projectId || 'PROJECT-001',

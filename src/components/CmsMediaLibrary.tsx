@@ -155,8 +155,52 @@ export default function CmsMediaLibrary({
   const [uploadAbortController, setUploadAbortController] = useState<AbortController | null>(null);
   const [uploadError, setUploadError] = useState('');
 
-  // Library View Tabs + Media Health Console + Device Directory & Explicit Content Assignment State
-  const [libraryViewTab, setLibraryViewTab] = useState<'assets' | 'health' | 'storage'>('assets');
+  // Library View Tabs + Media Health Console + Device Directory & Project Folders Browser State
+  const [libraryViewTab, setLibraryViewTab] = useState<'assets' | 'project_folders' | 'health' | 'storage'>('assets');
+  interface ProjectAssetEntry {
+    relativePath: string;
+    fileUrl: string;
+    folder: string;
+    filename: string;
+    fileType: 'image' | 'video' | 'audio' | 'document' | 'logo';
+    mimeType: string;
+    fileSize: number;
+    modifiedAt: string;
+    existsOnDisk: boolean;
+    isRegistered: boolean;
+    mediaLibraryItem: {
+      id: number;
+      title: string;
+      altText: string | null;
+      caption: string | null;
+      description: string | null;
+      category: string;
+      folder: string | null;
+      tags: string[];
+      status: string;
+    } | null;
+  }
+  const [projectAssets, setProjectAssets] = useState<ProjectAssetEntry[]>([]);
+  const [projectFolders, setProjectFolders] = useState<Array<{ folder: string; count: number }>>([]);
+  const [projectAssetsTotal, setProjectAssetsTotal] = useState(0);
+  const [projectRegisteredCount, setProjectRegisteredCount] = useState(0);
+  const [projectAssetsLoading, setProjectAssetsLoading] = useState(false);
+  const [projectFolderFilter, setProjectFolderFilter] = useState('ALL');
+  const [projectTypeFilter, setProjectTypeFilter] = useState<string>(initialFilterType === 'all' ? 'all' : initialFilterType);
+  const [projectSearch, setProjectSearch] = useState('');
+  const [copiedProjectUrl, setCopiedProjectUrl] = useState<string | null>(null);
+  const [quickUsingUrl, setQuickUsingUrl] = useState<string | null>(null);
+  const [importingProjectAsset, setImportingProjectAsset] = useState<{
+    asset: ProjectAssetEntry;
+    title: string;
+    altText: string;
+    caption: string;
+    description: string;
+    category: string;
+    folder: string;
+    tags: string;
+  } | null>(null);
+  const [isImportingProjectAsset, setIsImportingProjectAsset] = useState(false);
   const [healthReport, setHealthReport] = useState<MediaHealthReportData | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthProbing, setHealthProbing] = useState(false);
@@ -220,6 +264,7 @@ export default function CmsMediaLibrary({
 
   useEffect(() => {
     setSelectedType(initialFilterType);
+    setProjectTypeFilter(initialFilterType === 'all' ? 'all' : initialFilterType);
   }, [initialFilterType]);
 
   const loadCapabilities = async (refresh = false) => {
@@ -476,6 +521,144 @@ export default function CmsMediaLibrary({
       console.error('Failed to fetch media library items:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadProjectAssets = async (opts?: { folder?: string; fileType?: string; search?: string }) => {
+    setProjectAssetsLoading(true);
+    try {
+      const token = await getAuthToken();
+      const folderParam = opts?.folder ?? projectFolderFilter;
+      const typeParam = opts?.fileType ?? projectTypeFilter;
+      const searchParam = opts?.search ?? projectSearch;
+      const qs = new URLSearchParams();
+      if (folderParam && folderParam !== 'ALL') qs.set('folder', folderParam);
+      if (typeParam && typeParam !== 'all') qs.set('fileType', typeParam);
+      if (searchParam && searchParam.trim()) qs.set('search', searchParam.trim());
+
+      const res = await fetch(`/api/cms/media/project-assets?${qs.toString()}`, {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          setProjectAssets(Array.isArray(data.assets) ? data.assets : []);
+          setProjectFolders(Array.isArray(data.folders) ? data.folders : []);
+          setProjectAssetsTotal(Number(data.total || 0));
+          setProjectRegisteredCount(Number(data.registeredCount || 0));
+        }
+      }
+    } catch (err) {
+      console.error('Failed to scan local project folders:', err);
+    } finally {
+      setProjectAssetsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (libraryViewTab === 'project_folders') {
+      void loadProjectAssets();
+    }
+  }, [libraryViewTab, projectFolderFilter, projectTypeFilter, projectSearch]);
+
+  const handleOpenImportProjectAsset = (asset: ProjectAssetEntry) => {
+    const existing = asset.mediaLibraryItem;
+    const defaultTitle =
+      existing?.title ||
+      asset.filename
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[-_]+/g, ' ')
+        .replace(/\b\w/g, (m) => m.toUpperCase());
+    setImportingProjectAsset({
+      asset,
+      title: defaultTitle,
+      altText: existing?.altText || defaultTitle,
+      caption: existing?.caption || '',
+      description: existing?.description || '',
+      category: existing?.category || 'Project Assets',
+      folder: existing?.folder || asset.folder || 'public',
+      tags: Array.isArray(existing?.tags) ? existing.tags.join(', ') : '',
+    });
+  };
+
+  const handleSubmitImportProjectAsset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importingProjectAsset) return;
+    setIsImportingProjectAsset(true);
+    try {
+      const res = await cmsFetch('/api/cms/media/project-assets/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          relativePath: importingProjectAsset.asset.relativePath,
+          fileUrl: importingProjectAsset.asset.fileUrl,
+          title: importingProjectAsset.title.trim(),
+          altText: importingProjectAsset.altText.trim(),
+          caption: importingProjectAsset.caption.trim() || null,
+          description: importingProjectAsset.description.trim() || null,
+          category: importingProjectAsset.category.trim() || 'Project Assets',
+          folder: importingProjectAsset.folder.trim() || importingProjectAsset.asset.folder,
+          tags: importingProjectAsset.tags,
+        }),
+      });
+      if (res?.success && res.media) {
+        showNotice(
+          'success',
+          `${res.created ? 'Registered' : 'Updated'} "${res.media.title}" (${res.media.fileUrl}) in Media Library.`
+        );
+        const importedMedia: MediaItem = res.media;
+        setImportingProjectAsset(null);
+        void loadProjectAssets();
+        void fetchMedia();
+        if (isPickerMode && onSelectMedia) {
+          onSelectMedia(importedMedia);
+        }
+      }
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Failed to register project file in Media Library.');
+    } finally {
+      setIsImportingProjectAsset(false);
+    }
+  };
+
+  const handleUseProjectAssetDirectly = async (asset: ProjectAssetEntry) => {
+    setQuickUsingUrl(asset.fileUrl);
+    try {
+      const existing = asset.mediaLibraryItem;
+      const defaultTitle =
+        existing?.title ||
+        asset.filename
+          .replace(/\.[^/.]+$/, '')
+          .replace(/[-_]+/g, ' ')
+          .replace(/\b\w/g, (m) => m.toUpperCase());
+      const res = await cmsFetch('/api/cms/media/project-assets/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          relativePath: asset.relativePath,
+          fileUrl: asset.fileUrl,
+          title: defaultTitle,
+          altText: existing?.altText || defaultTitle,
+          caption: existing?.caption || null,
+          description: existing?.description || null,
+          category: existing?.category || 'Project Assets',
+          folder: existing?.folder || asset.folder,
+          tags: existing?.tags || [],
+        }),
+      });
+      if (res?.success && res.media) {
+        void loadProjectAssets();
+        void fetchMedia();
+        if (onSelectMedia) {
+          onSelectMedia(res.media);
+        } else {
+          showNotice('success', `Project asset "${res.media.title}" ready at ${res.media.fileUrl}`);
+        }
+      }
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Could not import project asset.');
+    } finally {
+      setQuickUsingUrl(null);
     }
   };
 
@@ -1269,19 +1452,27 @@ export default function CmsMediaLibrary({
         storageProvider = directRes.storageProvider;
         publicId = directRes.publicId;
       } else if (nextUrl && nextUrl !== replaceModal.fileUrl) {
-        setReplaceProgressText('Ingesting & validating remote HTTPS URL...');
-        const ingested = await ingestRemoteMediaUrl({
-          url: nextUrl,
-          folder: `madecc/cms_media/${(replaceModal.folder || 'root').toLowerCase()}`,
-          authToken,
-          csrfHeaders: csrf,
-        });
-        nextUrl = ingested.url;
-        mimeType = ingested.mimeType;
-        fileSize = ingested.fileSize;
-        filename = ingested.filename;
-        storageProvider = ingested.storageProvider;
-        publicId = ingested.publicId;
+        if (nextUrl.startsWith('/')) {
+          setReplaceProgressText('Linking local project file path...');
+          filename = nextUrl.split('/').pop() || filename;
+          storageProvider = nextUrl.startsWith('/uploads/') ? 'local' : 'project_public';
+          publicId =
+            storageProvider === 'local' ? `local:${filename}` : `project_public:${nextUrl}`;
+        } else {
+          setReplaceProgressText('Ingesting & validating remote HTTPS URL...');
+          const ingested = await ingestRemoteMediaUrl({
+            url: nextUrl,
+            folder: `madecc/cms_media/${(replaceModal.folder || 'root').toLowerCase()}`,
+            authToken,
+            csrfHeaders: csrf,
+          });
+          nextUrl = ingested.url;
+          mimeType = ingested.mimeType;
+          fileSize = ingested.fileSize;
+          filename = ingested.filename;
+          storageProvider = ingested.storageProvider;
+          publicId = ingested.publicId;
+        }
       }
 
       if (!nextUrl) throw new Error('Provide a replacement file or URL.');
@@ -1376,64 +1567,312 @@ export default function CmsMediaLibrary({
         </div>
       </div>
 
-      {/* View Mode Switcher (Media Assets / Media Delivery Health / Storage Overview) */}
-      {!isPickerMode && (
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 pb-1">
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              id="media-tab-assets"
-              onClick={() => setLibraryViewTab('assets')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
-                libraryViewTab === 'assets'
-                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
-                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <ImageIcon className="w-3.5 h-3.5" />
-              Media Assets ({mediaList.length})
-            </button>
-            <button
-              type="button"
-              id="media-tab-health"
-              onClick={() => {
-                setLibraryViewTab('health');
-                if (!healthReport && !healthLoading) void loadMediaHealth();
-              }}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
-                libraryViewTab === 'health'
-                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
-                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <Activity className="w-3.5 h-3.5" />
-              Media Delivery Health
-              {healthReport && healthReport.summary.atRiskCount > 0 && (
-                <span className="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px]">
-                  {healthReport.summary.atRiskCount} risk
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              id="media-tab-storage"
-              onClick={() => {
-                setLibraryViewTab('storage');
-                setStorageDetailsOpen(true);
-              }}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
-                libraryViewTab === 'storage'
-                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
-                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <HardDrive className="w-3.5 h-3.5" />
-              Storage Overview (200 GB)
-            </button>
+      {/* View Mode Switcher (Media Assets / Project Folders / Media Delivery Health / Storage Overview) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-4 pb-1">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            id="media-tab-assets"
+            onClick={() => setLibraryViewTab('assets')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+              libraryViewTab === 'assets'
+                ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            Media Assets ({mediaList.length})
+          </button>
+          <button
+            type="button"
+            id="media-tab-project-folders"
+            onClick={() => setLibraryViewTab('project_folders')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+              libraryViewTab === 'project_folders'
+                ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            Project Folders (public/, assets/, images/)
+            {projectAssetsTotal > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.5 rounded bg-slate-900/60 text-[10px] font-mono">
+                {projectAssetsTotal}
+              </span>
+            )}
+          </button>
+          {!isPickerMode && (
+            <>
+              <button
+                type="button"
+                id="media-tab-health"
+                onClick={() => {
+                  setLibraryViewTab('health');
+                  if (!healthReport && !healthLoading) void loadMediaHealth();
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+                  libraryViewTab === 'health'
+                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                Media Delivery Health
+                {healthReport && healthReport.summary.atRiskCount > 0 && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px]">
+                    {healthReport.summary.atRiskCount} risk
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                id="media-tab-storage"
+                onClick={() => {
+                  setLibraryViewTab('storage');
+                  setStorageDetailsOpen(true);
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+                  libraryViewTab === 'storage'
+                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                Storage Overview (200 GB)
+              </button>
+            </>
+          )}
+        </div>
+        {!isPickerMode && healthReport && (
+          <div className="text-[11px] text-slate-400 font-mono">
+            Audited {healthReport.summary.totalUniqueUrls} unique URLs across {healthReport.summary.totalReferences} references
           </div>
-          {healthReport && (
-            <div className="text-[11px] text-slate-400 font-mono">
-              Audited {healthReport.summary.totalUniqueUrls} unique URLs across {healthReport.summary.totalReferences} references
+        )}
+      </div>
+
+      {/* Project Folders Local Media Browser (public/, public/assets/, public/images/, public/screenshots/, uploads/) */}
+      {libraryViewTab === 'project_folders' && (
+        <div className="mt-4 rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-4" id="madecc-project-folders-browser">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <FolderOpen className="w-4 h-4 text-amber-500" />
+                Local Project Folders Browser (VS Code / Repository Media)
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Automatically scans <span className="font-mono text-slate-200">public/images</span>,{' '}
+                <span className="font-mono text-slate-200">public/assets</span>,{' '}
+                <span className="font-mono text-slate-200">public/screenshots</span>, and{' '}
+                <span className="font-mono text-slate-200">uploads/</span> on disk so you can browse, register metadata, or insert portable root-relative paths directly.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono text-slate-400">
+                {projectAssetsTotal} scanned · {projectRegisteredCount} in DB
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadProjectAssets()}
+                disabled={projectAssetsLoading}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${projectAssetsLoading ? 'animate-spin text-amber-400' : ''}`} />
+                Rescan Folders
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-6 relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Filter by filename, folder, or /path..."
+                value={projectSearch}
+                onChange={(e) => setProjectSearch(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-4 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500/70"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <select
+                value={projectFolderFilter}
+                onChange={(e) => setProjectFolderFilter(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-amber-500/70"
+              >
+                <option value="ALL">All Scanned Folders ({projectAssetsTotal})</option>
+                {projectFolders.map((f) => (
+                  <option key={f.folder} value={f.folder}>
+                    {f.folder} ({f.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-3">
+              <select
+                value={projectTypeFilter}
+                onChange={(e) => setProjectTypeFilter(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-amber-500/70"
+              >
+                <option value="all">All Asset Types</option>
+                <option value="image">Images &amp; Logos</option>
+                <option value="video">Videos</option>
+                <option value="document">Documents &amp; Archives</option>
+              </select>
+            </div>
+          </div>
+
+          {projectFolders.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setProjectFolderFilter('ALL')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
+                  projectFolderFilter === 'ALL'
+                    ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                    : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                ALL ({projectAssetsTotal})
+              </button>
+              {projectFolders.map((f) => (
+                <button
+                  key={f.folder}
+                  type="button"
+                  onClick={() => setProjectFolderFilter(f.folder)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
+                    projectFolderFilter === f.folder
+                      ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                      : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  {f.folder} ({f.count})
+                </button>
+              ))}
+            </div>
+          )}
+
+          {projectAssetsLoading ? (
+            <div className="py-16 text-center">
+              <div className="w-8 h-8 border-4 border-slate-800 border-t-amber-500 rounded-full animate-spin mx-auto mb-2" />
+              <p className="text-xs font-mono text-slate-400">Scanning project media directories on disk...</p>
+            </div>
+          ) : projectAssets.length === 0 ? (
+            <div className="py-14 text-center border border-dashed border-slate-800 rounded-xl bg-slate-900/40">
+              <FolderOpen className="w-10 h-10 text-slate-600 mx-auto mb-2" />
+              <p className="text-xs text-slate-300 font-semibold">No matching project files found in local folders.</p>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Place images, videos, or documents inside <span className="font-mono">public/images/</span> or <span className="font-mono">public/assets/</span> and click Rescan Folders.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+              {projectAssets.map((asset) => {
+                const isVideoAsset = asset.fileType === 'video';
+                const isImageAsset = asset.fileType === 'image' || asset.fileType === 'logo';
+                return (
+                  <div
+                    key={asset.relativePath}
+                    className="bg-slate-900 border border-slate-800 hover:border-amber-500/50 rounded-xl overflow-hidden flex flex-col justify-between transition-all"
+                  >
+                    <div className="relative aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
+                      {isVideoAsset ? (
+                        <div className="relative w-full h-full flex items-center justify-center bg-slate-950">
+                          <video src={asset.fileUrl} className="w-full h-full object-cover" preload="metadata" muted />
+                          <button
+                            type="button"
+                            onClick={() => setPreviewVideoUrl(asset.fileUrl)}
+                            className="absolute w-9 h-9 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center shadow-lg hover:scale-110 transition-transform"
+                            title="Preview Project Video"
+                          >
+                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                          </button>
+                        </div>
+                      ) : isImageAsset ? (
+                        <img
+                          src={asset.fileUrl}
+                          alt={asset.mediaLibraryItem?.altText || asset.filename}
+                          className="w-full h-full object-cover"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center justify-center gap-1 p-3 text-center">
+                          <FileText className="w-7 h-7 text-sky-400" />
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                            {asset.mimeType}
+                          </span>
+                        </div>
+                      )}
+                      <span
+                        className={`absolute top-2 left-2 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                          asset.isRegistered
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                        }`}
+                      >
+                        {asset.isRegistered ? 'IN LIBRARY' : 'PROJECT FILE'}
+                      </span>
+                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-slate-950/85 border border-slate-700 text-[9px] font-mono text-slate-300">
+                        {formatBytes(asset.fileSize)}
+                      </span>
+                    </div>
+
+                    <div className="p-3 space-y-2 flex-1 flex flex-col justify-between">
+                      <div>
+                        <div className="text-xs font-bold text-white truncate" title={asset.mediaLibraryItem?.title || asset.filename}>
+                          {asset.mediaLibraryItem?.title || asset.filename}
+                        </div>
+                        <div className="text-[10px] font-mono text-amber-300/90 truncate mt-0.5" title={asset.fileUrl}>
+                          {asset.fileUrl}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 truncate">
+                          {asset.folder}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80">
+                        {isPickerMode && (
+                          <button
+                            type="button"
+                            disabled={quickUsingUrl === asset.fileUrl}
+                            onClick={() => void handleUseProjectAssetDirectly(asset)}
+                            className="w-full py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {quickUsingUrl === asset.fileUrl ? 'Importing...' : 'Use Asset'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(asset.fileUrl);
+                            setCopiedProjectUrl(asset.fileUrl);
+                            setTimeout(() => setCopiedProjectUrl(null), 1800);
+                          }}
+                          className="flex-1 py-1 px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-medium flex items-center justify-center gap-1"
+                          title="Copy portable root-relative path"
+                        >
+                          {copiedProjectUrl === asset.fileUrl ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" /> Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" /> Copy Path
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenImportProjectAsset(asset)}
+                          className="flex-1 py-1 px-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold flex items-center justify-center gap-1"
+                        >
+                          <Plus className="w-3 h-3" /> {asset.isRegistered ? 'Edit / Sync' : 'Add to Library'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -2381,7 +2820,7 @@ export default function CmsMediaLibrary({
       )}
 
       {/* Filter & Search Toolbar (Assets View) */}
-      {(isPickerMode || libraryViewTab === 'assets') && (
+      {libraryViewTab === 'assets' && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 py-4">
             <div className="sm:col-span-4 relative">
@@ -3172,10 +3611,10 @@ export default function CmsMediaLibrary({
                   <div className="text-[11px] font-bold text-amber-400">Video Metadata (Optional)</div>
                   <div className="grid grid-cols-2 gap-2">
                     <input
-                      type="url"
+                      type="text"
                       value={uploadThumbnailUrl}
                       onChange={(e) => setUploadThumbnailUrl(e.target.value)}
-                      placeholder="Poster Thumbnail URL"
+                      placeholder="Poster Thumbnail URL (/images/... or https://...)"
                       className="bg-slate-900 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-white"
                     />
                     <input
@@ -3187,10 +3626,10 @@ export default function CmsMediaLibrary({
                     />
                   </div>
                   <input
-                    type="url"
+                    type="text"
                     value={uploadSubtitlesUrl}
                     onChange={(e) => setUploadSubtitlesUrl(e.target.value)}
-                    placeholder="Subtitles / Captions WebVTT (.vtt) URL"
+                    placeholder="Subtitles / Captions WebVTT (.vtt) URL or /path"
                     className="w-full bg-slate-900 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-white"
                   />
                   <textarea
@@ -3359,10 +3798,10 @@ export default function CmsMediaLibrary({
                   <div className="font-bold text-amber-400">Video Subtitles, Thumbnail &amp; Transcript</div>
                   <div className="grid grid-cols-2 gap-2">
                     <input
-                      type="url"
+                      type="text"
                       value={editThumbnailUrl}
                       onChange={(e) => setEditThumbnailUrl(e.target.value)}
-                      placeholder="Poster Thumbnail URL"
+                      placeholder="Poster Thumbnail URL (/images/... or https://...)"
                       className="bg-slate-900 border border-slate-800 rounded px-2.5 py-1.5 text-white"
                     />
                     <input
@@ -3374,7 +3813,7 @@ export default function CmsMediaLibrary({
                     />
                   </div>
                   <input
-                    type="url"
+                    type="text"
                     value={editSubtitlesUrl}
                     onChange={(e) => setEditSubtitlesUrl(e.target.value)}
                     placeholder="Subtitles URL (.vtt)"
@@ -3472,9 +3911,9 @@ export default function CmsMediaLibrary({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Or Replacement HTTPS URL</label>
+                <label className="block text-slate-400 mb-1">Or Replacement URL / Project Path (/images/... or https://...)</label>
                 <input
-                  type="url"
+                  type="text"
                   value={replaceUrl}
                   onChange={(e) => setReplaceUrl(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2 text-white"
@@ -3545,6 +3984,134 @@ export default function CmsMediaLibrary({
                 Force Delete Anyway
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import / Register Local Project File Modal */}
+      {importingProjectAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <FolderOpen className="w-4 h-4 text-amber-400" />
+                {importingProjectAsset.asset.isRegistered
+                  ? 'Sync Project Asset Metadata'
+                  : 'Register Project Asset in Media Library'}
+              </h3>
+              <button onClick={() => setImportingProjectAsset(null)} className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono space-y-1">
+              <div className="text-amber-300 break-all">{importingProjectAsset.asset.fileUrl}</div>
+              <div className="text-slate-400">
+                Disk: {importingProjectAsset.asset.relativePath} · {formatBytes(importingProjectAsset.asset.fileSize)} · {importingProjectAsset.asset.mimeType}
+              </div>
+            </div>
+
+            <form onSubmit={handleSubmitImportProjectAsset} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Asset Title</label>
+                <input
+                  type="text"
+                  required
+                  value={importingProjectAsset.title}
+                  onChange={(e) =>
+                    setImportingProjectAsset((prev) => (prev ? { ...prev, title: e.target.value } : prev))
+                  }
+                  className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Alt Text (SEO &amp; Accessibility)</label>
+                <input
+                  type="text"
+                  value={importingProjectAsset.altText}
+                  onChange={(e) =>
+                    setImportingProjectAsset((prev) => (prev ? { ...prev, altText: e.target.value } : prev))
+                  }
+                  className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2 text-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">Category</label>
+                  <select
+                    value={importingProjectAsset.category}
+                    onChange={(e) =>
+                      setImportingProjectAsset((prev) => (prev ? { ...prev, category: e.target.value } : prev))
+                    }
+                    className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2 text-white"
+                  >
+                    <option value="Project Assets">Project Assets</option>
+                    {categories
+                      .filter((c) => c !== 'All')
+                      .map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">Tags (comma-separated)</label>
+                  <input
+                    type="text"
+                    value={importingProjectAsset.tags}
+                    onChange={(e) =>
+                      setImportingProjectAsset((prev) => (prev ? { ...prev, tags: e.target.value } : prev))
+                    }
+                    placeholder="hero, logo, cameroon"
+                    className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2 text-white"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Caption</label>
+                <input
+                  type="text"
+                  value={importingProjectAsset.caption}
+                  onChange={(e) =>
+                    setImportingProjectAsset((prev) => (prev ? { ...prev, caption: e.target.value } : prev))
+                  }
+                  className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Description / Notes</label>
+                <input
+                  type="text"
+                  value={importingProjectAsset.description}
+                  onChange={(e) =>
+                    setImportingProjectAsset((prev) => (prev ? { ...prev, description: e.target.value } : prev))
+                  }
+                  className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2 text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setImportingProjectAsset(null)}
+                  className="px-3 py-1.5 bg-slate-800 text-slate-300 rounded"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isImportingProjectAsset}
+                  className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded disabled:opacity-50"
+                >
+                  {isImportingProjectAsset
+                    ? 'Saving...'
+                    : isPickerMode
+                      ? 'Save & Use Asset'
+                      : 'Save to Media Library'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { HeroSectionConfig, PageContent, PageSection, SeoConfig } from '../types.ts';
+import { useCmsSyncListener } from './cmsSync.ts';
 
 export interface UseCmsPageResult {
   page: PageContent | null;
@@ -28,7 +29,8 @@ export function useCmsPage(
     setLoading(true);
     try {
       const res = await fetch(`/api/cms/pages/${encodeURIComponent(slug)}?mode=live`, {
-        credentials: 'include'
+        credentials: 'include',
+        cache: 'no-store'
       });
       const data = await res.json().catch(() => null);
       if (res.status === 404 && data?.unpublished) {
@@ -51,6 +53,10 @@ export function useCmsPage(
   useEffect(() => {
     fetchPage();
   }, [fetchPage]);
+
+  useCmsSyncListener(['pages'], () => {
+    fetchPage();
+  });
 
   const hero = useMemo<HeroSectionConfig>(() => {
     const base: HeroSectionConfig = {
@@ -157,15 +163,17 @@ export interface PublishedPageSummary {
 
 export function useCmsPagesRegistry() {
   const [pages, setPages] = useState<PublishedPageSummary[]>([]);
+  const [serverHiddenSlugs, setServerHiddenSlugs] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
 
   const fetchPages = useCallback(async () => {
     try {
-      const res = await fetch('/api/cms/pages', { credentials: 'include' });
+      const res = await fetch('/api/cms/pages', { credentials: 'include', cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         if (data?.success && Array.isArray(data.pages)) {
           setPages(data.pages);
+          setServerHiddenSlugs(Array.isArray(data.hiddenSlugs) ? data.hiddenSlugs : []);
         }
       }
     } catch {
@@ -179,15 +187,22 @@ export function useCmsPagesRegistry() {
     fetchPages();
   }, [fetchPages]);
 
+  useCmsSyncListener(['pages'], () => {
+    fetchPages();
+  });
+
   const unpublishedSlugs = useMemo(() => {
     const set = new Set<string>();
+    for (const s of serverHiddenSlugs) {
+      if (s) set.add(String(s).toLowerCase());
+    }
     for (const p of pages) {
       if (p.status === 'UNPUBLISHED' || p.status === 'ARCHIVED') {
         set.add((p.slug || '').toLowerCase());
       }
     }
     return set;
-  }, [pages]);
+  }, [pages, serverHiddenSlugs]);
 
   const publishedPages = useMemo(
     () => pages.filter((p) => p.status !== 'UNPUBLISHED' && p.status !== 'ARCHIVED'),

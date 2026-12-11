@@ -7,9 +7,10 @@ import {
   teamMembers, companyDocuments, auditLogs, appointments, contactMessages, newsletterSubscribers, users, signedContracts, signedReceipts, reviews
 } from '../../db/schema.ts';
 import { eq, desc, and, sql, or } from 'drizzle-orm';
-import { requireAuth, requireAdmin, requireStaffOrAdmin } from '../../middleware/auth.ts';
+import { requireAuth, requireAdmin, requireStaffOrAdmin, resolveOptionalStaffOrAdmin } from '../../middleware/auth.ts';
 import { logAudit } from '../../lib/audit.ts';
-import { deleteFileFromCloud, isSafePublicHttpsMediaUrl, isVerifiedCloudAssetUrl } from '../storageService.ts';
+import { deleteFileFromCloud, isSafeProjectPublicAssetUrl, isSafePublicHttpsMediaUrl, isVerifiedCloudAssetUrl } from '../storageService.ts';
+import { scanProjectMediaAssets, importProjectAssetToMediaLibrary } from '../projectMediaService.ts';
 import { seedDatabase } from '../../db/seed.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { getSiteSettings, upsertSiteSettings } from '../../db/ensureSiteSettings.ts';
@@ -154,7 +155,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/categories', requireAdmin, async (req: any, res) => {
+  app.post('/api/categories', requireStaffOrAdmin, async (req: any, res) => {
     const { name, slug } = req.body;
     if (!name || !slug) return res.status(400).json({ error: 'Missing name or slug' });
     try {
@@ -170,18 +171,15 @@ export function setupCmsRoutes(app: express.Express) {
   // ==========================================
   // --- SERVICES CMS ENDPOINTS ---
   // ==========================================
-  app.get('/api/services', async (req, res) => {
+  app.get('/api/services', async (req: any, res) => {
     try {
       await ensureWebsiteDevelopmentServices();
       const { admin } = req.query;
-      let allServices = await db.select().from(services);
+      const staffUser = admin === 'true' ? await resolveOptionalStaffOrAdmin(req) : null;
+      const allServices = await db.select().from(services);
 
-      // If public caller, return PUBLISHED services or fallback
-      if (!admin || admin !== 'true') {
-        const publishedOnly = allServices.filter(s => s.status === 'PUBLISHED');
-        if (publishedOnly.length > 0) {
-          return res.json(publishedOnly);
-        }
+      if (!staffUser) {
+        return res.json(allServices.filter((s) => s.status === 'PUBLISHED'));
       }
       res.json(allServices);
     } catch (error: any) {
@@ -189,7 +187,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/services/:idOrSlug', async (req, res) => {
+  app.get('/api/services/:idOrSlug', async (req: any, res) => {
     try {
       const param = req.params.idOrSlug;
       const isNum = !isNaN(Number(param));
@@ -206,13 +204,19 @@ export function setupCmsRoutes(app: express.Express) {
       if (!record) {
         return res.status(404).json({ error: 'Service record not found.' });
       }
+      if (record.status !== 'PUBLISHED') {
+        const staffUser = await resolveOptionalStaffOrAdmin(req);
+        if (!staffUser) {
+          return res.status(404).json({ error: 'Service record not found.' });
+        }
+      }
       res.json(record);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
-  app.post('/api/services', requireAdmin, async (req: any, res) => {
+  app.post('/api/services', requireStaffOrAdmin, async (req: any, res) => {
     const b = req.body || {};
     if (!b.name || !String(b.name).trim()) {
       return sendPublishError(res, 'Missing required service name', 400, 'MISSING_REQUIRED_FIELD');
@@ -280,7 +284,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/services/:id', requireAdmin, async (req: any, res) => {
+  app.put('/api/services/:id', requireStaffOrAdmin, async (req: any, res) => {
     const serviceId = parsePositiveRouteId(req.params.id);
     if (!serviceId) return sendPublishError(res, 'Invalid service ID.', 400, 'INVALID_ID');
     const b = req.body || {};
@@ -349,7 +353,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/services/:id', requireAdmin, async (req: any, res) => {
+  app.delete('/api/services/:id', requireStaffOrAdmin, async (req: any, res) => {
     const serviceId = parseInt(req.params.id);
     try {
       const deleted = await db.delete(services).where(eq(services.id, serviceId)).returning();
@@ -364,16 +368,16 @@ export function setupCmsRoutes(app: express.Express) {
   // ==========================================
   // --- PROJECTS & PROGRESS ENDPOINTS ---
   // ==========================================
-  app.get('/api/projects', async (req, res) => {
+  app.get('/api/projects', async (req: any, res) => {
     const { categoryId, admin } = req.query;
     try {
       await ensureCmsTables();
-      const isAdminView = admin === 'true';
+      const staffUser = admin === 'true' ? await resolveOptionalStaffOrAdmin(req) : null;
       let rows = categoryId
         ? await db.select().from(projects).where(eq(projects.categoryId, parseInt(categoryId as string))).orderBy(desc(projects.createdAt))
         : await db.select().from(projects).orderBy(desc(projects.createdAt));
 
-      if (!isAdminView) {
+      if (!staffUser) {
         rows = rows.filter((p: any) => !p.publishStatus || p.publishStatus === 'PUBLISHED');
       }
       res.json(rows);
@@ -382,12 +386,16 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/projects/:id', async (req, res) => {
+  app.get('/api/projects/:id', async (req: any, res) => {
     const projId = parseInt(req.params.id);
     try {
       await ensureCmsTables();
       const proj = await db.select().from(projects).where(eq(projects.id, projId)).limit(1);
       if (proj.length === 0) return res.status(404).json({ error: 'Project not found' });
+      if (proj[0].publishStatus && proj[0].publishStatus !== 'PUBLISHED') {
+        const staffUser = await resolveOptionalStaffOrAdmin(req);
+        if (!staffUser) return res.status(404).json({ error: 'Project not found' });
+      }
 
       const progressList = await db.select().from(projectProgress).where(eq(projectProgress.projectId, projId)).orderBy(projectProgress.id);
       
@@ -400,7 +408,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/projects', requireAdmin, async (req: any, res) => {
+  app.post('/api/projects', requireStaffOrAdmin, async (req: any, res) => {
     if (!hasActiveDatabase()) {
       return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
     }
@@ -453,7 +461,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/projects/:id', requireAdmin, async (req: any, res) => {
+  app.put('/api/projects/:id', requireStaffOrAdmin, async (req: any, res) => {
     const projId = parsePositiveRouteId(req.params.id);
     if (!projId) return sendPublishError(res, 'Invalid project ID.', 400, 'INVALID_ID');
     if (!hasActiveDatabase()) {
@@ -529,7 +537,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/projects/:id', requireAdmin, async (req: any, res) => {
+  app.delete('/api/projects/:id', requireStaffOrAdmin, async (req: any, res) => {
     const projId = parseInt(req.params.id);
     try {
       const deleted = await db.delete(projects).where(eq(projects.id, projId)).returning();
@@ -545,7 +553,7 @@ export function setupCmsRoutes(app: express.Express) {
   });
 
   // Project Milestones Progress
-  app.post('/api/projects/:id/progress', requireAdmin, async (req: any, res) => {
+  app.post('/api/projects/:id/progress', requireStaffOrAdmin, async (req: any, res) => {
     const projId = parseInt(req.params.id);
     const { milestoneName, percentage, description, status } = req.body;
     if (!milestoneName || !description) return res.status(400).json({ error: 'Missing milestone fields' });
@@ -566,7 +574,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/projects/progress/:progressId', requireAdmin, async (req: any, res) => {
+  app.put('/api/projects/progress/:progressId', requireStaffOrAdmin, async (req: any, res) => {
     const progId = parseInt(req.params.progressId);
     const { milestoneName, percentage, description, status } = req.body;
     try {
@@ -587,7 +595,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/projects/progress/:progressId', requireAdmin, async (req: any, res) => {
+  app.delete('/api/projects/progress/:progressId', requireStaffOrAdmin, async (req: any, res) => {
     const progId = parseInt(req.params.progressId);
     try {
       const deleted = await db.delete(projectProgress).where(eq(projectProgress.id, progId)).returning();
@@ -602,12 +610,12 @@ export function setupCmsRoutes(app: express.Express) {
   // ==========================================
   // --- BLOG ENDPOINTS ---
   // ==========================================
-  app.get('/api/blogs', async (req, res) => {
+  app.get('/api/blogs', async (req: any, res) => {
     try {
       await ensureCmsTables();
-      const isAdminView = req.query.admin === 'true';
+      const staffUser = req.query.admin === 'true' ? await resolveOptionalStaffOrAdmin(req) : null;
       let posts = await db.select().from(blogPosts).orderBy(desc(blogPosts.publishedAt));
-      if (!isAdminView) {
+      if (!staffUser) {
         posts = posts.filter((p: any) => !p.status || p.status === 'PUBLISHED');
       }
       res.json(posts);
@@ -617,19 +625,23 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/blogs/:id', async (req, res) => {
+  app.get('/api/blogs/:id', async (req: any, res) => {
     const blogId = parseInt(req.params.id);
     try {
       await ensureCmsTables();
       const post = await db.select().from(blogPosts).where(eq(blogPosts.id, blogId)).limit(1);
       if (post.length === 0) return res.status(404).json({ error: 'Blog post not found' });
+      if (post[0].status && post[0].status !== 'PUBLISHED') {
+        const staffUser = await resolveOptionalStaffOrAdmin(req);
+        if (!staffUser) return res.status(404).json({ error: 'Blog post not found' });
+      }
       res.json(post[0]);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
-  app.post('/api/blogs', requireAdmin, async (req: any, res) => {
+  app.post('/api/blogs', requireStaffOrAdmin, async (req: any, res) => {
     await ensureCmsTables();
     let { title, content, image, imageAlt, videoUrl, summary, category, status } = req.body;
     if (!title || !content || !summary || !category) {
@@ -659,7 +671,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/blogs/:id', requireAdmin, async (req: any, res) => {
+  app.put('/api/blogs/:id', requireStaffOrAdmin, async (req: any, res) => {
     await ensureCmsTables();
     const blogId = parseInt(req.params.id);
     let { title, content, image, imageAlt, videoUrl, summary, category, status } = req.body;
@@ -703,7 +715,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/blogs/:id', requireAdmin, async (req: any, res) => {
+  app.delete('/api/blogs/:id', requireStaffOrAdmin, async (req: any, res) => {
     const blogId = parseInt(req.params.id);
     try {
       const deleted = await db.delete(blogPosts).where(eq(blogPosts.id, blogId)).returning();
@@ -732,7 +744,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/gallery', requireAdmin, async (req: any, res) => {
+  app.post('/api/gallery', requireStaffOrAdmin, async (req: any, res) => {
     let { title, imageUrl, videoUrl, category } = req.body;
     if (!title || !category) return res.status(400).json({ error: 'Missing title or category field' });
     const finalImageUrl = (imageUrl && imageUrl.trim()) ? imageUrl.trim() : (videoUrl || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?q=80&w=1200');
@@ -753,7 +765,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/gallery/:id', requireAdmin, async (req: any, res) => {
+  app.delete('/api/gallery/:id', requireStaffOrAdmin, async (req: any, res) => {
     const itemId = parseInt(req.params.id);
     try {
       const deleted = await db.delete(galleryItems).where(eq(galleryItems.id, itemId)).returning();
@@ -768,7 +780,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/gallery/:id', requireAdmin, async (req: any, res) => {
+  app.put('/api/gallery/:id', requireStaffOrAdmin, async (req: any, res) => {
     const itemId = parseInt(req.params.id);
     let { title, imageUrl, videoUrl, category } = req.body;
     if (!title || !category) return res.status(400).json({ error: 'Missing title or category field' });
@@ -1065,11 +1077,11 @@ export function setupCmsRoutes(app: express.Express) {
   });
 
   // 2. CMS Pages List
-  app.get('/api/cms/pages', async (req, res) => {
+  app.get('/api/cms/pages', async (req: any, res) => {
     try {
       await processDueCmsSchedules();
       await ensureCoreCmsPagesExist();
-      let pages = await db.select({
+      const allPages = await db.select({
         id: pageContents.id,
         slug: pageContents.slug,
         title: pageContents.title,
@@ -1083,23 +1095,41 @@ export function setupCmsRoutes(app: express.Express) {
         updatedAt: pageContents.updatedAt
       }).from(pageContents).orderBy(pageContents.id, pageContents.slug);
 
+      const hiddenSlugs = allPages
+        .filter((p) => p.status === 'UNPUBLISHED' || p.status === 'ARCHIVED')
+        .map((p) => (p.slug || '').toLowerCase())
+        .filter(Boolean);
+
+      let pages = allPages;
       if (req.query.publishedOnly === 'true') {
-        pages = pages.filter((p) => p.status !== 'UNPUBLISHED' && p.status !== 'ARCHIVED');
+        pages = pages.filter((p) => p.status === 'PUBLISHED');
+      } else {
+        const staffUser = await resolveOptionalStaffOrAdmin(req);
+        if (!staffUser) {
+          pages = pages.filter((p) => p.status === 'PUBLISHED');
+        }
       }
 
-      res.json({ success: true, pages });
+      res.json({ success: true, pages, hiddenSlugs });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
   // 3. CMS Page Details (Live vs Draft)
-  app.get('/api/cms/pages/:slug', async (req, res, next) => {
+  app.get('/api/cms/pages/:slug', async (req: any, res, next) => {
     try {
       await processDueCmsSchedules();
       const { slug } = req.params;
       if (slug === 'manage') return next();
       const { mode } = req.query; // 'draft' or 'live' (default)
+
+      if (mode === 'draft') {
+        const staffUser = await resolveOptionalStaffOrAdmin(req);
+        if (!staffUser) {
+          return res.status(401).json({ error: 'Unauthorized: Staff or Admin authentication required for draft preview.' });
+        }
+      }
 
       let pages = await db.select().from(pageContents).where(eq(pageContents.slug, slug)).limit(1);
 
@@ -1138,8 +1168,19 @@ export function setupCmsRoutes(app: express.Express) {
       }
 
       const page = pages[0];
-      if (mode !== 'draft' && (page.status === 'UNPUBLISHED' || page.status === 'ARCHIVED')) {
-        return res.status(404).json({ success: false, unpublished: true, status: page.status, error: 'Page is not currently published' });
+      if (mode !== 'draft') {
+        if (
+          page.status === 'UNPUBLISHED' ||
+          page.status === 'ARCHIVED' ||
+          (page.status !== 'PUBLISHED' && !page.publishedData)
+        ) {
+          return res.status(404).json({
+            success: false,
+            unpublished: true,
+            status: page.status,
+            error: 'Page is not currently published'
+          });
+        }
       }
       let pageData: any = {};
 
@@ -1491,7 +1532,32 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  // 9. Media Library Management Endpoints
+  // 9. Media Library Management & Direct Local Project Folder Endpoints
+  app.get('/api/cms/media/project-assets', requireStaffOrAdmin, async (req, res) => {
+    try {
+      const folder = typeof req.query.folder === 'string' ? req.query.folder : undefined;
+      const fileType = typeof req.query.fileType === 'string' ? req.query.fileType : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const result = await scanProjectMediaAssets({ folder, fileType, search });
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      return sendPublishError(res, error);
+    }
+  });
+
+  app.post('/api/cms/media/project-assets/import', requireStaffOrAdmin, async (req: any, res) => {
+    try {
+      const body = req.body || {};
+      if (!body.fileUrl && !body.relativePath) {
+        return res.status(400).json({ error: 'relativePath or fileUrl is required.' });
+      }
+      const result = await importProjectAssetToMediaLibrary(body, req.dbUser);
+      res.json({ success: true, media: result.media, created: result.created });
+    } catch (error: any) {
+      return sendPublishError(res, error, 400);
+    }
+  });
+
   app.get('/api/cms/media', async (req, res) => {
     try {
       const { category, fileType, search } = req.query;
@@ -1613,7 +1679,7 @@ export function setupCmsRoutes(app: express.Express) {
       const fileUrl = String(data.fileUrl).trim();
       if (!isSafePublicHttpsMediaUrl(fileUrl)) {
         return res.status(400).json({
-          error: 'Only valid public HTTPS media URLs or verified cloud assets are permitted.',
+          error: 'Only valid public HTTPS URLs, verified cloud assets, or safe local project asset paths (/images/..., /assets/...) are permitted.',
         });
       }
 
@@ -1623,14 +1689,17 @@ export function setupCmsRoutes(app: express.Express) {
         if (fileUrl.includes('res.cloudinary.com')) resolvedProvider = 'cloudinary';
         else if (fileUrl.includes('.supabase.co')) resolvedProvider = 'supabase';
         else if (fileUrl.startsWith('/uploads/')) resolvedProvider = 'local';
+        else if (isSafeProjectPublicAssetUrl(fileUrl)) resolvedProvider = 'project_public';
         else if (isVerifiedCloudAssetUrl(fileUrl)) resolvedProvider = 'cloudinary';
         else resolvedProvider = 'external_https';
       }
+      const effectiveTierInput =
+        resolvedProvider === 'project_public' ? 'project_public' : data.storageTier;
 
       const numericFileSize = Math.max(0, Number(data.fileSize) || 0);
       const { classifyMediaProvider, checkMadeccLibraryQuota, recordMediaUploadEvent, syncStorageThresholdAlerts } =
         await import('../mediaStorageQuotaService.ts');
-      const canonicalTier = classifyMediaProvider(resolvedProvider, fileUrl, data.storageTier);
+      const canonicalTier = classifyMediaProvider(resolvedProvider, fileUrl, effectiveTierInput);
 
       if (!hasActiveDatabase()) {
         return sendPublishError(
@@ -1766,7 +1835,9 @@ export function setupCmsRoutes(app: express.Express) {
           sha256Checksum: data.sha256Checksum ? String(data.sha256Checksum).trim().toLowerCase().slice(0, 64) : null,
           storageNode: data.storageNode ? String(data.storageNode).slice(0, 120) : null,
           sizeVerifiedAt: Number(data.verifiedBytes) > 0 || numericFileSize > 0 ? new Date() : null,
-          publicId: data.publicId || null,
+          publicId:
+            data.publicId ||
+            (resolvedProvider === 'project_public' ? `project_public:${fileUrl}` : null),
           uploadStatus: data.uploadStatus || 'COMPLETED',
           uploadCompletedAt: data.uploadCompletedAt ? new Date(data.uploadCompletedAt) : new Date(),
           ownerUserId: req.dbUser?.id || null,
@@ -1966,7 +2037,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/banners/all', requireAdmin, async (req, res) => {
+  app.get('/api/banners/all', requireStaffOrAdmin, async (req, res) => {
     try {
       await ensureHeroBannersDefaults();
       const banners = await db.select().from(heroBanners).orderBy(heroBanners.displayOrder);
@@ -1977,7 +2048,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/banners', requireAdmin, async (req: any, res) => {
+  app.post('/api/banners', requireStaffOrAdmin, async (req: any, res) => {
     const { title, subtitle, imageUrl, videoUrl, displayOrder, active } = req.body;
     if (!title || !imageUrl) return res.status(400).json({ error: 'Title and image are required' });
     try {
@@ -1999,7 +2070,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/banners/:id', requireAdmin, async (req: any, res) => {
+  app.put('/api/banners/:id', requireStaffOrAdmin, async (req: any, res) => {
     const bannerId = parseInt(req.params.id);
     const { title, subtitle, imageUrl, videoUrl, displayOrder, active } = req.body;
     try {
@@ -2032,7 +2103,7 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/banners/:id', requireAdmin, async (req: any, res) => {
+  app.delete('/api/banners/:id', requireStaffOrAdmin, async (req: any, res) => {
     const bannerId = parseInt(req.params.id);
     try {
       const deleted = await db.delete(heroBanners).where(eq(heroBanners.id, bannerId)).returning();

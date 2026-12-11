@@ -372,8 +372,10 @@ export async function getApp(): Promise<express.Express> {
       req.path.startsWith('/data-deletion') ||
       req.path.startsWith('/contracts') ||
       req.path.startsWith('/receipts') ||
-      req.path.startsWith('/client') ||
-      req.path.startsWith('/erp') ||
+      req.path === '/client/login' ||
+      req.path === '/client/logout' ||
+      req.path === '/client/forgot-password' ||
+      req.path === '/erp/estimates/calculate' ||
       req.path.startsWith('/doc-studio') ||
       req.path.startsWith('/corporate') ||
       req.path.startsWith('/public/corporate') ||

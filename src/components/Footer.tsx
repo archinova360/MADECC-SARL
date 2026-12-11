@@ -40,7 +40,7 @@ export default function Footer({ setCurrentTab }: FooterProps) {
   const [showShareModal, setShowShareModal] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  const websiteUrl = settings?.globalSeo?.canonicalUrl || 'https://madeccgroup.online';
+  const websiteUrl = (typeof window !== 'undefined' ? window.location.origin : '') || settings?.globalSeo?.canonicalUrl || 'https://madeccgroup.online';
   const shareText = settings?.shareDescription || 'MADECC GROUP — Premier Civil Engineering, Structural Design & Construction Firm in Cameroon.';
 
   const handleCopyLink = () => {
@@ -621,7 +621,7 @@ export default function Footer({ setCurrentTab }: FooterProps) {
                   <p>Permission is granted to temporarily download one copy of materials (architectural briefs, project documents, or media) on our website for personal, non-commercial transitory viewing only. All technical designs, renderings, codebases, and structural blueprints are the exclusive intellectual property of MADECC GROUP and cannot be copied or redistributed without written consent.</p>
                   
                   <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">2. Accuracy of Project Estimates</h4>
-                  <p>The pricing metrics, service price ranges (e.g., in FCFA), and structural valuations presented on our site are provided for preliminary estimation and information purposes only. Formal legally binding quotes are only established through finalized engineering contracts signed by authorized directors at our Douala offices.</p>
+                  <p>The pricing metrics, service price ranges (e.g., in FCFA), and structural valuations presented on our site are provided for preliminary estimation and information purposes only. Formal legally binding quotes are only established through finalized engineering contracts signed by authorized company management in Yaoundé.</p>
 
                   <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">3. External Links & AdSense Disclosures</h4>
                   <p>MADECC GROUP has not fully reviewed all third-party sites linked to its website and is not responsible for the contents of any such linked site. The inclusion of any link or banner advertisement does not imply endorsement by MADECC GROUP. Use of any such linked website is at the user's own risk.</p>
@@ -634,13 +634,13 @@ export default function Footer({ setCurrentTab }: FooterProps) {
                   <p>At MADECC GROUP Cameroon, safety is not merely a policy—it is our absolute operational baseline. We are committed to achieving a Zero-Harm workforce environment across all infrastructure, commercial, and residential developments.</p>
                   
                   <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">1. Protective Gear & Safety Protocols</h4>
-                  <p>Every single construction site we operate in Douala, Kribi, and other regions enforces mandatory personal protective equipment (PPE) protocols, including high-visibility vests, impact-certified hard hats, steel-toed boots, and harness guidelines for height work. Structural frames are certified weekly by certified safety officers.</p>
+                  <p>Every single construction site we operate across Yaoundé and project sites nationwide enforces mandatory personal protective equipment (PPE) protocols, including high-visibility vests, impact-certified hard hats, steel-toed boots, and harness guidelines for height work. Structural frames are inspected weekly by site engineering supervisors.</p>
                   
                   <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">2. Environmental Stewardship</h4>
                   <p>We conform strictly to Cameroon’s Ministry of Environment and Protection of Nature guidelines. This includes proper handling and safe disposal of materials, minimizing chemical runoff, and ensuring that our green and sustainable projects maintain active environmental impact assessments (EIA).</p>
 
                   <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">3. Training and Certifications</h4>
-                  <p>All on-site welders, heavy machinery operators, masons, and project managers receive mandatory quarterly safety training. This thorough training ensures immediate response capabilities, proper emergency fire drills, and compliance with general ISO 45001 standards.</p>
+                  <p>All on-site welders, heavy machinery operators, masons, and project managers receive mandatory quarterly safety training. This thorough training ensures immediate response capabilities, proper emergency fire drills, and workplace safety practices aligned with national labor regulations and ISO 45001 principles.</p>
                 </>
               )}
             </div>

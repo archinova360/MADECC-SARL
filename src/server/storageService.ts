@@ -932,12 +932,47 @@ export function isVerifiedCloudAssetUrl(rawUrl: string | null | undefined): bool
   }
 }
 
+const SAFE_PROJECT_PUBLIC_ASSET_EXTS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.svg', '.ico', '.bmp',
+  '.mp4', '.webm', '.mov', '.m4v',
+  '.mp3', '.wav', '.ogg', '.m4a',
+  '.pdf', '.docx', '.doc', '.xlsx', '.zip',
+]);
+
+export function isSafeProjectPublicAssetUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
+  if (trimmed.includes('..') || trimmed.includes('\\') || trimmed.includes('\0') || trimmed.includes('?') || trimmed.includes('#')) {
+    return false;
+  }
+  const rel = trimmed.replace(/^\/+/, '');
+  if (!rel || rel.startsWith('.') || rel.startsWith('uploads/') || rel.startsWith('api/')) {
+    return false;
+  }
+  const segments = rel.split('/').filter(Boolean);
+  if (segments.some((s) => s.startsWith('.'))) return false;
+  const ext = path.extname(rel).toLowerCase();
+  if (!SAFE_PROJECT_PUBLIC_ASSET_EXTS.has(ext)) return false;
+
+  // Allow any asset under known project public subpaths OR an existing file verified inside public/
+  if (rel.startsWith('images/') || rel.startsWith('assets/') || rel.startsWith('screenshots/')) {
+    return true;
+  }
+  const publicRoot = path.resolve(process.cwd(), 'public');
+  const candidate = path.resolve(publicRoot, rel);
+  return candidate.startsWith(publicRoot + path.sep) && fs.existsSync(candidate);
+}
+
 export function isSafePublicHttpsMediaUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/uploads/') || trimmed.startsWith('/api/media/deliver/')) {
     return trimmed.startsWith('/api/media/deliver/') ? true : !isServerlessRuntime();
+  }
+  if (isSafeProjectPublicAssetUrl(trimmed)) {
+    return true;
   }
   try {
     const parsed = new URL(trimmed);
@@ -1492,6 +1527,11 @@ export async function deleteFileFromCloud(
 ) {
   if (!fileUrl && !explicitPublicId) return;
 
+  // Never delete static project public/ assets from disk or attempt cloud destroy on them
+  if (explicitPublicId?.startsWith('project_public:') || isSafeProjectPublicAssetUrl(fileUrl)) {
+    return;
+  }
+
   // 0. MADECC-owned self-hosted storage node clean-up (reclaims real physical bytes)
   if (explicitPublicId && explicitPublicId.startsWith('madecc_node:')) {
     try {
@@ -1511,6 +1551,7 @@ export async function deleteFileFromCloud(
     (explicitPublicId &&
       !explicitPublicId.startsWith('local:') &&
       !explicitPublicId.startsWith('madecc_node:') &&
+      !explicitPublicId.startsWith('project_public:') &&
       !fileUrl?.includes('supabase.co') &&
       !fileUrl?.startsWith('/uploads/') &&
       !fileUrl?.startsWith('/api/media/deliver/'))

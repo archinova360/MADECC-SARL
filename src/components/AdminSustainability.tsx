@@ -39,6 +39,7 @@ import {
 } from '../lib/directMediaUpload.ts';
 import { getAuthToken } from '../lib/firebase.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
+import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 import CmsMediaLibrary from './CmsMediaLibrary.tsx';
 
 interface EsgDocument {
@@ -445,6 +446,7 @@ export const AdminSustainability: React.FC = () => {
       setLocalDirty(false);
       setHasServerDraft(false);
       notify(res.data?.message || 'Published live to Neon database!', 'success');
+      notifyCmsContentUpdated('sustainability');
       void loadData(false);
     } else {
       notify(res.message || 'Publish failed.', 'error');
@@ -458,6 +460,7 @@ export const AdminSustainability: React.FC = () => {
     setBusyAction(null);
     if (res.ok) {
       notify(res.data?.message || 'Sustainability page unpublished from public view.', 'info');
+      notifyCmsContentUpdated('sustainability');
       void loadData(true);
     } else {
       notify(res.message || 'Unpublish failed.', 'error');
@@ -510,6 +513,7 @@ export const AdminSustainability: React.FC = () => {
     setBusyAction(null);
     if (res.ok) {
       notify(res.data?.message || 'Revision restored.', 'success');
+      if (publishImmediately) notifyCmsContentUpdated('sustainability');
       void loadData(false);
       if (!publishImmediately) setActiveTab('overview');
     } else {
@@ -931,10 +935,10 @@ export const AdminSustainability: React.FC = () => {
             <label className="block text-xs font-mono text-slate-300 mb-2">Hero Banner Image (Optional)</label>
             <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
               <input
-                type="url"
+                type="text"
                 value={content.heroImage || ''}
                 onChange={(e) => updateContentField('heroImage', e.target.value || null)}
-                placeholder="https://res.cloudinary.com/... or upload below"
+                placeholder="https://res.cloudinary.com/... or /images/..."
                 className="flex-1 w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs focus:border-amber-500 focus:outline-none"
               />
               <div className="flex items-center gap-2 shrink-0">
@@ -1874,10 +1878,10 @@ export const AdminSustainability: React.FC = () => {
               <label className="block text-xs font-mono text-slate-300 mb-1">OpenGraph Social Image</label>
               <div className="flex gap-2">
                 <input
-                  type="url"
+                  type="text"
                   value={content.seoConfig.ogImage}
                   onChange={(e) => updateContentField('seoConfig', { ...content.seoConfig, ogImage: e.target.value })}
-                  placeholder="https://..."
+                  placeholder="https://... or /images/..."
                   className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs"
                 />
                 <button
@@ -2107,10 +2111,10 @@ export const AdminSustainability: React.FC = () => {
                 <label className="block text-xs font-mono text-slate-300 mb-1">Cover Image</label>
                 <div className="flex gap-2">
                   <input
-                    type="url"
+                    type="text"
                     value={editingInit.image || ''}
                     onChange={(e) => setEditingInit({ ...editingInit, image: e.target.value })}
-                    placeholder="https://..."
+                    placeholder="https://... or /images/..."
                     className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
                   />
                   <button
@@ -2260,10 +2264,10 @@ export const AdminSustainability: React.FC = () => {
                 <label className="block text-xs font-mono text-slate-300 mb-1">Project Photo</label>
                 <div className="flex gap-2">
                   <input
-                    type="url"
+                    type="text"
                     value={editingSocial.image || ''}
                     onChange={(e) => setEditingSocial({ ...editingSocial, image: e.target.value })}
-                    placeholder="https://..."
+                    placeholder="https://... or /images/..."
                     className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
                   />
                   <button

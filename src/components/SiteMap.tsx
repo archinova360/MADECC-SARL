@@ -144,7 +144,7 @@ export default function SiteMap({ onNavigateToTab }: SiteMapProps) {
                 Official Platform Site Map
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 mt-1 max-w-xl">
-                Comprehensive directory of all public portals, educational publications, budget estimators, and official documentation for MADECC GROUP S.A.R.L.
+                Comprehensive directory of all public portals, educational publications, budget estimators, and official documentation for MADECC GROUP.
               </p>
             </div>
           </div>
@@ -199,7 +199,7 @@ export default function SiteMap({ onNavigateToTab }: SiteMapProps) {
                     </div>
                     <div>
                       <span className="text-[10px] font-mono text-amber-400 font-bold uppercase tracking-wider block">Printable Guide</span>
-                      <span className="text-[10px] font-mono text-slate-500">ISO 9001 Format</span>
+                      <span className="text-[10px] font-mono text-slate-500">Standard A4 Reference</span>
                     </div>
                   </div>
                   <span className="text-base font-black font-mono text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-lg border border-amber-500/20">
@@ -211,7 +211,7 @@ export default function SiteMap({ onNavigateToTab }: SiteMapProps) {
                   Navigation Manual (A4 PDF)
                 </h3>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                  Upgraded v4.0 4-page A4 manual detailing all 18 public portals, the 11-category Admin Dashboard, 10 GB chunked Cloudinary/Supabase uploads, budgeting tools, and 999 / 2,199 XAF unlock verification.
+                  Upgraded v4.0 4-page A4 manual detailing all 18 public portals, the 11-category Admin Dashboard, 200 GB hybrid media upload pipeline, budgeting tools, and 999 / 2,199 XAF unlock verification.
                 </p>
 
                 <div className="mt-4 flex flex-wrap gap-2 text-[10px] font-mono text-slate-400">
@@ -404,8 +404,8 @@ export default function SiteMap({ onNavigateToTab }: SiteMapProps) {
         {/* Canonical Footnote & Contact Helpdesk */}
         <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
           <div>
-            <span className="font-bold text-white">{settings?.siteName || 'MADECC GROUP S.A.R.L.'}</span> — {settings?.officeAddressYaounde || 'Mbankolo, Yaoundé'} &amp; {settings?.officeAddressDouala || 'Akwa, Douala, Cameroon'}
-            <p className="text-[11px] text-slate-500 mt-0.5">Official Inquiries: {settings?.email || 'Infomadeccconstruction@gmail.com'} • Primary Phone: {settings?.phone || '+237 683 31 64 86'}</p>
+            <span className="font-bold text-white">{settings?.siteName || 'MADECC GROUP'}</span> — {settings?.officeAddressYaounde || 'Yaoundé, Centre Region, Republic of Cameroon'}
+            <p className="text-[11px] text-slate-500 mt-0.5">Official Inquiries: {settings?.email || 'kreboya603@gmail.com'} • Primary Phone: {settings?.phone || '+237 671 06 35 11'}</p>
           </div>
           <div className="flex items-center gap-3 shrink-0">
             <button

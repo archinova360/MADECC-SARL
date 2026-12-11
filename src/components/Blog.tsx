@@ -21,6 +21,7 @@ import { BlogPost } from '../types.ts';
 import { getOptimizedImageUrl } from '../lib/utils.ts';
 import AdSenseSlot from './AdSenseSlot.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
+import { useCmsSyncListener } from '../lib/cmsSync.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { CmsCustomSections } from './cms/CmsCustomSections.tsx';
 
@@ -161,32 +162,39 @@ export default function Blog() {
 
   const customSections = getCustomSections(['hero', 'blog', 'posts']);
 
-  useEffect(() => {
-    const fetchBlogs = async () => {
-      try {
-        setLoading(true);
-        const res = await fetch('/api/blogs');
-        if (res.ok) {
-          const apiPosts: BlogPost[] = await res.json();
-          if (Array.isArray(apiPosts) && apiPosts.length > 0) {
-            const visibleApi = apiPosts.filter((p) => p.status !== 'DRAFT' && p.status !== 'UNPUBLISHED');
-            // Merge API posts with editorial articles, ensuring no duplicate titles
-            const existingTitles = new Set(visibleApi.map(p => p.title.toLowerCase()));
-            const nonDuplicates = EDITORIAL_ARTICLES.filter(p => !existingTitles.has(p.title.toLowerCase()));
-            setPosts([...visibleApi, ...nonDuplicates]);
-          } else {
-            setPosts(EDITORIAL_ARTICLES);
-          }
+  const fetchBlogs = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch('/api/blogs', { cache: 'no-store' });
+      if (res.ok) {
+        const apiPosts: BlogPost[] = await res.json();
+        if (Array.isArray(apiPosts) && apiPosts.length > 0) {
+          const visibleApi = apiPosts.filter(
+            (p) => p.status !== 'DRAFT' && p.status !== 'UNPUBLISHED' && p.status !== 'ARCHIVED'
+          );
+          // Merge API posts with editorial articles, ensuring no duplicate titles
+          const existingTitles = new Set(visibleApi.map(p => p.title.toLowerCase()));
+          const nonDuplicates = EDITORIAL_ARTICLES.filter(p => !existingTitles.has(p.title.toLowerCase()));
+          setPosts([...visibleApi, ...nonDuplicates]);
+        } else {
+          setPosts(EDITORIAL_ARTICLES);
         }
-      } catch (err) {
-        console.warn('Using editorial technical articles fallback:', err);
-        setPosts(EDITORIAL_ARTICLES);
-      } finally {
-        setLoading(false);
       }
-    };
+    } catch (err) {
+      console.warn('Using editorial technical articles fallback:', err);
+      setPosts(EDITORIAL_ARTICLES);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
     fetchBlogs();
   }, []);
+
+  useCmsSyncListener(['blogs', 'pages'], () => {
+    void fetchBlogs();
+  });
 
   const categories = useMemo(() => {
     const set = new Set<string>();

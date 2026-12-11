@@ -16,6 +16,7 @@ import {
 import { cmsFetch, formatDateTimeInTz, getStatusBadgeClass } from './cmsClient.ts';
 import CmsRichTextEditor from './CmsRichTextEditor.tsx';
 import { sanitizeCmsHtml } from '../../lib/sanitizeHtml.ts';
+import { notifyCmsContentUpdated } from '../../lib/cmsSync.ts';
 import { CmsLegalDocument } from '../../types.ts';
 
 export default function CmsLegalPagesPanel() {
@@ -127,6 +128,7 @@ export default function CmsLegalPagesPanel() {
       setForm(res.document);
       setChangeSummary('');
       setMsg({ type: 'success', text: `Legal action "${action}" applied to /${selectedSlug}.` });
+      notifyCmsContentUpdated('legal');
       await loadDocs();
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'Action failed' });

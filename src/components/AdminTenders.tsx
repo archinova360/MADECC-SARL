@@ -37,6 +37,8 @@ import {
   exportAllEoisPDF 
 } from '../lib/exportEngine.ts';
 import { getAuthToken } from '../lib/firebase.ts';
+import { getCsrfHeaders } from '../lib/csrf.ts';
+import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 
 interface Tender {
   id: number;
@@ -102,10 +104,15 @@ export const AdminTenders: React.FC = () => {
 
   const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  const getAuthHeaders = async (includeJson = true): Promise<Record<string, string>> => {
+  const getAuthHeaders = async (includeJson = true, includeCsrf = false): Promise<Record<string, string>> => {
     const headers: Record<string, string> = {};
     if (includeJson) {
       headers['Content-Type'] = 'application/json';
+    }
+    if (includeCsrf) {
+      try {
+        Object.assign(headers, await getCsrfHeaders());
+      } catch {}
     }
     try {
       const token = await getAuthToken();
@@ -149,7 +156,7 @@ export const AdminTenders: React.FC = () => {
 
     setSavingTender(true);
     try {
-      const headers = await getAuthHeaders(true);
+      const headers = await getAuthHeaders(true, true);
       const res = await fetch('/api/admin/tenders', {
         method: 'POST',
         headers,
@@ -161,6 +168,7 @@ export const AdminTenders: React.FC = () => {
         setTenderModalOpen(false);
         setEditingTender(null);
         setMsg({ text: 'Tender notice saved and updated in database successfully!', type: 'success' });
+        notifyCmsContentUpdated('tenders');
         loadData();
       } else {
         throw new Error(data.error || 'Failed to save tender notice');
@@ -174,7 +182,7 @@ export const AdminTenders: React.FC = () => {
 
   const handleStatusChange = async (tender: Tender, newStatus: string) => {
     try {
-      const headers = await getAuthHeaders(true);
+      const headers = await getAuthHeaders(true, true);
       const res = await fetch(`/api/admin/tenders/${tender.id}/status`, {
         method: 'PATCH',
         headers,
@@ -184,6 +192,7 @@ export const AdminTenders: React.FC = () => {
       const data = await res.json();
       if (data.success) {
         setMsg({ text: `Tender ${tender.tenderNumber} status updated to ${newStatus}`, type: 'success' });
+        notifyCmsContentUpdated('tenders');
         loadData();
       }
     } catch (err) {
@@ -194,7 +203,7 @@ export const AdminTenders: React.FC = () => {
   const handleDeleteTender = async (id: number) => {
     if (!confirm('Are you sure you want to delete this tender notice?')) return;
     try {
-      const headers = await getAuthHeaders(false);
+      const headers = await getAuthHeaders(false, true);
       const res = await fetch(`/api/admin/tenders/${id}`, { 
         method: 'DELETE',
         headers,
@@ -203,6 +212,7 @@ export const AdminTenders: React.FC = () => {
       const data = await res.json();
       if (data.success) {
         setMsg({ text: 'Tender notice removed from active records.', type: 'success' });
+        notifyCmsContentUpdated('tenders');
         loadData();
       }
     } catch (err) {
@@ -213,7 +223,7 @@ export const AdminTenders: React.FC = () => {
   const handleDuplicateTender = async (tender: Tender) => {
     try {
       const copyNum = `${tender.tenderNumber}-CPY${Math.floor(10 + Math.random() * 90)}`;
-      const headers = await getAuthHeaders(true);
+      const headers = await getAuthHeaders(true, true);
       const res = await fetch('/api/admin/tenders', {
         method: 'POST',
         headers,
@@ -229,6 +239,7 @@ export const AdminTenders: React.FC = () => {
       const data = await res.json();
       if (data.success) {
         setMsg({ text: `Duplicated tender as ${copyNum} in DRAFT status.`, type: 'success' });
+        notifyCmsContentUpdated('tenders');
         loadData();
       }
     } catch (err) {
@@ -240,7 +251,7 @@ export const AdminTenders: React.FC = () => {
     if (!selectedEoi) return;
     setSavingEoiReview(true);
     try {
-      const headers = await getAuthHeaders(true);
+      const headers = await getAuthHeaders(true, true);
       const res = await fetch(`/api/admin/tenders/eois/${selectedEoi.id}/review`, {
         method: 'PATCH',
         headers,
@@ -266,7 +277,7 @@ export const AdminTenders: React.FC = () => {
 
   const handleQuickEoiAction = async (eoi: EoiSubmission, status: string) => {
     try {
-      const headers = await getAuthHeaders(true);
+      const headers = await getAuthHeaders(true, true);
       const res = await fetch(`/api/admin/tenders/eois/${eoi.id}/review`, {
         method: 'PATCH',
         headers,

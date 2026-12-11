@@ -15,6 +15,15 @@ import { sendEmail } from '../../lib/email.ts';
 import { getGeminiClient, normalizeGeminiError } from '../geminiService.ts';
 import crypto from 'crypto';
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
   let staffTablesChecked = false;
   async function ensureStaffTablesExist() {
     if (staffTablesChecked) return;
@@ -187,7 +196,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 2. CHANGE ORDERS & VARIATION ORDERS (VO)
-  app.get('/api/change-orders', async (req, res) => {
+  app.get('/api/change-orders', requireStaffOrAdmin, async (req, res) => {
     try {
       const { boqId } = req.query;
       if (boqId) {
@@ -201,7 +210,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/change-orders', requireAuth, async (req: any, res) => {
+  app.post('/api/change-orders', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { boqId, projectId, title, reason, costDifference, timeExtensionDays, itemsData } = req.body;
       const existingCount = await db.select({ count: sql<number>`count(*)` }).from(boqChangeOrders);
@@ -224,7 +233,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/change-orders/:id/status', requireAuth, async (req: any, res) => {
+  app.put('/api/change-orders/:id/status', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
       const { status } = req.body;
@@ -239,7 +248,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 3. ENTERPRISE INVENTORY & WAREHOUSES
-  app.get('/api/inventory', async (req, res) => {
+  app.get('/api/inventory', requireStaffOrAdmin, async (req, res) => {
     try {
       const list = await db.select().from(inventoryItems).orderBy(desc(inventoryItems.createdAt));
       res.json(list);
@@ -248,12 +257,12 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/inventory', requireAuth, async (req: any, res) => {
+  app.post('/api/inventory', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { warehouseName, materialCode, materialName, unit, quantityInStock, minStock, maxStock, wastagePercent } = req.body;
       const token = `QR-${materialCode || 'MAT'}-${Date.now().toString().slice(-6)}`;
       const created = await db.insert(inventoryItems).values({
-        warehouseName: warehouseName || 'Main Douala Yard',
+        warehouseName: warehouseName || 'Main Yaoundé Yard',
         materialCode: materialCode || `MAT-${Date.now().toString().slice(-4)}`,
         materialName,
         unit: unit || 'units',
@@ -270,7 +279,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 4. INTERIM PAYMENT CERTIFICATES (IPC)
-  app.get('/api/payment-certificates', async (req, res) => {
+  app.get('/api/payment-certificates', requireStaffOrAdmin, async (req, res) => {
     try {
       const list = await db.select().from(paymentCertificates).orderBy(desc(paymentCertificates.createdAt));
       res.json(list);
@@ -279,7 +288,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/payment-certificates', requireAuth, async (req: any, res) => {
+  app.post('/api/payment-certificates', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { projectId, boqId, periodName, grossWorkDone, previousClaimed, currentClaimed, retentionDeduction, advanceRepayment, netAmountPayable } = req.body;
       const count = await db.select({ count: sql<number>`count(*)` }).from(paymentCertificates);
@@ -305,7 +314,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 5. SUBCONTRACT PACKAGES
-  app.get('/api/subcontracts', async (req, res) => {
+  app.get('/api/subcontracts', requireStaffOrAdmin, async (req, res) => {
     try {
       const list = await db.select().from(subcontractPackages).orderBy(desc(subcontractPackages.createdAt));
       res.json(list);
@@ -314,7 +323,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/subcontracts', requireAuth, async (req: any, res) => {
+  app.post('/api/subcontracts', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { projectId, subcontractorName, tradePackage, contractSum, progressPercentage, totalPaid, retentionHeld } = req.body;
       const created = await db.insert(subcontractPackages).values({
@@ -334,7 +343,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 6. SITE DAILY LOGS & CONCRETE CUBE TESTS
-  app.get('/api/site-daily-logs', async (req, res) => {
+  app.get('/api/site-daily-logs', requireStaffOrAdmin, async (req, res) => {
     try {
       const list = await db.select().from(siteDailyLogs).orderBy(desc(siteDailyLogs.createdAt));
       res.json(list);
@@ -343,7 +352,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/site-daily-logs', requireAuth, async (req: any, res) => {
+  app.post('/api/site-daily-logs', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { projectId, logDate, weatherCondition, workforceCount, workDoneSummary, concreteCubeTests, sitePhotos, siteInstructions, rfisAndIssues } = req.body;
       const created = await db.insert(siteDailyLogs).values({
@@ -619,7 +628,7 @@ export function setupErpRoutes(app: express.Express) {
           status: 'ACTIVE'
         }).onConflictDoNothing();
       }
-      console.log('Successfully auto-seeded 12 staff profiles for MADECC GROUP S.A.R.L.');
+      console.log('Successfully auto-seeded 12 staff profiles for MADECC GROUP.');
     } catch (err) {
       console.error('Error auto-seeding staff profiles:', err);
     }
@@ -1121,7 +1130,7 @@ export function setupErpRoutes(app: express.Express) {
   // =========================================================
 
   // 1. Get all AI Construction Projects
-  app.get('/api/construction-intelligence/projects', async (req, res) => {
+  app.get('/api/construction-intelligence/projects', requireStaffOrAdmin, async (req, res) => {
     try {
       const projectsList = await db.select().from(constructionProjects).orderBy(desc(constructionProjects.createdAt));
       res.json(projectsList);
@@ -1132,7 +1141,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 2. Create or Update Construction Project
-  app.post('/api/construction-intelligence/projects', requireAuth, async (req: any, res) => {
+  app.post('/api/construction-intelligence/projects', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const {
         projectId,
@@ -1219,7 +1228,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 3. Save Workflow Snapshot to Neon PostgreSQL
-  app.post('/api/construction-intelligence/save-workflow', requireAuth, async (req: any, res) => {
+  app.post('/api/construction-intelligence/save-workflow', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { projectId, moduleName, payload, changeDescription } = req.body;
       if (!projectId || !moduleName || !payload) {
@@ -1265,7 +1274,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 4. Load Workflow Snapshot from Neon PostgreSQL
-  app.get('/api/construction-intelligence/load-workflow/:projectId/:moduleName', async (req, res) => {
+  app.get('/api/construction-intelligence/load-workflow/:projectId/:moduleName', requireStaffOrAdmin, async (req, res) => {
     try {
       const { projectId, moduleName } = req.params;
       const key = `ci_workflow_${projectId}_${moduleName}`;
@@ -1284,7 +1293,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 5. Share Report / BOQ Link via Email or WhatsApp
-  app.post('/api/construction-intelligence/share-link', requireAuth, async (req: any, res) => {
+  app.post('/api/construction-intelligence/share-link', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { recipientEmail, recipientPhone, recipientName, projectTitle, reportUrl, customMessage, expiryDays, permissions } = req.body;
 
@@ -1292,44 +1301,49 @@ export function setupErpRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Recipient Email or WhatsApp phone number is required.' });
       }
 
+      const safeReportUrl =
+        typeof reportUrl === 'string' && /^https?:\/\//i.test(reportUrl.trim())
+          ? reportUrl.trim()
+          : '#';
+
       const expiryDate = new Date();
       expiryDate.setDate(expiryDate.getDate() + (expiryDays ? parseInt(expiryDays) : 7));
 
-      const shareSubject = `MADECC GROUP -- Construction Engineering Report Shared: ${projectTitle || 'Project'}`;
+      const shareSubject = `MADECC GROUP -- Construction Engineering Report Shared: ${String(projectTitle || 'Project').replace(/[\r\n]/g, ' ').slice(0, 120)}`;
       const emailBodyHtml = `
         <div style="font-family: Arial, sans-serif; background-color: #0b1329; padding: 24px; color: #e2e8f0;">
           <div style="max-width: 600px; margin: 0 auto; background-color: #1e293b; border-radius: 12px; border: 1px solid #334155; padding: 32px;">
-            <div style="border-b: 2px solid #f59e0b; padding-bottom: 16px; margin-bottom: 24px;">
-              <h2 style="color: #ffffff; margin: 0; font-size: 20px;">MADECC GROUP S.A.R.L.</h2>
+            <div style="border-bottom: 2px solid #f59e0b; padding-bottom: 16px; margin-bottom: 24px;">
+              <h2 style="color: #ffffff; margin: 0; font-size: 20px;">MADECC GROUP</h2>
               <p style="color: #f59e0b; font-size: 11px; font-weight: bold; margin: 4px 0 0 0;">AI CONSTRUCTION INTELLIGENCE PLATFORM</p>
             </div>
             
             <h3 style="color: #ffffff; font-size: 16px; margin-top: 0;">Official Construction Document Shared</h3>
-            <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Dear <strong>${recipientName || 'Client / Partner'}</strong>,</p>
+            <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Dear <strong>${escapeHtml(recipientName || 'Client / Partner')}</strong>,</p>
             <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">
-              You have been granted secure access to the construction intelligence & structural engineering report for project <strong>${projectTitle}</strong>.
+              You have been granted secure access to the construction intelligence &amp; structural engineering report for project <strong>${escapeHtml(projectTitle)}</strong>.
             </p>
             
             ${customMessage ? `
               <div style="background-color: #0f172a; border-left: 4px solid #f59e0b; padding: 16px; margin: 20px 0; border-radius: 6px;">
-                <p style="color: #e2e8f0; font-size: 13px; font-style: italic; margin: 0;">"${customMessage}"</p>
+                <p style="color: #e2e8f0; font-size: 13px; font-style: italic; margin: 0;">"${escapeHtml(customMessage)}"</p>
               </div>
             ` : ''}
 
             <div style="background-color: #0f172a; padding: 16px; border-radius: 8px; margin: 24px 0; border: 1px solid #334155;">
               <table style="width: 100%; font-size: 13px; color: #cbd5e1;">
-                <tr><td style="padding: 4px 0; color: #94a3b8;">Permissions:</td><td style="font-weight: bold; color: #10b981;">${permissions || 'View & Download'}</td></tr>
-                <tr><td style="padding: 4px 0; color: #94a3b8;">Link Expiry:</td><td style="color: #f59e0b;">${expiryDate.toLocaleDateString()}</td></tr>
+                <tr><td style="padding: 4px 0; color: #94a3b8;">Permissions:</td><td style="font-weight: bold; color: #10b981;">${escapeHtml(permissions || 'View & Download')}</td></tr>
+                <tr><td style="padding: 4px 0; color: #94a3b8;">Link Expiry:</td><td style="color: #f59e0b;">${escapeHtml(expiryDate.toLocaleDateString())}</td></tr>
               </table>
             </div>
 
             <div style="text-align: center; margin: 32px 0;">
-              <a href="${reportUrl || '#'}" target="_blank" rel="noopener noreferrer" style="background-color: #f59e0b; color: #0f172a; font-weight: bold; padding: 14px 28px; text-decoration: none; border-radius: 8px; display: inline-block; text-transform: uppercase; font-size: 13px;">
+              <a href="${escapeHtml(safeReportUrl)}" target="_blank" rel="noopener noreferrer" style="background-color: #f59e0b; color: #0f172a; font-weight: bold; padding: 14px 28px; text-decoration: none; border-radius: 8px; display: inline-block; text-transform: uppercase; font-size: 13px;">
                 Access Construction Document
               </a>
             </div>
 
-            <p style="color: #94a3b8; font-size: 11px; margin-top: 32px; border-t: 1px solid #334155; padding-top: 16px;">
+            <p style="color: #94a3b8; font-size: 11px; margin-top: 32px; border-top: 1px solid #334155; padding-top: 16px;">
               Confidential document. Intended solely for the named addressee. Generated by MADECC GROUP AI Platform.
             </p>
           </div>
@@ -1340,7 +1354,7 @@ export function setupErpRoutes(app: express.Express) {
         await sendEmail(
           recipientEmail,
           shareSubject,
-          `Access official construction engineering report for ${projectTitle}: ${reportUrl || 'View in portal'}`,
+          `Access official construction engineering report for ${projectTitle}: ${safeReportUrl !== '#' ? safeReportUrl : 'View in portal'}`,
           emailBodyHtml
         );
       }
@@ -1351,7 +1365,7 @@ export function setupErpRoutes(app: express.Express) {
         const textMsg = encodeURIComponent(`Hello ${recipientName || ''},
 
 Please access the official MADECC GROUP Construction Engineering Report for project *${projectTitle}* here:
-${reportUrl || 'Portal Access'}
+${safeReportUrl !== '#' ? safeReportUrl : 'Portal Access'}
 
 Link Expiry: ${expiryDate.toLocaleDateString()}`);
         whatsappUrl = `https://wa.me/${cleanPhone}?text=${textMsg}`;
@@ -1369,14 +1383,14 @@ Link Expiry: ${expiryDate.toLocaleDateString()}`);
   });
 
   // 6. AI Engineering Co-Pilot Assistant Endpoint
-  app.post('/api/construction-intelligence/assistant', async (req: any, res) => {
+  app.post('/api/construction-intelligence/assistant', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { prompt, projectContext } = req.body;
       if (!prompt) {
         return res.status(400).json({ error: 'Prompt is required.' });
       }
 
-      const systemInstruction = `You are the Lead Senior Civil & Structural Engineer AI Assistant for MADECC GROUP S.A.R.L.
+      const systemInstruction = `You are the Lead Senior Civil & Structural Engineer AI Assistant for MADECC GROUP.
 You specialize in Eurocode EN 1990/1991/1992 design, quantity surveying, BOQ estimation (in XAF currency), bar bending schedules, CPM construction scheduling, and procurement.
 Project context provided: ${JSON.stringify(projectContext || {})}.
 Always answer authoritatively, with engineering precision, detailed mathematical formulas when applicable, and clear structured bullet points.

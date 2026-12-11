@@ -10,6 +10,7 @@ import {
 import { useTheme } from '../lib/ThemeContext.tsx';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { getAuthToken } from '../lib/firebase.ts';
+import { getCsrfHeaders } from '../lib/csrf.ts';
 import { uploadMediaAssetDirect, formatSpeed, formatEta } from '../lib/directMediaUpload.ts';
 
 interface Props {
@@ -61,6 +62,21 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
   const [activeSection, setActiveSection] = useState<string>(initialSubTab || 'clients');
   const [loading, setLoading] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<{ text: string; type?: 'success' | 'error' } | null>(null);
+
+  const erpFetch = async (input: string, init: RequestInit = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const token = await getAuthToken().catch(() => null);
+    const csrf =
+      method === 'GET' || method === 'HEAD' || method === 'OPTIONS'
+        ? {}
+        : await getCsrfHeaders().catch(() => ({}));
+    const headers = new Headers(init.headers || {});
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    Object.entries(csrf).forEach(([k, v]) => {
+      if (v) headers.set(k, v);
+    });
+    return fetch(input, { ...init, credentials: 'include', headers });
+  };
 
   // Upload state (Cloudinary signed direct upload -> /api/upload Supabase/Cloudinary fallback)
   const [uploadingFile, setUploadingFile] = useState<boolean>(false);
@@ -254,15 +270,15 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
     setLoading(true);
     try {
       const [cRes, pRes, iRes, invRes, movRes, eqRes, subRes, wrkRes, repRes] = await Promise.all([
-        fetch('/api/erp/clients').then(r => r.json()).catch(() => ({})),
+        erpFetch('/api/erp/clients').then(r => r.json()).catch(() => ({})),
         fetch('/api/projects').then(r => r.json()).catch(() => []),
-        fetch('/api/erp/invoices').then(r => r.json()).catch(() => ({})),
-        fetch('/api/inventory').then(r => r.json()).catch(() => []),
-        fetch('/api/erp/inventory/movements').then(r => r.json()).catch(() => ({})),
-        fetch('/api/erp/equipment').then(r => r.json()).catch(() => ({})),
-        fetch('/api/erp/subcontractors').then(r => r.json()).catch(() => ({})),
-        fetch('/api/erp/workers').then(r => r.json()).catch(() => ({})),
-        fetch('/api/erp/reports/overview').then(r => r.json()).catch(() => ({}))
+        erpFetch('/api/erp/invoices').then(r => r.json()).catch(() => ({})),
+        erpFetch('/api/inventory').then(r => r.json()).catch(() => []),
+        erpFetch('/api/erp/inventory/movements').then(r => r.json()).catch(() => ({})),
+        erpFetch('/api/erp/equipment').then(r => r.json()).catch(() => ({})),
+        erpFetch('/api/erp/subcontractors').then(r => r.json()).catch(() => ({})),
+        erpFetch('/api/erp/workers').then(r => r.json()).catch(() => ({})),
+        erpFetch('/api/erp/reports/overview').then(r => r.json()).catch(() => ({}))
       ]);
 
       if (cRes?.success) {
@@ -299,10 +315,10 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
     if (!projId) return;
     try {
       const [uRes, mRes, medRes, attRes] = await Promise.all([
-        fetch(`/api/erp/projects/${projId}/updates`).then(r => r.json()).catch(() => ({})),
-        fetch(`/api/erp/projects/${projId}/milestones`).then(r => r.json()).catch(() => ({})),
-        fetch(`/api/erp/projects/${projId}/media`).then(r => r.json()).catch(() => ({})),
-        fetch(`/api/erp/attendance?date=${attendanceDate}&projectId=${projId}`).then(r => r.json()).catch(() => ({}))
+        erpFetch(`/api/erp/projects/${projId}/updates`).then(r => r.json()).catch(() => ({})),
+        erpFetch(`/api/erp/projects/${projId}/milestones`).then(r => r.json()).catch(() => ({})),
+        erpFetch(`/api/erp/projects/${projId}/media`).then(r => r.json()).catch(() => ({})),
+        erpFetch(`/api/erp/attendance?date=${attendanceDate}&projectId=${projId}`).then(r => r.json()).catch(() => ({}))
       ]);
       if (uRes?.success) setProgressUpdates(uRes.updates || []);
       if (mRes?.success) setMilestones(mRes.milestones || []);
@@ -319,7 +335,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   useEffect(() => {
     if (!portalSelectedClientId) return;
-    fetch(`/api/erp/clients/${portalSelectedClientId}/projects`)
+    erpFetch(`/api/erp/clients/${portalSelectedClientId}/projects`)
       .then(r => r.json())
       .then(d => { if (d.success) setClientAssignedProjects(d.projects || []); })
       .catch(() => {});
@@ -362,7 +378,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
     if (!shareRecipient.trim()) return;
     setSharingEmail(true);
     try {
-      const res = await fetch('/api/erp/share-email', {
+      const res = await erpFetch('/api/erp/share-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -392,7 +408,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
   const handleCreateClient = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/erp/clients', {
+      const res = await erpFetch('/api/erp/clients', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newClient)
@@ -416,7 +432,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
     e.preventDefault();
     if (!editingClient) return;
     try {
-      const res = await fetch(`/api/erp/clients/${editingClient.id}`, {
+      const res = await erpFetch(`/api/erp/clients/${editingClient.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -441,7 +457,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   const handleSendCredentialsSmtp = async (clientId: number) => {
     try {
-      const res = await fetch(`/api/erp/clients/${clientId}/send-credentials`, { method: 'POST' });
+      const res = await erpFetch(`/api/erp/clients/${clientId}/send-credentials`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.message);
       showToast(data.message || 'Credentials emailed via kreboya603@gmail.com');
@@ -452,7 +468,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   const handleDeleteClient = async (clientId: number) => {
     try {
-      const res = await fetch(`/api/erp/clients/${clientId}`, { method: 'DELETE' });
+      const res = await erpFetch(`/api/erp/clients/${clientId}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.message);
       setClients(prev => prev.filter(c => c.id !== clientId));
@@ -467,7 +483,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
     e.preventDefault();
     try {
       if (editingUpdate) {
-        const res = await fetch(`/api/erp/updates/${editingUpdate.id}`, {
+        const res = await erpFetch(`/api/erp/updates/${editingUpdate.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -494,7 +510,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
         return;
       }
 
-      const res = await fetch(`/api/erp/projects/${selectedProjectId}/updates`, {
+      const res = await erpFetch(`/api/erp/projects/${selectedProjectId}/updates`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newUpdate)
@@ -506,7 +522,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
       // Optionally mirror attachment into project_media gallery
       if (newUpdate.alsoAddToGallery && newUpdate.attachmentUrl) {
-        const mRes = await fetch(`/api/erp/projects/${selectedProjectId}/media`, {
+        const mRes = await erpFetch(`/api/erp/projects/${selectedProjectId}/media`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -550,7 +566,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   const handleToggleUpdateVisibility = async (upd: any) => {
     try {
-      const res = await fetch(`/api/erp/updates/${upd.id}`, {
+      const res = await erpFetch(`/api/erp/updates/${upd.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isClientVisible: !upd.is_client_visible })
@@ -567,7 +583,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   const handleDeleteUpdate = async (id: number) => {
     try {
-      const res = await fetch(`/api/erp/updates/${id}`, { method: 'DELETE' });
+      const res = await erpFetch(`/api/erp/updates/${id}`, { method: 'DELETE' });
       const data = await res.json();
       if (data.success) {
         setProgressUpdates(prev => prev.filter(u => u.id !== id));
@@ -582,7 +598,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
   const handleCreateMilestone = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch(`/api/erp/projects/${selectedProjectId}/milestones`, {
+      const res = await erpFetch(`/api/erp/projects/${selectedProjectId}/milestones`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newMilestone)
@@ -604,7 +620,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
     try {
       const pct = Number(editingMilestone.percentage || 0);
       const status = editingMilestone.status || (pct >= 100 ? 'Completed' : pct > 0 ? 'In Progress' : 'Pending');
-      const res = await fetch(`/api/erp/milestones/${editingMilestone.id}`, {
+      const res = await erpFetch(`/api/erp/milestones/${editingMilestone.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -627,7 +643,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   const handleDeleteMilestone = async (id: number) => {
     try {
-      const res = await fetch(`/api/erp/milestones/${id}`, { method: 'DELETE' });
+      const res = await erpFetch(`/api/erp/milestones/${id}`, { method: 'DELETE' });
       const data = await res.json();
       if (data.success) {
         setMilestones(prev => prev.filter(m => m.id !== id));
@@ -642,7 +658,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
   const handleCreateMedia = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch(`/api/erp/projects/${selectedProjectId}/media`, {
+      const res = await erpFetch(`/api/erp/projects/${selectedProjectId}/media`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newMedia)
@@ -660,7 +676,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   const handleToggleMediaVisibility = async (mediaId: number, currentVisible: boolean) => {
     try {
-      const res = await fetch(`/api/erp/media/${mediaId}`, {
+      const res = await erpFetch(`/api/erp/media/${mediaId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isClientVisible: !currentVisible })
@@ -677,7 +693,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   const handleDeleteMedia = async (mediaId: number) => {
     try {
-      const res = await fetch(`/api/erp/media/${mediaId}`, { method: 'DELETE' });
+      const res = await erpFetch(`/api/erp/media/${mediaId}`, { method: 'DELETE' });
       const data = await res.json();
       if (data.success) {
         setMediaList(prev => prev.filter(m => m.id !== mediaId));
@@ -699,7 +715,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
         quantity: Number(newInvoice.quantity),
         unitPriceXaf: Number(newInvoice.unitPriceXaf)
       }];
-      const res = await fetch('/api/erp/invoices', {
+      const res = await erpFetch('/api/erp/invoices', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...newInvoice, items })
@@ -718,7 +734,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
     e.preventDefault();
     if (!paymentModalInvoice) return;
     try {
-      const res = await fetch(`/api/erp/invoices/${paymentModalInvoice.id}/record-payment`, {
+      const res = await erpFetch(`/api/erp/invoices/${paymentModalInvoice.id}/record-payment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(paymentInput)
@@ -735,7 +751,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
 
   const handleDeleteInvoice = async (id: number) => {
     try {
-      const res = await fetch(`/api/erp/invoices/${id}`, { method: 'DELETE' });
+      const res = await erpFetch(`/api/erp/invoices/${id}`, { method: 'DELETE' });
       const data = await res.json();
       if (data.success) {
         setInvoices(prev => prev.filter(i => i.id !== id));
@@ -765,7 +781,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
   const handleCreateMovement = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/erp/inventory/movements', {
+      const res = await erpFetch('/api/erp/inventory/movements', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newMovement)
@@ -784,7 +800,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
   const handleCreateEquipment = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/erp/equipment', {
+      const res = await erpFetch('/api/erp/equipment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newEquipment)
@@ -803,7 +819,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
     e.preventDefault();
     if (!maintenanceEquipment) return;
     try {
-      const res = await fetch(`/api/erp/equipment/${maintenanceEquipment.id}/maintenance`, {
+      const res = await erpFetch(`/api/erp/equipment/${maintenanceEquipment.id}/maintenance`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(maintenanceForm)
@@ -822,7 +838,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
   const handleCreateSubcontractor = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/erp/subcontractors', {
+      const res = await erpFetch('/api/erp/subcontractors', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newSub)
@@ -841,7 +857,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
   const handleCreateWorker = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/erp/workers', {
+      const res = await erpFetch('/api/erp/workers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newWorker)
@@ -866,7 +882,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
         overtimeHours: 0,
         dailyRateXaf: w.daily_rate_xaf
       }));
-      const res = await fetch('/api/erp/attendance/batch', {
+      const res = await erpFetch('/api/erp/attendance/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1217,7 +1233,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
                 <button
                   onClick={async () => {
                     if (!portalSelectedClientId || !portalAssignProjectId) return;
-                    const res = await fetch(`/api/erp/clients/${portalSelectedClientId}/assign-project`, {
+                    const res = await erpFetch(`/api/erp/clients/${portalSelectedClientId}/assign-project`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ projectId: portalAssignProjectId, role: 'PROPERTY_OWNER', accessLevel: 'FULL' })
@@ -1225,7 +1241,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
                     const data = await res.json();
                     if (data.success) {
                       showToast('Project permissions granted to client.');
-                      const refreshed = await fetch(`/api/erp/clients/${portalSelectedClientId}/projects`).then(r => r.json());
+                      const refreshed = await erpFetch(`/api/erp/clients/${portalSelectedClientId}/projects`).then(r => r.json());
                       if (refreshed.success) setClientAssignedProjects(refreshed.projects || []);
                       loadAllData();
                     }
@@ -1250,7 +1266,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
                         </div>
                         <button
                           onClick={async () => {
-                            await fetch(`/api/erp/clients/${portalSelectedClientId}/projects/${ap.project_id}`, { method: 'DELETE' });
+                            await erpFetch(`/api/erp/clients/${portalSelectedClientId}/projects/${ap.project_id}`, { method: 'DELETE' });
                             setClientAssignedProjects(prev => prev.filter(x => x.project_id !== ap.project_id));
                             showToast('Project unassigned from client.');
                             loadAllData();
@@ -2213,7 +2229,7 @@ export default function ErpManagementCenter({ initialSubTab = 'clients', onOpenC
                     <button
                       onClick={async () => {
                         const nextStatus = eq.status === 'ASSIGNED' ? 'AVAILABLE' : 'ASSIGNED';
-                        await fetch(`/api/erp/equipment/${eq.id}`, {
+                        await erpFetch(`/api/erp/equipment/${eq.id}`, {
                           method: 'PUT',
                           headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({

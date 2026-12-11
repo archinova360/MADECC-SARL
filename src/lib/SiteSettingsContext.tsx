@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { SiteSettings } from '../types.ts';
 import { getCsrfHeaders } from './csrf.ts';
 import { getAuthToken } from './firebase.ts';
+import { notifyCmsContentUpdated, useCmsSyncListener } from './cmsSync.ts';
 
 interface SiteSettingsContextType {
   settings: SiteSettings | null;
@@ -163,7 +164,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
 
   const fetchSettings = useCallback(async () => {
     try {
-      const res = await fetch('/api/cms/settings');
+      const res = await fetch('/api/cms/settings', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         if (data.success && data.settings) {
@@ -180,6 +181,10 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
   useEffect(() => {
     fetchSettings();
   }, [fetchSettings]);
+
+  useCmsSyncListener('settings', () => {
+    void fetchSettings();
+  });
 
   // Apply CSS custom properties, typography, and favicon dynamically
   useEffect(() => {
@@ -266,6 +271,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         const data = await res.json();
         if (data.success && data.settings) {
           setSettings(mergeWithDefaults(data.settings));
+          notifyCmsContentUpdated('settings');
           return true;
         }
       }

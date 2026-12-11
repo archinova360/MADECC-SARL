@@ -1,4 +1,4 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { getCsrfHeaders } from '../lib/csrf.ts';
 import { useLanguage } from '../lib/LanguageContext.tsx';
 import { 
@@ -29,6 +29,7 @@ import HeroVideoPlayer from './HeroVideoPlayer.tsx';
 import { TenantContentService } from '../services/tenantContentService.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
+import { useCmsSyncListener } from '../lib/cmsSync.ts';
 import { CmsCustomSections } from './cms/CmsCustomSections.tsx';
 import { FadeIn, StaggerContainer, StaggerItem } from './MotionReveal.tsx';
 import RotatingMovingText from './RotatingMovingText.tsx';
@@ -89,30 +90,39 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
   const [featuredProjects, setFeaturedProjects] = useState<Project[]>(tenantProfile.projects as unknown as Project[]);
   const [approvedReviews, setApprovedReviews] = useState<Review[]>([]);
   const [loading, setLoading] = useState(true);
+  const hasLoadedDbBannersRef = useRef(false);
+  const hasLoadedDbServicesRef = useRef(false);
+  const hasLoadedDbProjectsRef = useRef(false);
 
-  // Sync state when tenant changes
+  // Sync state when tenant changes (only before live DB data loads)
   useEffect(() => {
     const profile = TenantContentService.getProfile(tenantId);
-    setBanners([
-      {
-        id: 1,
-        title: profile.hero.title,
-        subtitle: profile.hero.subtitle,
-        imageUrl: profile.hero.bannerImage,
-        displayOrder: 1,
-        active: true,
-      },
-      {
-        id: 2,
-        title: `${profile.tenant.name} — Certified Engineering & Execution`,
-        subtitle: `${profile.tenant.settings?.tagline || 'Structural calculations and certified deliverables.'} Certified compliance in ${profile.tenant.country || 'Cameroon'}.`,
-        imageUrl: 'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1600&q=80',
-        displayOrder: 2,
-        active: true,
-      }
-    ]);
-    setServices(profile.services as unknown as Service[]);
-    setFeaturedProjects(profile.projects as unknown as Project[]);
+    if (!hasLoadedDbBannersRef.current) {
+      setBanners([
+        {
+          id: 1,
+          title: profile.hero.title,
+          subtitle: profile.hero.subtitle,
+          imageUrl: profile.hero.bannerImage,
+          displayOrder: 1,
+          active: true,
+        },
+        {
+          id: 2,
+          title: `${profile.tenant.name} — Civil Engineering & Project Execution`,
+          subtitle: `${profile.tenant.settings?.tagline || 'Structural calculations and engineered deliverables.'} Standards-aligned execution in ${profile.tenant.country || 'Cameroon'}.`,
+          imageUrl: 'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1600&q=80',
+          displayOrder: 2,
+          active: true,
+        }
+      ]);
+    }
+    if (!hasLoadedDbServicesRef.current) {
+      setServices(profile.services as unknown as Service[]);
+    }
+    if (!hasLoadedDbProjectsRef.current) {
+      setFeaturedProjects(profile.projects as unknown as Project[]);
+    }
   }, [tenantId]);
 
   
@@ -160,47 +170,48 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
   const estimatedRatePerSqm = rateTable[calcBuildingType]?.[calcFinishing] || 280000;
   const estimatedTotalCost = calcArea * estimatedRatePerSqm;
 
-  useEffect(() => {
-    let mounted = true;
-    const fetchHomeData = async () => {
-      setLoading(true);
-      const [bannersResult, servicesResult, projectsResult, reviewsResult] =
-        await Promise.allSettled([
-          fetch('/api/banners').then((r) => (r.ok ? r.json() : null)),
-          fetch('/api/services').then((r) => (r.ok ? r.json() : null)),
-          fetch('/api/projects').then((r) => (r.ok ? r.json() : null)),
-          fetch('/api/reviews').then((r) => (r.ok ? r.json() : null)),
-        ]);
+  const fetchHomeData = useCallback(async () => {
+    setLoading(true);
+    const [bannersResult, servicesResult, projectsResult, reviewsResult] =
+      await Promise.allSettled([
+        fetch('/api/banners', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/services', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/projects', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/reviews', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+      ]);
 
-      if (!mounted) return;
+    if (bannersResult.status === 'fulfilled' && Array.isArray(bannersResult.value) && bannersResult.value.length > 0) {
+      hasLoadedDbBannersRef.current = true;
+      setBanners(bannersResult.value);
+    }
 
-      if (bannersResult.status === 'fulfilled' && Array.isArray(bannersResult.value) && bannersResult.value.length > 0) {
-        setBanners(bannersResult.value);
-      }
+    if (servicesResult.status === 'fulfilled' && Array.isArray(servicesResult.value)) {
+      hasLoadedDbServicesRef.current = true;
+      setServices(servicesResult.value);
+    }
 
-      if (servicesResult.status === 'fulfilled' && Array.isArray(servicesResult.value)) {
-        setServices(servicesResult.value);
-      }
+    if (projectsResult.status === 'fulfilled' && Array.isArray(projectsResult.value)) {
+      hasLoadedDbProjectsRef.current = true;
+      const visibleProjects = projectsResult.value.filter(
+        (p: Project) => p.publishStatus !== 'DRAFT' && p.publishStatus !== 'UNPUBLISHED' && p.publishStatus !== 'ARCHIVED'
+      );
+      setFeaturedProjects(visibleProjects.slice(0, 3));
+    }
 
-      if (projectsResult.status === 'fulfilled' && Array.isArray(projectsResult.value)) {
-        const visibleProjects = projectsResult.value.filter(
-          (p: Project) => p.publishStatus !== 'DRAFT' && p.publishStatus !== 'UNPUBLISHED'
-        );
-        setFeaturedProjects(visibleProjects.slice(0, 3));
-      }
+    if (reviewsResult.status === 'fulfilled' && Array.isArray(reviewsResult.value)) {
+      setApprovedReviews(reviewsResult.value);
+    }
 
-      if (reviewsResult.status === 'fulfilled' && Array.isArray(reviewsResult.value)) {
-        setApprovedReviews(reviewsResult.value);
-      }
-
-      setLoading(false);
-    };
-
-    fetchHomeData();
-    return () => {
-      mounted = false;
-    };
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    fetchHomeData();
+  }, [fetchHomeData]);
+
+  useCmsSyncListener(['banners', 'services', 'projects', 'reviews', 'pages'], () => {
+    fetchHomeData();
+  });
 
   // Auto transition hero banners every 6s
   useEffect(() => {

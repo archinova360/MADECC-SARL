@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { FadeIn, StaggerContainer, StaggerItem, InteractiveCard } from './MotionReveal.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
+import { useCmsSyncListener } from '../lib/cmsSync.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { CmsCustomSections } from './cms/CmsCustomSections.tsx';
 import {
@@ -450,6 +451,7 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
   const { hero: cmsHero, getSection, isSectionEnabled, getCustomSections } = useCmsPage('services');
   const [selectedService, setSelectedService] = useState<ServiceItem | null>(null);
   const [dbServicesList, setDbServicesList] = useState<ServiceItem[]>([]);
+  const [dbServicesLoaded, setDbServicesLoaded] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'CONSTRUCTION' | 'WEBSITE'>('ALL');
   const {
     profile: publicCorporateProfile,
@@ -465,46 +467,52 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
   const divisionsSec = getSection('divisions');
   const customSections = getCustomSections(['hero', 'services', 'process', 'why_choose_us', 'faq', 'divisions']);
 
-  useEffect(() => {
-    const loadServicesFromDb = async () => {
-      try {
-        const res = await fetch('/api/services');
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data) && data.length > 0) {
-            const mapped: ServiceItem[] = data.map((s: any) => ({
-              id: String(s.id),
-              slug: s.slug || `service-${s.id}`,
-              title: s.name,
-              category: s.category || 'Construction & Execution',
-              icon: SERVICE_ICON_MAP[s.icon] || Building2,
-              priceRange: s.priceRange || undefined,
-              shortDesc: s.shortDescription || s.description || '',
-              overview: s.fullDescription || s.overview || s.description || '',
-              whatWeDeliver: Array.isArray(s.whatWeDeliver) && s.whatWeDeliver.length > 0 ? s.whatWeDeliver : ['Professional site execution', 'Quality technical management', 'Full compliance certification'],
-              typicalProjects: Array.isArray(s.typicalProjects) && s.typicalProjects.length > 0 ? s.typicalProjects : ['Residential & Commercial Developments'],
-              deliverables: Array.isArray(s.deliverables) && s.deliverables.length > 0 ? s.deliverables : ['Execution drawings & quality report'],
-              processSteps: Array.isArray(s.processSteps) && s.processSteps.length > 0 ? s.processSteps : [
-                { title: 'Initial Assessment', desc: 'Site survey & scope definition.' },
-                { title: 'Technical Execution', desc: 'Engineering & construction works.' }
-              ],
-              faqs: Array.isArray(s.faqs) && s.faqs.length > 0 ? s.faqs : [
-                { q: 'How do I request a quote for this service?', a: 'Click the Request Quote button to fill out project location and budget details.' }
-              ],
-              ctaLabel: s.ctaText || `Request Quote for ${s.name}`
-            }));
-            setDbServicesList(mapped);
-          }
+  const loadServicesFromDb = async () => {
+    try {
+      const res = await fetch('/api/services', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          const mapped: ServiceItem[] = data.map((s: any) => ({
+            id: String(s.id),
+            slug: s.slug || `service-${s.id}`,
+            title: s.name,
+            category: s.category || 'Construction & Execution',
+            icon: SERVICE_ICON_MAP[s.icon] || Building2,
+            priceRange: s.priceRange || undefined,
+            shortDesc: s.shortDescription || s.description || '',
+            overview: s.fullDescription || s.overview || s.description || '',
+            whatWeDeliver: Array.isArray(s.whatWeDeliver) && s.whatWeDeliver.length > 0 ? s.whatWeDeliver : ['Professional site execution', 'Quality technical management', 'Full compliance certification'],
+            typicalProjects: Array.isArray(s.typicalProjects) && s.typicalProjects.length > 0 ? s.typicalProjects : ['Residential & Commercial Developments'],
+            deliverables: Array.isArray(s.deliverables) && s.deliverables.length > 0 ? s.deliverables : ['Execution drawings & quality report'],
+            processSteps: Array.isArray(s.processSteps) && s.processSteps.length > 0 ? s.processSteps : [
+              { title: 'Initial Assessment', desc: 'Site survey & scope definition.' },
+              { title: 'Technical Execution', desc: 'Engineering & construction works.' }
+            ],
+            faqs: Array.isArray(s.faqs) && s.faqs.length > 0 ? s.faqs : [
+              { q: 'How do I request a quote for this service?', a: 'Click the Request Quote button to fill out project location and budget details.' }
+            ],
+            ctaLabel: s.ctaText || `Request Quote for ${s.name}`
+          }));
+          setDbServicesList(mapped);
+          setDbServicesLoaded(true);
         }
-      } catch (err) {
-        console.warn('Using default services catalog fallback');
       }
-    };
+    } catch (err) {
+      console.warn('Using default services catalog fallback');
+    }
+  };
+
+  useEffect(() => {
     loadServicesFromDb();
   }, []);
 
-  const combinedServices = dbServicesList.length > 0 
-    ? [...dbServicesList, ...SERVICES_DATA.filter(sd => !dbServicesList.some(dbs => dbs.title.toLowerCase() === sd.title.toLowerCase()))]
+  useCmsSyncListener(['services', 'pages'], () => {
+    loadServicesFromDb();
+  });
+
+  const combinedServices = dbServicesLoaded
+    ? dbServicesList
     : SERVICES_DATA;
 
   const isWebsiteService = (cat: string) => {

@@ -56,7 +56,7 @@ export interface MediaReferenceLocation {
 
 export interface MediaHealthEntry {
   url: string;
-  provider: 'cloudinary' | 'supabase' | 'madecc_library' | 'external_https' | 'local_uploads' | 'localhost' | 'unknown';
+  provider: 'cloudinary' | 'supabase' | 'madecc_library' | 'project_public' | 'external_https' | 'local_uploads' | 'localhost' | 'unknown';
   staticStatus: MediaStaticHealthStatus;
   staticReason: string;
   expectedKind: 'image' | 'video' | 'document' | 'any';
@@ -126,6 +126,9 @@ function classifyProvider(url: string): MediaHealthEntry['provider'] {
   if (lower.includes('supabase.co/storage')) return 'supabase';
   if (lower.startsWith('/api/media/deliver/')) return 'madecc_library';
   if (lower.startsWith('/uploads/') || lower.startsWith('uploads/')) return 'local_uploads';
+  if (lower.startsWith('/images/') || lower.startsWith('/assets/') || lower.startsWith('/screenshots/') || lower.startsWith('/')) {
+    return 'project_public';
+  }
   if (lower.startsWith('https://') || lower.startsWith('http://')) return 'external_https';
   return 'unknown';
 }

@@ -23,6 +23,7 @@ import {
 import { CompanyDocument, TeamMember } from '../types.ts';
 import { FadeIn, StaggerContainer, StaggerItem, InteractiveCard } from './MotionReveal.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
+import { useCmsSyncListener } from '../lib/cmsSync.ts';
 import { getOptimizedImageUrl } from '../lib/mediaUrlResolver.ts';
 import { CmsCustomSections, sanitizeClientHtml } from './cms/CmsCustomSections.tsx';
 import {
@@ -51,35 +52,40 @@ export default function About() {
 
   const DEFAULT_FALLBACK = 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=400&q=80';
 
+  const fetchDocs = async () => {
+    try {
+      const res = await fetch('/api/documents', { cache: 'no-store' });
+      if (res.ok) {
+        setDocuments(await res.json());
+      }
+    } catch (err) {
+      console.error('Error fetching documents:', err);
+    }
+  };
+
+  const fetchTeam = async () => {
+    try {
+      const res = await fetch('/api/team', { cache: 'no-store' });
+      if (res.ok) {
+        const membersList = await res.json();
+        setTeam(membersList);
+      }
+    } catch (err) {
+      console.error('Error fetching team members:', err);
+    } finally {
+      setLoadingTeam(false);
+    }
+  };
+
   useEffect(() => {
-    const fetchDocs = async () => {
-      try {
-        const res = await fetch('/api/documents');
-        if (res.ok) {
-          setDocuments(await res.json());
-        }
-      } catch (err) {
-        console.error('Error fetching documents:', err);
-      }
-    };
-
-    const fetchTeam = async () => {
-      try {
-        const res = await fetch('/api/team');
-        if (res.ok) {
-          const membersList = await res.json();
-          setTeam(membersList);
-        }
-      } catch (err) {
-        console.error('Error fetching team members:', err);
-      } finally {
-        setLoadingTeam(false);
-      }
-    };
-
     fetchDocs();
     fetchTeam();
   }, []);
+
+  useCmsSyncListener(['documents', 'team', 'pages'], () => {
+    void fetchDocs();
+    void fetchTeam();
+  });
 
   return (
     <div className="font-sans text-slate-200 bg-[#0A0A0B] min-h-screen">

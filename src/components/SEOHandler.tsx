@@ -31,7 +31,7 @@ export default function SEOHandler({ currentTab, selectedProjectId, currentTenan
     const TAB_META: Record<string, { title: string; description: string; keywords: string; ogType?: string }> = {
       home: {
         title: (isFlagship && settings?.globalSeo?.seoTitle) || profile.seo.metaTitle || `${brandName} | Premier Civil Engineering & Construction Firm`,
-        description: (isFlagship && settings?.globalSeo?.metaDescription) || profile.seo.metaDescription || `${brandName} delivers certified structural engineering, infrastructure development, and transparent cost estimates across ${country}.`,
+        description: (isFlagship && settings?.globalSeo?.metaDescription) || profile.seo.metaDescription || `${brandName} delivers standards-aligned structural engineering, infrastructure development, and transparent cost estimates across ${country}.`,
         keywords: (isFlagship && settings?.globalSeo?.keywords) || profile.seo.keywords || `construction ${country}, civil engineering ${city}, building contractor, ${brandName}`,
         ogType: 'website'
       },
@@ -115,7 +115,7 @@ export default function SEOHandler({ currentTab, selectedProjectId, currentTenan
       },
       'navigation-manual': {
         title: `Navigation Manual (A4 PDF) — 999 XAF | ${brandName}`,
-        description: `Official v4.0 Navigation Manual (A4 PDF) covering all 18 public portals, the 11-category Admin Dashboard, 10 GB media upload system, and 999 / 2,199 XAF unlock workflow for ${brandName}.`,
+        description: `Official v4.0 Navigation Manual (A4 PDF) covering all 18 public portals, the 11-category Admin Dashboard, 200 GB media upload system, and 999 / 2,199 XAF unlock workflow for ${brandName}.`,
         keywords: `navigation manual A4 PDF, ${brandName} manual, 999 XAF PDF, admin dashboard guide, ${country}`,
         ogType: 'article'
       },
@@ -249,10 +249,11 @@ export default function SEOHandler({ currentTab, selectedProjectId, currentTenan
       el.setAttribute('href', url);
     };
 
-    const PRODUCTION_ORIGIN = (isFlagship && settings?.globalSeo?.canonicalUrl) || 'https://madeccgroup.online';
-    const origin = window.location.hostname.includes('madeccgroup.online') ? 'https://madeccgroup.online' : window.location.origin;
+    const runtimeOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://madeccgroup.online';
+    const PRODUCTION_ORIGIN = (isFlagship && settings?.globalSeo?.canonicalUrl) || runtimeOrigin;
+    const origin = runtimeOrigin;
     const path = currentTab === 'home' ? '' : currentTab;
-    const canonicalBase = PRODUCTION_ORIGIN.replace(/\/$/, '');
+    const canonicalBase = PRODUCTION_ORIGIN.replace(/\/+$/, '');
     const canonicalUrl = `${canonicalBase}/${path}`;
     const currentUrl = `${origin}/${path}`;
     const rawLogoUrl = isFlagship && settings?.logoUrl && settings.logoUrl !== '/logo.png' ? settings.logoUrl : tenant.logoUrl;

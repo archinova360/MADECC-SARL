@@ -460,4 +460,88 @@ export function requireCorporateRoles(allowedRoles: CorporateAdminRole[]) {
   };
 }
 
+/**
+ * Safely checks whether the request has an authenticated primary admin or assigned staff session
+ * without writing a 401/403 response for unauthenticated public callers.
+ */
+export async function resolveOptionalStaffOrAdmin(req: AuthRequest): Promise<AuthRequest['dbUser'] | null> {
+  if (req.dbUser) {
+    const isPrimary = req.dbUser.role === 'admin' && isAuthorizedAdminEmail(req.dbUser.email);
+    const isStaff = req.dbUser.role === 'staff' || req.dbUser.role === 'social_media_reviewer';
+    return isPrimary || isStaff ? req.dbUser : null;
+  }
+
+  let token: string | null = null;
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const raw = authHeader.split('Bearer ')[1]?.trim();
+    if (raw && raw !== 'null' && raw !== 'undefined' && raw !== '[object Object]') {
+      token = raw;
+    }
+  }
+  if (!token && (req as any).cookies?.madecc_auth_session) {
+    token = (req as any).cookies.madecc_auth_session;
+  }
+  if (!token) return null;
+
+  const trimmed = token.trim();
+  if (!trimmed || trimmed.toUpperCase().startsWith('ADMIN_BYPASS:') || trimmed.startsWith('META_REVIEWER_SESSION:')) {
+    return null;
+  }
+
+  try {
+    const dbSession = await validateDatabaseSession(trimmed);
+    if (dbSession) {
+      const authz = await resolveAuthorizedLoginEmail(dbSession.email);
+      if (!authz.authorized) return null;
+      const dbUser = await getOrCreateUser(
+        dbSession.userId,
+        dbSession.email,
+        authz.isPrimaryAdmin ? 'MADECC Admin' : authz.fullName || dbSession.email.split('@')[0] || 'Staff',
+        authz.isPrimaryAdmin
+          ? { emailVerified: true }
+          : {
+              emailVerified: true,
+              assignedRole: authz.role as 'staff' | 'social_media_reviewer',
+              assignedAdminRole: authz.adminRole,
+            }
+      );
+      const isPrimary = dbUser.role === 'admin' && isAuthorizedAdminEmail(dbUser.email);
+      const isStaff = dbUser.role === 'staff' || dbUser.role === 'social_media_reviewer';
+      if (!isPrimary && !isStaff) return null;
+      req.dbUser = dbUser;
+      return dbUser;
+    }
+
+    if (trimmed.startsWith('MADECC_AUTH_')) return null;
+
+    const decodedToken = await adminAuth.verifyIdToken(trimmed);
+    const decodedEmail = (decodedToken.email || '').toLowerCase().trim();
+    if (decodedToken.email_verified !== true) return null;
+    const authz = await resolveAuthorizedLoginEmail(decodedEmail);
+    if (!authz.authorized) return null;
+
+    const dbUser = await getOrCreateUser(
+      decodedToken.uid,
+      decodedEmail,
+      authz.fullName || decodedToken.name || decodedEmail.split('@')[0] || 'MADECC User',
+      authz.isPrimaryAdmin
+        ? { emailVerified: true }
+        : {
+            emailVerified: true,
+            assignedRole: authz.role as 'staff' | 'social_media_reviewer',
+            assignedAdminRole: authz.adminRole,
+          }
+    );
+    const isPrimary = dbUser.role === 'admin' && isAuthorizedAdminEmail(dbUser.email);
+    const isStaff = dbUser.role === 'staff' || dbUser.role === 'social_media_reviewer';
+    if (!isPrimary && !isStaff) return null;
+    req.dbUser = dbUser;
+    return dbUser;
+  } catch {
+    return null;
+  }
+}
+
+
 

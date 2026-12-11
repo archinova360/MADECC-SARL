@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { exportFaqsPDF } from '../lib/exportEngine.ts';
 import { getAuthToken } from '../lib/firebase.ts';
+import { getCsrfHeaders } from '../lib/csrf.ts';
+import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 
 interface FAQ {
   id: number;
@@ -69,10 +71,12 @@ export const AdminFaq: React.FC = () => {
 
   const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  const getAuthHeaders = async () => {
-    const token = await getAuthToken();
+  const getAuthHeaders = async (includeCsrf = false) => {
+    const token = await getAuthToken().catch(() => null);
+    const csrf = includeCsrf ? await getCsrfHeaders().catch(() => ({})) : {};
     return {
       'Content-Type': 'application/json',
+      ...csrf,
       ...(token ? { 'Authorization': `Bearer ${token}` } : {})
     };
   };
@@ -83,9 +87,10 @@ export const AdminFaq: React.FC = () => {
 
   const loadData = async () => {
     try {
-      const headers = await getAuthHeaders();
+      const headers = await getAuthHeaders(false);
       const res = await fetch('/api/admin/faqs', {
         credentials: 'include',
+        cache: 'no-store',
         headers
       });
       if (res.ok) {
@@ -106,7 +111,7 @@ export const AdminFaq: React.FC = () => {
     if (!editingFaq?.question || !editingFaq?.answer) return;
 
     try {
-      const headers = await getAuthHeaders();
+      const headers = await getAuthHeaders(true);
       const res = await fetch('/api/admin/faqs', {
         method: 'POST',
         credentials: 'include',
@@ -118,7 +123,10 @@ export const AdminFaq: React.FC = () => {
         setFaqModalOpen(false);
         setEditingFaq(null);
         setMsg({ text: 'FAQ saved successfully!', type: 'success' });
+        notifyCmsContentUpdated('faqs');
         loadData();
+      } else {
+        setMsg({ text: data.error || 'Save failed', type: 'error' });
       }
     } catch (err: any) {
       setMsg({ text: err.message || 'Save failed', type: 'error' });
@@ -127,14 +135,17 @@ export const AdminFaq: React.FC = () => {
 
   const handleStatusChange = async (faq: FAQ, newStatus: string) => {
     try {
-      const headers = await getAuthHeaders();
-      await fetch(`/api/admin/faqs/${faq.id}/status`, {
+      const headers = await getAuthHeaders(true);
+      const res = await fetch(`/api/admin/faqs/${faq.id}/status`, {
         method: 'PATCH',
         credentials: 'include',
         headers,
         body: JSON.stringify({ status: newStatus })
       });
-      loadData();
+      if (res.ok) {
+        notifyCmsContentUpdated('faqs');
+        loadData();
+      }
     } catch (err) {
       console.error(err);
     }
@@ -143,13 +154,16 @@ export const AdminFaq: React.FC = () => {
   const handleDeleteFaq = async (id: number) => {
     if (!confirm('Are you sure you want to delete this FAQ?')) return;
     try {
-      const headers = await getAuthHeaders();
-      await fetch(`/api/admin/faqs/${id}`, {
+      const headers = await getAuthHeaders(true);
+      const res = await fetch(`/api/admin/faqs/${id}`, {
         method: 'DELETE',
         credentials: 'include',
         headers
       });
-      loadData();
+      if (res.ok) {
+        notifyCmsContentUpdated('faqs');
+        loadData();
+      }
     } catch (err) {
       console.error(err);
     }
@@ -157,8 +171,8 @@ export const AdminFaq: React.FC = () => {
 
   const handleDuplicateFaq = async (faq: FAQ) => {
     try {
-      const headers = await getAuthHeaders();
-      await fetch('/api/admin/faqs', {
+      const headers = await getAuthHeaders(true);
+      const res = await fetch('/api/admin/faqs', {
         method: 'POST',
         credentials: 'include',
         headers,
@@ -169,7 +183,10 @@ export const AdminFaq: React.FC = () => {
           status: 'DRAFT'
         })
       });
-      loadData();
+      if (res.ok) {
+        notifyCmsContentUpdated('faqs');
+        loadData();
+      }
     } catch (err) {
       console.error(err);
     }
@@ -180,15 +197,18 @@ export const AdminFaq: React.FC = () => {
     if (!editingCat?.name) return;
 
     try {
+      const headers = await getAuthHeaders(true);
       const res = await fetch('/api/admin/faqs/categories', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify(editingCat)
       });
       const data = await res.json();
       if (data.success) {
         setCatModalOpen(false);
         setEditingCat(null);
+        notifyCmsContentUpdated('faqs');
         loadData();
       }
     } catch (err) {

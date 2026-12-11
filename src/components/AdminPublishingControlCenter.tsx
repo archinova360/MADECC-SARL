@@ -21,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { safeApiFetch } from '../lib/safeApiFetch.ts';
+import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 
 type HubTab = 'overview' | 'history' | 'queue' | 'netlify' | 'verify';
 
@@ -173,6 +174,7 @@ export const AdminPublishingControlCenter: React.FC<{
       return;
     }
     notify('success', res.data?.message || `${action} completed.`);
+    notifyCmsContentUpdated('all');
     loadQueue();
     loadOverview();
   };

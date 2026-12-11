@@ -11,6 +11,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { cmsFetch, getStatusBadgeClass } from './cmsClient.ts';
+import { notifyCmsContentUpdated } from '../../lib/cmsSync.ts';
 
 export default function CmsSeoManagerPanel() {
   const [audits, setAudits] = useState<any[]>([]);
@@ -111,6 +112,9 @@ export default function CmsSeoManagerPanel() {
         type: 'success',
         msg: publishNow ? `SEO metadata published live for /${selectedSlug}!` : `SEO draft saved for /${selectedSlug}.`,
       });
+      if (publishNow) {
+        notifyCmsContentUpdated('pages');
+      }
       await loadAudit();
     } catch (err: any) {
       setToast({ type: 'error', msg: err.message || 'Failed to save SEO settings' });
@@ -303,10 +307,10 @@ export default function CmsSeoManagerPanel() {
             <div>
               <label className="block font-semibold text-slate-300 mb-1">Open Graph Image URL</label>
               <input
-                type="url"
+                type="text"
                 value={seoForm.ogImage}
                 onChange={(e) => setSeoForm({ ...seoForm, ogImage: e.target.value })}
-                placeholder="https://madeccgroup.online/logo.webp"
+                placeholder="https://madeccgroup.online/logo.webp or /images/..."
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono"
               />
             </div>

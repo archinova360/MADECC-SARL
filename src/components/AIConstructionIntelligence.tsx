@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   LayoutDashboard, 
   Building2, 
@@ -75,6 +75,8 @@ import {
 } from 'lucide-react';
 import EngineeringHeader from './EngineeringHeader';
 import { exportToCSV } from '../lib/utils';
+import { getCsrfHeaders } from '../lib/csrf.ts';
+import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
 
 // Comprehensive BOQ Unit Library Dictionary (Categorized Professional Civil Engineering Units)
 export const BOQ_UNIT_CATEGORIES: Record<string, string[]> = {
@@ -138,7 +140,7 @@ export default function AIConstructionIntelligence({
     projectId: 'MADECC-PRJ-2026-8921',
     projectName: 'Kribi Luxury Ocean Estates G+1',
     client: 'G-NLO Estates Corp',
-    contractor: 'MADECC GROUP S.A.R.L.',
+    contractor: 'MADECC GROUP',
     consultant: 'ONIGC Structural Audit Firm',
     location: 'Coastal Corridor, Kribi, Cameroon',
     gpsCoordinates: '2.9384° N, 9.9125° E',
@@ -647,11 +649,12 @@ export default function AIConstructionIntelligence({
   const [showCreateProjectModal, setShowCreateProjectModal] = useState<boolean>(false);
   const [renameProjectInput, setRenameProjectInput] = useState<string>('');
   const [uploadedFiles, setUploadedFiles] = useState<any[]>([
-    { id: 1, name: 'Structural_Plan_Grid_A-D.dwg', type: 'DWG', size: '14.2 MB', status: 'Validated (Eurocode Compliant)', time: 'Just now' },
-    { id: 2, name: 'Geotechnical_Borehole_Report.pdf', type: 'PDF', size: '3.8 MB', status: 'Validated (250 kPa Bearing)', time: '10 mins ago' },
-    { id: 3, name: 'BIM_Architectural_Model.ifc', type: 'IFC', size: '28.5 MB', status: 'Validated (0 Clashes)', time: '1 hour ago' },
-    { id: 4, name: 'Bill_of_Quantities_Import.xlsx', type: 'XLSX', size: '1.4 MB', status: 'Validated (Sections A-D)', time: '2 hours ago' }
+    { id: 1, name: 'Structural_Plan_Grid_A-D.dwg', type: 'DWG', size: '14.2 MB', status: 'Sample Reference', time: 'Template' },
+    { id: 2, name: 'Geotechnical_Borehole_Report.pdf', type: 'PDF', size: '3.8 MB', status: 'Sample Reference', time: 'Template' }
   ]);
+  const [isUploadingEngineeringFile, setIsUploadingEngineeringFile] = useState(false);
+  const [isDraggingUpload, setIsDraggingUpload] = useState(false);
+  const engineeringFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Share Modal State
   const [showShareModal, setShowShareModal] = useState(false);
@@ -704,7 +707,7 @@ export default function AIConstructionIntelligence({
     {
       id: 1,
       sender: 'ai',
-      text: `Hello! I am your Senior Civil & Structural AI Engineering Assistant for **MADECC GROUP S.A.R.L.**\n\nI am connected to your active project database, Eurocode EN 1990/1991/1992 calculation engines, BOQ quantities, and CPM construction schedule.\n\nHow can I assist your engineering team today? Click any quick action below or type a custom query.`,
+      text: `Hello! I am your Senior Civil & Structural AI Engineering Assistant for **MADECC GROUP**\n\nI am connected to your active project database, Eurocode EN 1990/1991/1992 calculation engines, BOQ quantities, and CPM construction schedule.\n\nHow can I assist your engineering team today? Click any quick action below or type a custom query.`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -1126,7 +1129,11 @@ export default function AIConstructionIntelligence({
   const fetchProjectsFromPostgres = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/construction-intelligence/projects');
+      const authHeaders = await getAuthHeaders().catch(() => ({}));
+      const res = await fetch('/api/construction-intelligence/projects', {
+        credentials: 'include',
+        headers: authHeaders
+      });
       if (res.ok) {
         const data = await res.json();
         if (data && data.length > 0) {
@@ -1146,9 +1153,10 @@ export default function AIConstructionIntelligence({
     e.preventDefault();
     try {
       setLoading(true);
-      const headers = await getAuthHeaders();
+      const headers = { ...(await getAuthHeaders()), ...(await getCsrfHeaders().catch(() => ({}))) };
       const res = await fetch('/api/construction-intelligence/projects', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify(projForm)
       });
@@ -1173,9 +1181,10 @@ export default function AIConstructionIntelligence({
 
   const handleSaveWorkflowState = async (moduleName: string, payload: any, descStr: string) => {
     try {
-      const headers = await getAuthHeaders();
+      const headers = { ...(await getAuthHeaders()), ...(await getCsrfHeaders().catch(() => ({}))) };
       const res = await fetch('/api/construction-intelligence/save-workflow', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           projectId: selectedProjectId,
@@ -1203,9 +1212,10 @@ export default function AIConstructionIntelligence({
     e.preventDefault();
     try {
       setLoading(true);
-      const headers = await getAuthHeaders();
+      const headers = { ...(await getAuthHeaders()), ...(await getCsrfHeaders().catch(() => ({}))) };
       const res = await fetch('/api/construction-intelligence/share-link', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           recipientEmail: shareEmail,
@@ -1619,9 +1629,12 @@ export default function AIConstructionIntelligence({
     setAssistantLoading(true);
 
     try {
+      const authHeaders = await getAuthHeaders().catch(() => ({}));
+      const csrfHeaders = await getCsrfHeaders().catch(() => ({}));
       const res = await fetch('/api/construction-intelligence/assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...authHeaders, ...csrfHeaders },
         body: JSON.stringify({
           prompt: promptToUse,
           projectContext: {
@@ -6756,23 +6769,101 @@ export default function AIConstructionIntelligence({
             </div>
 
             {/* Drag and Drop Zone */}
-            <div
-              onClick={() => {
-                const fakeName = `Engineered_Drawing_REV_${Math.floor(Math.random() * 50)}.dwg`;
-                setUploadedFiles(prev => [
-                  { id: Date.now(), name: fakeName, type: 'DWG', size: '18.4 MB', status: 'Validated (0 Clashes Detected)', time: 'Just now' },
-                  ...prev
-                ]);
-                showToast(`File ${fakeName} uploaded and validated successfully!`, 'success');
+            <input
+              ref={engineeringFileInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.dwg,.dxf,.ifc,.rvt,.dgn,.png,.jpg,.jpeg,.webp,.tiff,.xlsx,.csv,.docx,.xml,.json,.zip"
+              className="hidden"
+              onChange={async (e) => {
+                const fileList = Array.from(e.target.files || []);
+                e.target.value = '';
+                if (fileList.length === 0) return;
+                setIsUploadingEngineeringFile(true);
+                const allowedExts = new Set(['PDF', 'DWG', 'DXF', 'IFC', 'RVT', 'DGN', 'PNG', 'JPG', 'JPEG', 'WEBP', 'TIFF', 'XLSX', 'CSV', 'DOCX', 'XML', 'JSON', 'ZIP']);
+                const authHdrs = await getAuthHeaders().catch(() => ({}));
+                const bearerRaw = typeof authHdrs?.Authorization === 'string' && authHdrs.Authorization.startsWith('Bearer ')
+                  ? authHdrs.Authorization.slice(7).trim()
+                  : null;
+                const authToken = bearerRaw && bearerRaw !== 'null' ? bearerRaw : null;
+
+                for (const file of fileList) {
+                  const ext = (file.name.split('.').pop() || 'FILE').toUpperCase();
+                  if (!allowedExts.has(ext)) {
+                    showToast(`Unsupported format .${ext} for ${file.name}.`, 'error');
+                    continue;
+                  }
+                  const sizeLabel = file.size >= 1024 * 1024
+                    ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+                    : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+                  try {
+                    const uploaded = await uploadMediaAssetDirect({
+                      file,
+                      folder: 'madecc/engineering_docs',
+                      authToken,
+                      useCmsEndpoint: true,
+                    });
+                    setUploadedFiles(prev => [
+                      {
+                        id: Date.now() + Math.floor(Math.random() * 1000),
+                        name: file.name,
+                        type: ext,
+                        size: sizeLabel,
+                        status: 'Uploaded to Media Storage',
+                        url: uploaded.url,
+                        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                      },
+                      ...prev
+                    ]);
+                    showToast(`${file.name} uploaded to persistent media storage.`, 'success');
+                  } catch {
+                    setUploadedFiles(prev => [
+                      {
+                        id: Date.now() + Math.floor(Math.random() * 1000),
+                        name: file.name,
+                        type: ext,
+                        size: sizeLabel,
+                        status: 'Staged Locally (File Selected)',
+                        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                      },
+                      ...prev
+                    ]);
+                    showToast(`${file.name} staged locally for review.`, 'info');
+                  }
+                }
+                setIsUploadingEngineeringFile(false);
               }}
-              className="border-2 border-dashed border-sky-500/40 bg-sky-500/5 hover:bg-sky-500/10 rounded-2xl p-8 text-center cursor-pointer transition-all space-y-3"
+            />
+            <div
+              onClick={() => !isUploadingEngineeringFile && engineeringFileInputRef.current?.click()}
+              onDragOver={(e) => { e.preventDefault(); setIsDraggingUpload(true); }}
+              onDragLeave={() => setIsDraggingUpload(false)}
+              onDrop={async (e) => {
+                e.preventDefault();
+                setIsDraggingUpload(false);
+                const dropped = Array.from(e.dataTransfer?.files || []);
+                if (dropped.length === 0) return;
+                const dt = new DataTransfer();
+                dropped.forEach(f => dt.items.add(f));
+                if (engineeringFileInputRef.current) {
+                  engineeringFileInputRef.current.files = dt.files;
+                  engineeringFileInputRef.current.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+              }}
+              className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition-all space-y-3 ${
+                isDraggingUpload
+                  ? 'border-sky-400 bg-sky-500/15'
+                  : 'border-sky-500/40 bg-sky-500/5 hover:bg-sky-500/10'
+              }`}
             >
               <div className="bg-sky-500/20 text-sky-400 p-3.5 rounded-full w-14 h-14 mx-auto flex items-center justify-center">
-                <Upload className="w-6 h-6" />
+                <Upload className={`w-6 h-6 ${isUploadingEngineeringFile ? 'animate-pulse' : ''}`} />
               </div>
               <div>
-                <span className="text-white font-extrabold text-sm block">Click or Drag & Drop Engineering Files Here</span>
-                <span className="text-xs text-slate-400 block mt-1">Automatic structural validation, layers extraction, and Takeoff BOQ sync upon import.</span>
+                <span className="text-white font-extrabold text-sm block">
+                  {isUploadingEngineeringFile ? 'Uploading Engineering Document...' : 'Click or Drag & Drop Engineering Files Here'}
+                </span>
+                <span className="text-xs text-slate-400 block mt-1">Select real project files (CAD, PDF, spreadsheets, images, ZIP) to upload or stage for workspace inspection.</span>
               </div>
               <div className="flex flex-wrap justify-center gap-1.5 pt-2">
                 {["PDF", "DWG", "DXF", "IFC", "RVT", "DGN", "PNG", "JPG", "XLSX", "CSV", "DOCX", "ZIP"].map(ext => (

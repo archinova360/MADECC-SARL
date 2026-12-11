@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getAuthToken } from '../lib/firebase.ts';
+import { getCsrfHeaders } from '../lib/csrf.ts';
+import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 import { 
   Layers, 
   Plus, 
@@ -145,6 +147,7 @@ export const AdminServices: React.FC = () => {
       const token = await getAuthToken();
       const res = await fetch('/api/services?admin=true', {
         credentials: 'include',
+        cache: 'no-store',
         headers: {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
@@ -285,11 +288,13 @@ export const AdminServices: React.FC = () => {
       };
 
       const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
       const res = await fetch(url, {
         method,
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          ...csrf,
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify(payload)
@@ -303,6 +308,7 @@ export const AdminServices: React.FC = () => {
       setIsEditorOpen(false);
       setEditingService(null);
       showNotice('success', `Service "${payload.name}" saved successfully.`);
+      notifyCmsContentUpdated('services');
       fetchServices();
     } catch (err: any) {
       showNotice('error', err.message || 'Error saving service.');
@@ -314,11 +320,13 @@ export const AdminServices: React.FC = () => {
   const handleToggleStatus = async (service: ServiceCMS, newStatus: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED') => {
     try {
       const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
       const res = await fetch(`/api/services/${service.id}`, {
         method: 'PUT',
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          ...csrf,
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({ ...service, status: newStatus })
@@ -326,6 +334,7 @@ export const AdminServices: React.FC = () => {
 
       if (!res.ok) throw new Error('Status update failed');
       showNotice('success', `Service status updated to ${newStatus}.`);
+      notifyCmsContentUpdated('services');
       fetchServices();
     } catch (err: any) {
       showNotice('error', err.message || 'Status change failed');
@@ -348,11 +357,13 @@ export const AdminServices: React.FC = () => {
       };
 
       const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
       const res = await fetch('/api/services', {
         method: 'POST',
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          ...csrf,
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify(copyPayload)
@@ -360,6 +371,7 @@ export const AdminServices: React.FC = () => {
 
       if (!res.ok) throw new Error('Duplicate failed');
       showNotice('success', `Duplicated "${service.name}" as DRAFT.`);
+      notifyCmsContentUpdated('services');
       fetchServices();
     } catch (err: any) {
       showNotice('error', err.message || 'Failed to duplicate service');
@@ -371,16 +383,19 @@ export const AdminServices: React.FC = () => {
 
     try {
       const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
       const res = await fetch(`/api/services/${id}`, {
         method: 'DELETE',
         credentials: 'include',
         headers: {
+          ...csrf,
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
       });
 
       if (!res.ok) throw new Error('Delete failed');
       showNotice('success', `Service "${name}" deleted.`);
+      notifyCmsContentUpdated('services');
       fetchServices();
     } catch (err: any) {
       showNotice('error', err.message || 'Failed to delete service');
@@ -393,6 +408,7 @@ export const AdminServices: React.FC = () => {
 
     try {
       const token = await getAuthToken();
+      const csrf = await getCsrfHeaders();
       for (const id of selectedIds) {
         const target = services.find(s => s.id === id);
         if (!target) continue;
@@ -402,6 +418,7 @@ export const AdminServices: React.FC = () => {
             method: 'DELETE',
             credentials: 'include',
             headers: {
+              ...csrf,
               ...(token ? { 'Authorization': `Bearer ${token}` } : {})
             }
           });
@@ -412,6 +429,7 @@ export const AdminServices: React.FC = () => {
             credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
+              ...csrf,
               ...(token ? { 'Authorization': `Bearer ${token}` } : {})
             },
             body: JSON.stringify({ ...target, status: newStatus })
@@ -421,6 +439,7 @@ export const AdminServices: React.FC = () => {
 
       setSelectedIds([]);
       showNotice('success', `Bulk ${action} completed.`);
+      notifyCmsContentUpdated('services');
       fetchServices();
     } catch (err: any) {
       showNotice('error', 'Error performing bulk action');
@@ -1113,8 +1132,8 @@ export const AdminServices: React.FC = () => {
                     <label className="block font-bold text-slate-700 mb-1">Cover Image URL (Cloudinary / Unsplash)</label>
                     <div className="flex gap-2">
                       <input
-                        type="url"
-                        placeholder="https://res.cloudinary.com/..."
+                        type="text"
+                        placeholder="https://res.cloudinary.com/... or /images/..."
                         value={editingService.coverImage}
                         onChange={(e) => setEditingService({ ...editingService, coverImage: e.target.value })}
                         className="flex-1 px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"

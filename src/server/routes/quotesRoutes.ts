@@ -5,6 +5,7 @@ import { eq, desc, and, sql } from 'drizzle-orm';
 import { requireAuth, requireAdmin, requireStaffOrAdmin } from '../../middleware/auth.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { logAudit } from '../../lib/audit.ts';
+import { resolveSafePublicOrigin } from '../corsOrigins.ts';
 import crypto from 'crypto';
 
 interface AntiBotChallengeRecord {
@@ -38,8 +39,21 @@ function rateLimitChallenge(req: any, res: any, next: any) {
   next();
 }
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function buildQuoteRequestAdminHtml(qr: any, servicesList: string, submittedDateStr: string) {
-    const adminSubject = `New Construction Quote Request -- ${qr.referenceNumber}`;
+    const adminSubject = `New Construction Quote Request -- ${String(qr.referenceNumber || '').replace(/[\r\n]/g, '')}`;
+    const portalBaseUrl = resolveSafePublicOrigin();
+    const budgetText = qr.budgetRangeText || (qr.budgetMin && qr.budgetMax ? `${qr.budgetMin} - ${qr.budgetMax} ${qr.budgetCurrency}` : 'To be specified');
+    const desiredStartText = qr.desiredStartDate ? new Date(qr.desiredStartDate).toLocaleDateString() : 'Immediate / Flexible';
+    const locationText = `${qr.region || ''} Region (${qr.city || 'N/A'}${qr.neighborhood ? ', ' + qr.neighborhood : ''})`;
     return {
       adminSubject,
       adminText: `
@@ -76,7 +90,7 @@ Source: ${qr.source || 'Website Direct'}
         <html>
         <head>
           <meta charset="utf-8">
-          <title>${adminSubject}</title>
+          <title>${escapeHtml(adminSubject)}</title>
         </head>
         <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #1e293b; margin: 0; padding: 20px;">
           <div style="max-width: 680px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
@@ -90,7 +104,7 @@ Source: ${qr.source || 'Website Direct'}
                   </td>
                   <td align="right" style="vertical-align: middle;">
                     <span style="background: rgba(217,119,6,0.2); border: 1px solid #d97706; color: #fbbf24; padding: 6px 12px; border-radius: 8px; font-family: monospace; font-size: 13px; font-weight: 700;">
-                      ${qr.referenceNumber}
+                      ${escapeHtml(qr.referenceNumber)}
                     </span>
                   </td>
                 </tr>
@@ -108,56 +122,56 @@ Source: ${qr.source || 'Website Direct'}
                 Client Information
               </h2>
               <table width="100%" cellpadding="5" cellspacing="0" style="font-size: 13px; line-height: 1.6; margin-bottom: 20px;">
-                <tr><td width="35%" style="color: #64748b; font-weight: 600;">Client Name:</td><td width="65%" style="color: #0f172a; font-weight: 700;">${qr.clientName}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Company / Org:</td><td style="color: #0f172a;">${qr.clientCompany || 'Individual / N/A'}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Email Address:</td><td style="color: #2563eb; font-weight: 600;"><a href="mailto:${qr.clientEmail}" style="color: #2563eb; text-decoration: underline;">${qr.clientEmail}</a></td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Phone Number:</td><td style="color: #0f172a;">${qr.clientPhone}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">WhatsApp Number:</td><td style="color: #0f172a;">${qr.whatsappNumber || qr.clientPhone}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Preferred Contact:</td><td style="color: #0f172a;">${qr.preferredContactMethod || 'WhatsApp'} (${qr.preferredContactTime || 'Any time'})</td></tr>
+                <tr><td width="35%" style="color: #64748b; font-weight: 600;">Client Name:</td><td width="65%" style="color: #0f172a; font-weight: 700;">${escapeHtml(qr.clientName)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Company / Org:</td><td style="color: #0f172a;">${escapeHtml(qr.clientCompany || 'Individual / N/A')}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Email Address:</td><td style="color: #2563eb; font-weight: 600;"><a href="mailto:${escapeHtml(qr.clientEmail)}" style="color: #2563eb; text-decoration: underline;">${escapeHtml(qr.clientEmail)}</a></td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Phone Number:</td><td style="color: #0f172a;">${escapeHtml(qr.clientPhone)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">WhatsApp Number:</td><td style="color: #0f172a;">${escapeHtml(qr.whatsappNumber || qr.clientPhone)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Preferred Contact:</td><td style="color: #0f172a;">${escapeHtml(qr.preferredContactMethod || 'WhatsApp')} (${escapeHtml(qr.preferredContactTime || 'Any time')})</td></tr>
               </table>
 
               <h2 style="font-size: 13px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px; margin-top: 0; margin-bottom: 14px;">
                 Project Specifications
               </h2>
               <table width="100%" cellpadding="5" cellspacing="0" style="font-size: 13px; line-height: 1.6; margin-bottom: 20px;">
-                <tr><td width="35%" style="color: #64748b; font-weight: 600;">Project Title:</td><td width="65%" style="color: #0f172a; font-weight: 700;">${qr.projectName}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Project Category:</td><td style="color: #0f172a;">${qr.projectType}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Services Requested:</td><td style="color: #d97706; font-weight: 700;">${servicesList}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Building Type:</td><td style="color: #0f172a;">${qr.buildingType || 'N/A'} (${qr.storeys || 1} Storeys)</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Floor Area:</td><td style="color: #0f172a;">${qr.floorArea || 'N/A'} ${qr.floorAreaUnit || 'm2'}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Location:</td><td style="color: #0f172a;">${qr.region} Region (${qr.city || 'N/A'}${qr.neighborhood ? ', ' + qr.neighborhood : ''})</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Site Address:</td><td style="color: #0f172a;">${qr.siteAddress || 'N/A'}</td></tr>
+                <tr><td width="35%" style="color: #64748b; font-weight: 600;">Project Title:</td><td width="65%" style="color: #0f172a; font-weight: 700;">${escapeHtml(qr.projectName)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Project Category:</td><td style="color: #0f172a;">${escapeHtml(qr.projectType)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Services Requested:</td><td style="color: #d97706; font-weight: 700;">${escapeHtml(servicesList)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Building Type:</td><td style="color: #0f172a;">${escapeHtml(qr.buildingType || 'N/A')} (${escapeHtml(qr.storeys || 1)} Storeys)</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Floor Area:</td><td style="color: #0f172a;">${escapeHtml(qr.floorArea || 'N/A')} ${escapeHtml(qr.floorAreaUnit || 'm2')}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Location:</td><td style="color: #0f172a;">${escapeHtml(locationText)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Site Address:</td><td style="color: #0f172a;">${escapeHtml(qr.siteAddress || 'N/A')}</td></tr>
               </table>
 
               <h2 style="font-size: 13px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px; margin-top: 0; margin-bottom: 14px;">
-                Budget & Schedule
+                Budget &amp; Schedule
               </h2>
               <table width="100%" cellpadding="5" cellspacing="0" style="font-size: 13px; line-height: 1.6; margin-bottom: 20px;">
-                <tr><td width="35%" style="color: #64748b; font-weight: 600;">Budget Range:</td><td width="65%" style="color: #059669; font-weight: 800;">${qr.budgetRangeText || (qr.budgetMin && qr.budgetMax ? `${qr.budgetMin} - ${qr.budgetMax} ${qr.budgetCurrency}` : 'To be specified')}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Project Readiness:</td><td style="color: #0f172a;">${qr.projectStage || 'N/A'}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Site Status:</td><td style="color: #0f172a;">${qr.siteStatus || 'N/A'}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Desired Start Date:</td><td style="color: #0f172a;">${qr.desiredStartDate ? new Date(qr.desiredStartDate).toLocaleDateString() : 'Immediate / Flexible'}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Urgency Level:</td><td style="color: #0f172a; font-weight: 700;">${qr.urgency || 'Standard'}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Submission Date:</td><td style="color: #0f172a;">${submittedDateStr}</td></tr>
-                <tr><td style="color: #64748b; font-weight: 600;">Intake Channel:</td><td style="color: #0f172a;">${qr.source || 'Website Direct'}</td></tr>
+                <tr><td width="35%" style="color: #64748b; font-weight: 600;">Budget Range:</td><td width="65%" style="color: #059669; font-weight: 800;">${escapeHtml(budgetText)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Project Readiness:</td><td style="color: #0f172a;">${escapeHtml(qr.projectStage || 'N/A')}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Site Status:</td><td style="color: #0f172a;">${escapeHtml(qr.siteStatus || 'N/A')}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Desired Start Date:</td><td style="color: #0f172a;">${escapeHtml(desiredStartText)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Urgency Level:</td><td style="color: #0f172a; font-weight: 700;">${escapeHtml(qr.urgency || 'Standard')}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Submission Date:</td><td style="color: #0f172a;">${escapeHtml(submittedDateStr)}</td></tr>
+                <tr><td style="color: #64748b; font-weight: 600;">Intake Channel:</td><td style="color: #0f172a;">${escapeHtml(qr.source || 'Website Direct')}</td></tr>
               </table>
 
               ${(qr.projectDescription || qr.additionalNotes) ? `
               <div style="background-color: #fafafa; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; margin-bottom: 20px;">
-                <strong style="display: block; color: #0f172a; font-size: 11px; text-transform: uppercase; margin-bottom: 6px;">Client Description & Scope Notes:</strong>
-                <p style="margin: 0; font-size: 13px; color: #334155; line-height: 1.6; white-space: pre-wrap;">${qr.projectDescription || qr.additionalNotes}</p>
+                <strong style="display: block; color: #0f172a; font-size: 11px; text-transform: uppercase; margin-bottom: 6px;">Client Description &amp; Scope Notes:</strong>
+                <p style="margin: 0; font-size: 13px; color: #334155; line-height: 1.6; white-space: pre-wrap;">${escapeHtml(qr.projectDescription || qr.additionalNotes)}</p>
               </div>
               ` : ''}
 
               <div style="text-align: center; margin: 28px 0 12px 0;">
-                <a href="${process.env.APP_URL || 'https://madeccgroup.online'}/#admin" style="display: inline-block; background-color: #0f172a; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 24px; border-radius: 8px; border: 1px solid #d97706;">
+                <a href="${escapeHtml(portalBaseUrl)}/#admin" style="display: inline-block; background-color: #0f172a; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 24px; border-radius: 8px; border: 1px solid #d97706;">
                   View Request in Admin Dashboard &rarr;
                 </a>
               </div>
             </div>
 
             <div style="background-color: #f1f5f9; padding: 18px 32px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 11px; color: #64748b;">
-              MADECC GROUP &bull; B.P. 15421 Douala &amp; Yaounde, Republic of Cameroon<br/>
+              MADECC GROUP &bull; Yaound&eacute; &amp; National Operations, Republic of Cameroon<br/>
               Civil Engineering, Technical Audits &amp; Construction Management
             </div>
           </div>
@@ -168,40 +182,40 @@ Source: ${qr.source || 'Website Direct'}
   }
 
   function buildQuoteRequestClientHtml(qr: any, servicesList: string, submittedDateStr: string) {
-    const clientSubject = `MADECC GROUP -- Project Enquiry Received -- ${qr.referenceNumber}`;
+    const clientSubject = `MADECC GROUP -- Project Enquiry Received -- ${String(qr.referenceNumber || '').replace(/[\r\n]/g, '')}`;
     const clientText = `Dear ${qr.clientName},\n\nThank you for reaching out to MADECC GROUP. We have successfully received your project inquiry (${qr.referenceNumber}) for "${qr.projectName}".\n\nOur engineering and quantity surveying team is reviewing your specifications and will respond within 24-48 business hours.\n\nWarm regards,\nMADECC GROUP Engineering & Construction Team`;
     const clientHtml = `
       <!DOCTYPE html>
       <html>
-      <head><meta charset="utf-8"/><title>${clientSubject}</title></head>
+      <head><meta charset="utf-8"/><title>${escapeHtml(clientSubject)}</title></head>
       <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b;">
         <div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);">
           <div style="background: #0f172a; padding: 28px 32px; color: #ffffff;">
             <span style="color: #d97706; font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase;">MADECC GROUP CONFIRMATION</span>
             <h1 style="color: #ffffff; font-size: 20px; font-weight: 800; margin: 6px 0 0 0;">Project Enquiry Received</h1>
-            <p style="color: #94a3b8; font-size: 13px; margin: 4px 0 0 0;">Reference: <strong style="color: #fbbf24; font-family: monospace;">${qr.referenceNumber}</strong></p>
+            <p style="color: #94a3b8; font-size: 13px; margin: 4px 0 0 0;">Reference: <strong style="color: #fbbf24; font-family: monospace;">${escapeHtml(qr.referenceNumber)}</strong></p>
           </div>
           <div style="padding: 32px;">
-            <p style="font-size: 15px; line-height: 1.6; margin-top: 0;">Dear <strong>${qr.clientName}</strong>,</p>
+            <p style="font-size: 15px; line-height: 1.6; margin-top: 0;">Dear <strong>${escapeHtml(qr.clientName)}</strong>,</p>
             <p style="font-size: 14px; line-height: 1.6; color: #334155;">
               Thank you for submitting your project requirements to MADECC GROUP. We have successfully registered your inquiry in our system.
             </p>
             <div style="background-color: #f8fafc; border-radius: 8px; padding: 16px; border: 1px solid #e2e8f0; margin: 20px 0;">
               <h3 style="font-size: 13px; font-weight: 700; margin: 0 0 10px 0; color: #0f172a; text-transform: uppercase;">Inquiry Summary</h3>
               <table width="100%" style="font-size: 13px; line-height: 1.6;">
-                <tr><td width="40%" style="color: #64748b;">Project Title:</td><td style="font-weight: 600; color: #0f172a;">${qr.projectName}</td></tr>
-                <tr><td style="color: #64748b;">Category:</td><td style="color: #0f172a;">${qr.projectType}</td></tr>
-                <tr><td style="color: #64748b;">Services:</td><td style="color: #d97706; font-weight: 600;">${servicesList}</td></tr>
-                <tr><td style="color: #64748b;">Submitted On:</td><td style="color: #0f172a;">${submittedDateStr}</td></tr>
+                <tr><td width="40%" style="color: #64748b;">Project Title:</td><td style="font-weight: 600; color: #0f172a;">${escapeHtml(qr.projectName)}</td></tr>
+                <tr><td style="color: #64748b;">Category:</td><td style="color: #0f172a;">${escapeHtml(qr.projectType)}</td></tr>
+                <tr><td style="color: #64748b;">Services:</td><td style="color: #d97706; font-weight: 600;">${escapeHtml(servicesList)}</td></tr>
+                <tr><td style="color: #64748b;">Submitted On:</td><td style="color: #0f172a;">${escapeHtml(submittedDateStr)}</td></tr>
               </table>
             </div>
             <p style="font-size: 14px; line-height: 1.6; color: #334155;">
-              Our Quantity Surveying and Civil Engineering team is currently reviewing your project details. A dedicated technical consultant will contact you via <strong>${qr.preferredContactMethod || 'WhatsApp / Email'}</strong> within <strong>24 to 48 business hours</strong>.
+              Our Quantity Surveying and Civil Engineering team is currently reviewing your project details. A dedicated technical consultant will contact you via <strong>${escapeHtml(qr.preferredContactMethod || 'WhatsApp / Email')}</strong> within <strong>24 to 48 business hours</strong>.
             </p>
             <p style="font-size: 14px; line-height: 1.6; color: #334155; margin-bottom: 0;">
               Best regards,<br/>
               <strong>MADECC GROUP Technical Estimation Team</strong><br/>
-              <span style="font-size: 12px; color: #64748b;">Douala & Yaounde, Republic of Cameroon</span>
+              <span style="font-size: 12px; color: #64748b;">Yaound&eacute; &amp; National Operations, Republic of Cameroon</span>
             </p>
           </div>
         </div>

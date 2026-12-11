@@ -32,6 +32,7 @@ import {
 import { PageContent, HeroSectionConfig, PageSection, SeoConfig, CmsRevision } from '../types.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
 import { getAuthToken } from '../lib/firebase.ts';
+import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
 import HeroVideoPlayer from './HeroVideoPlayer.tsx';
 import CmsMediaLibrary from './CmsMediaLibrary.tsx';
@@ -165,7 +166,12 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
   // Load pages list
   const fetchPages = async () => {
     try {
-      const res = await fetch('/api/cms/pages');
+      const token = await getAuthToken().catch(() => null);
+      const res = await fetch('/api/cms/pages', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
       const parsed = await parseSafeJsonResponse<any>(res);
       if (parsed.ok && Array.isArray(parsed.data?.pages) && parsed.data.pages.length > 0) {
         setPages(parsed.data.pages);
@@ -180,7 +186,12 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
     setLoading(true);
     setErrorBanner(null);
     try {
-      const res = await fetch(`/api/cms/pages/${slug}?mode=draft`);
+      const token = await getAuthToken().catch(() => null);
+      const res = await fetch(`/api/cms/pages/${slug}?mode=draft`, {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
       const parsed = await parseSafeJsonResponse<any>(res);
       if (parsed.ok && parsed.data) {
         setPageData(parsed.data);
@@ -205,7 +216,12 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
   const fetchRevisions = async (slug: string) => {
     setLoadingRevisions(true);
     try {
-      const res = await fetch(`/api/cms/pages/${slug}/revisions`);
+      const token = await getAuthToken().catch(() => null);
+      const res = await fetch(`/api/cms/pages/${slug}/revisions`, {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
       const parsed = await parseSafeJsonResponse<any>(res);
       if (parsed.ok && Array.isArray(parsed.data?.revisions)) {
         setRevisions(parsed.data.revisions);
@@ -274,7 +290,11 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
         throw new Error(data.error || `Failed to save draft (HTTP ${res.status})`);
       }
 
-      const updatedPage = { ...pageData, status: 'DRAFT' as const, draftData: data.page?.draftData || pageData.draftData };
+      const updatedPage = {
+        ...pageData,
+        status: (data.page?.status || pageData.status || 'DRAFT') as PageContent['status'],
+        draftData: data.page?.draftData || pageData.draftData
+      };
       setPageData(updatedPage);
       setLastSavedSnapshot(computeSnapshot(updatedPage));
       setErrorBanner(null);
@@ -332,6 +352,7 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
       setLastSavedSnapshot(computeSnapshot(publishedPage));
       setErrorBanner(null);
       showToast('success', `Version ${data.version || ''} is now LIVE on the public website!`);
+      notifyCmsContentUpdated('pages');
       fetchPages();
       fetchRevisions(selectedSlug);
     } catch (err: any) {
@@ -372,6 +393,7 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
       setPageData(prev => (prev ? { ...prev, status: 'UNPUBLISHED' } : prev));
       setErrorBanner(null);
       showToast('success', `"${pageData.title}" has been unpublished from the public website.`);
+      notifyCmsContentUpdated('pages');
       fetchPages();
     } catch (err: any) {
       setErrorBanner(err.message || 'Failed to unpublish page');
@@ -807,7 +829,7 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
                 </label>
                 <div className="flex gap-2">
                   <input
-                    type="url"
+                    type="text"
                     value={heroConfig.videoUrl || ''}
                     onChange={e => updateHero('videoUrl', e.target.value)}
                     placeholder="https://assets.mixkit.co/videos/...mp4"
@@ -832,7 +854,7 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
                 </label>
                 <div className="flex gap-2">
                   <input
-                    type="url"
+                    type="text"
                     value={heroConfig.posterUrl || ''}
                     onChange={e => updateHero('posterUrl', e.target.value)}
                     placeholder="https://images.unsplash.com/photo-..."
@@ -1310,7 +1332,7 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
                     <label className="block text-[11px] text-slate-400 mb-1">Optional Media / Image / Video URL</label>
                     <div className="flex gap-2">
                       <input
-                        type="url"
+                        type="text"
                         value={sec.mediaUrl || ''}
                         onChange={e => {
                           const updated = [...(pageData.sections || [])];
@@ -1500,7 +1522,7 @@ export default function CmsPageBuilder({ initialSlug }: CmsPageBuilderProps = {}
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">OpenGraph Share Image URL (og:image)</label>
               <div className="flex gap-2">
                 <input
-                  type="url"
+                  type="text"
                   value={pageData.seo?.ogImage || ''}
                   onChange={e => setPageData({
                     ...pageData,

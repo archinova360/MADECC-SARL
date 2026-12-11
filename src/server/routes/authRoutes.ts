@@ -204,7 +204,7 @@ async function dispatchStaffGoogleInvite(
     'Important Security Note: Only your verified Google account above is permitted. No password is needed.',
     'If you did not expect this access, please reply to this message or contact the MADECC GROUP administration desk.',
     '',
-    'MADECC GROUP S.A.R.L. • Administration Security',
+    'MADECC GROUP • Administration Security',
   ]
     .filter((line): line is string => line !== null)
     .join('\n');
@@ -221,7 +221,7 @@ async function dispatchStaffGoogleInvite(
   const html = `
     <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 14px; background-color: #ffffff;">
       <div style="border-bottom: 3px solid #f59e0b; padding-bottom: 14px; margin-bottom: 20px;">
-        <p style="margin: 0; font-size: 11px; font-weight: bold; letter-spacing: 0.08em; text-transform: uppercase; color: #b45309;">MADECC GROUP S.A.R.L.</p>
+        <p style="margin: 0; font-size: 11px; font-weight: bold; letter-spacing: 0.08em; text-transform: uppercase; color: #b45309;">MADECC GROUP</p>
         <h2 style="margin: 6px 0 0 0; font-size: 20px; color: #0f172a;">Staff Google Login Access Assigned</h2>
       </div>
       <p style="font-size: 14px; line-height: 1.6;">Hello <strong>${safeName}</strong>,</p>
@@ -249,7 +249,7 @@ async function dispatchStaffGoogleInvite(
         This access is verified exclusively through Google OAuth and can be suspended or revoked at any time by the administrator.
       </p>
       <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-      <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP S.A.R.L. &bull; Authorized Staff Access Notification</p>
+      <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP &bull; Authorized Staff Access Notification</p>
     </div>
   `;
 
@@ -867,18 +867,24 @@ export function setupAuthRoutes(app: express.Express) {
       );
 
       // 1. Dispatch SMTP notification to Administrator (kreboya603@gmail.com)
-      const adminSubject = `[MADECC GROUP] Reviewer / Meta Credentials Access Request: ${name || 'Anonymous'}`;
+      const adminSubject = `[MADECC GROUP] Reviewer / Meta Credentials Access Request: ${String(name || 'Anonymous').replace(/[\r\n]/g, ' ').slice(0, 80)}`;
       const adminText = `A reviewer or app auditor has requested system credentials:\n\nName: ${name || 'N/A'}\nOrganization: ${organization || 'Meta App Review'}\nEmail: ${email || 'N/A'}\nPhone: ${phone || 'N/A'}\nIP: ${clientIp}\n\nMessage / Request:\n"${message || 'Standard access request'}"\n\nPlease verify in the admin panel or contact the reviewer.`;
+      const safeReqName = escapeHtml(name || 'N/A');
+      const safeReqOrg = escapeHtml(organization || 'Meta App Review');
+      const safeReqEmail = escapeHtml(email || 'N/A');
+      const safeReqPhone = escapeHtml(phone || 'N/A');
+      const safeReqIp = escapeHtml(clientIp);
+      const safeReqMsg = escapeHtml(message || 'Standard access request');
       const adminHtml = `
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 20px;">Reviewer Credentials Access Request</h2>
-          <p style="font-size: 14px; margin: 8px 0;"><strong>Name:</strong> ${name || 'N/A'}</p>
-          <p style="font-size: 14px; margin: 8px 0;"><strong>Organization:</strong> ${organization || 'Meta App Review'}</p>
-          <p style="font-size: 14px; margin: 8px 0;"><strong>Email:</strong> <a href="mailto:${email}" style="color: #f59e0b;">${email || 'N/A'}</a></p>
-          <p style="font-size: 14px; margin: 8px 0;"><strong>Phone:</strong> ${phone || 'N/A'}</p>
-          <p style="font-size: 14px; margin: 8px 0;"><strong>Client IP:</strong> ${clientIp}</p>
+          <p style="font-size: 14px; margin: 8px 0;"><strong>Name:</strong> ${safeReqName}</p>
+          <p style="font-size: 14px; margin: 8px 0;"><strong>Organization:</strong> ${safeReqOrg}</p>
+          <p style="font-size: 14px; margin: 8px 0;"><strong>Email:</strong> <a href="mailto:${safeReqEmail}" style="color: #f59e0b;">${safeReqEmail}</a></p>
+          <p style="font-size: 14px; margin: 8px 0;"><strong>Phone:</strong> ${safeReqPhone}</p>
+          <p style="font-size: 14px; margin: 8px 0;"><strong>Client IP:</strong> ${safeReqIp}</p>
           <div style="background-color: #f8fafc; border-left: 4px solid #f59e0b; padding: 14px; border-radius: 4px; margin: 18px 0;">
-            <p style="margin: 0; line-height: 1.6; color: #334155;"><strong>Message:</strong><br/>${message || 'Standard access request'}</p>
+            <p style="margin: 0; line-height: 1.6; color: #334155;"><strong>Message:</strong><br/>${safeReqMsg}</p>
           </div>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP Security &bull; Credentials Dispatch Channel</p>
@@ -892,10 +898,11 @@ export function setupAuthRoutes(app: express.Express) {
       if (email && email.includes('@')) {
         const clientSubject = `MADECC GROUP - Reviewer Access Request Received`;
         const clientText = `Dear ${name || 'Reviewer'},\n\nWe have received your access credentials request for MADECC GROUP Social Media Studio and App Review testing.\n\nOur administration desk has received your request. For immediate manual verification, you may also reach out via WhatsApp at +237 671 063 511 or by replying to this email.\n\nWarm regards,\nMADECC GROUP Security Administration`;
+        const safeClientName = escapeHtml(name || 'Reviewer');
         const clientHtml = `
           <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
             <h2 style="color: #0f172a; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 20px;">MADECC GROUP Reviewer Access</h2>
-            <p style="font-size: 14px; line-height: 1.6;">Dear <strong>${name || 'Reviewer'}</strong>,</p>
+            <p style="font-size: 14px; line-height: 1.6;">Dear <strong>${safeClientName}</strong>,</p>
             <p style="font-size: 14px; line-height: 1.6; color: #334155;">
               Thank you for contacting MADECC GROUP. We have received your request for testing credentials.
             </p>
@@ -907,7 +914,7 @@ export function setupAuthRoutes(app: express.Express) {
               You will receive your authorized session parameters promptly.
             </p>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-            <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP S.A.R.L. &bull; Yaounde &amp; Douala, Cameroon</p>
+            <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP &bull; Yaound&eacute; &amp; National Operations, Cameroon</p>
           </div>
         `;
         sendEmail(email.trim(), clientSubject, clientText, clientHtml).catch(err => {

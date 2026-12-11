@@ -10,6 +10,7 @@ import {
 import { useTheme } from '../lib/ThemeContext.tsx';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { getOptimizedImageUrl, resolveVideoUrl } from '../lib/mediaUrlResolver.ts';
+import { getCsrfHeaders } from '../lib/csrf.ts';
 
 interface ClientUser {
   id: number;
@@ -273,8 +274,7 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
           setClient(localUser);
         }
 
-        const meUrl = localUser?.id ? `/api/client/me?clientId=${localUser.id}` : '/api/client/me';
-        const res = await fetch(meUrl, { credentials: 'include' });
+        const res = await fetch('/api/client/me', { credentials: 'include' });
         if (res.ok) {
           const data = await res.json();
           if (data.success && data.client && active) {
@@ -300,9 +300,9 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
     if (!projectId) return;
     try {
       const [uRes, mRes, msRes] = await Promise.all([
-        fetch(`/api/client/projects/${projectId}/updates`).then(r => r.json()).catch(() => ({})),
-        fetch(`/api/client/projects/${projectId}/media`).then(r => r.json()).catch(() => ({})),
-        fetch(`/api/erp/projects/${projectId}/milestones`).then(r => r.json()).catch(() => ({}))
+        fetch(`/api/client/projects/${projectId}/updates`, { credentials: 'include' }).then(r => r.json()).catch(() => ({})),
+        fetch(`/api/client/projects/${projectId}/media`, { credentials: 'include' }).then(r => r.json()).catch(() => ({})),
+        fetch(`/api/client/projects/${projectId}/milestones`, { credentials: 'include' }).then(r => r.json()).catch(() => ({}))
       ]);
       if (uRes?.success) setSiteUpdates(uRes.updates || []);
       if (mRes?.success) setMediaList(mRes.media || []);
@@ -316,9 +316,9 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
     setSyncing(true);
     try {
       const [pRes, iRes, qrRes, srvRes] = await Promise.all([
-        fetch(`/api/client/${clientId}/projects`).then(r => r.json()).catch(() => ({})),
-        fetch(`/api/client/${clientId}/invoices`).then(r => r.json()).catch(() => ({})),
-        fetch(`/api/client/${clientId}/quote-requests`).then(r => r.json()).catch(() => ({})),
+        fetch(`/api/client/${clientId}/projects`, { credentials: 'include' }).then(r => r.json()).catch(() => ({})),
+        fetch(`/api/client/${clientId}/invoices`, { credentials: 'include' }).then(r => r.json()).catch(() => ({})),
+        fetch(`/api/client/${clientId}/quote-requests`, { credentials: 'include' }).then(r => r.json()).catch(() => ({})),
         fetch('/api/services').then(r => r.json()).catch(() => [])
       ]);
 
@@ -443,9 +443,11 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
     setPaymentSubmitting(true);
     setPaymentSuccessMsg('');
     try {
+      const csrfHeaders = await getCsrfHeaders().catch(() => ({}));
       const res = await fetch(`/api/erp/invoices/${invoiceId}/record-payment`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...csrfHeaders },
         body: JSON.stringify({
           amountXaf: selectedInvoice?.balance_due_xaf || 0,
           paymentMethod: paymentMethodInput,
@@ -478,9 +480,11 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
     if (!client) return;
     setSavingProfile(true);
     try {
+      const csrfHeaders = await getCsrfHeaders().catch(() => ({}));
       const res = await fetch(`/api/client/profile/${client.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...csrfHeaders },
         body: JSON.stringify(profileForm)
       });
       const data = await res.json();
@@ -504,9 +508,11 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
     }
     setSavingProfile(true);
     try {
+      const csrfHeaders = await getCsrfHeaders().catch(() => ({}));
       const res = await fetch(`/api/client/profile/${client.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...csrfHeaders },
         body: JSON.stringify({
           currentPassword: passwordForm.currentPassword,
           newPassword: passwordForm.newPassword
@@ -549,9 +555,10 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
     setWebReqSubmitting(true);
     setWebReqConfirmation(null);
     try {
+      const csrfHeaders = await getCsrfHeaders().catch(() => ({}));
       const res = await fetch(`/api/client/${client.id}/quote-requests`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...csrfHeaders },
         credentials: 'include',
         body: JSON.stringify({
           projectName: webReqForm.projectName.trim(),
@@ -599,9 +606,11 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
     if (!shareRecipient.trim()) return;
     setSharingBusy(true);
     try {
+      const csrfHeaders = await getCsrfHeaders().catch(() => ({}));
       const res = await fetch('/api/erp/share-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...csrfHeaders },
         body: JSON.stringify({
           recipientEmail: shareRecipient.trim(),
           subject: shareModal.subject,

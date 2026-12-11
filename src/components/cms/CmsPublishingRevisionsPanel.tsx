@@ -16,6 +16,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { cmsFetch, formatDateTimeInTz, getStatusBadgeClass, PAGE_GROUP_OPTIONS } from './cmsClient.ts';
+import { notifyCmsContentUpdated } from '../../lib/cmsSync.ts';
 import { CmsPublicationHistoryEntry } from '../../types.ts';
 
 interface CmsPublishingRevisionsPanelProps {
@@ -152,6 +153,7 @@ export default function CmsPublishingRevisionsPanel({
       });
       notify('success', `Action "${action}" executed for /${slug}.`);
       setChangeSummary('');
+      notifyCmsContentUpdated('pages');
       await Promise.all([loadData(), loadRevisions(slug)]);
     } catch (err: any) {
       notify('error', err.message || `Failed to run ${action}`);

@@ -1,107 +1,82 @@
-# MADECC Group - Full-Stack Engineering Portal (100% Netlify + GitHub Optimized)
+# MADECC GROUP — Official Corporate Website & Enterprise Management Platform
 
-A high-performance, full-stack corporate engineering and scheduling portal built using **React 19 + Vite (Frontend)** and **Express + Drizzle ORM + PostgreSQL (Backend)**. Integrated with **Gemini AI** for virtual assistance, custom interactive document workflows, and SMTP notifications.
+**Building Cameroon's Future**  
+Headquarters: **Yaoundé, Centre Region, Republic of Cameroon**  
+Official Portal: **https://madeccgroup.online** (multi-host portable across Netlify, Vercel, cPanel/VPS Node.js, and custom domains)
 
-This codebase is optimized to run **completely on Netlify** using **Netlify Serverless Functions** for the Express backend and **Netlify CDN** for the React frontend. You do **not** need any other hosting provider (like Render, Railway, etc.)!
+MADECC GROUP is a full-stack corporate web platform, engineering operations ERP, CMS publishing system, client tracking portal, and hybrid 200 GB media management suite built with **React 19 + TypeScript + Vite (Frontend)**, **Express.js + Node.js (Backend)**, **Neon PostgreSQL + Drizzle ORM (Database)**, and **Firebase Auth + HMAC Session Cookies**.
 
 ---
 
-## 🚀 Quick Start (Local Development)
+## Core Platform Capabilities
 
-### 1. Install Dependencies
+- **Public Corporate Website & Engineering Portals:** Services & divisions, construction & infrastructure portfolio, insights & technical blog, BOQ budget estimator (FCFA / XAF), 2026 Cameroon Cost Guide, formal quotation & consultation booking desks, procurement tenders, vendor onboarding, legal governance policies, SEO feeds (`/sitemap.xml`, `/robots.txt`, `/ads.txt`, `/llms.txt`, `/ai-catalog.json`), and PWA support.
+- **Enterprise Admin & Operations Command Center:** Role-gated administration supporting CMS page builder, news/blog/service/project publishing, ERP client/project/invoice management, BOQ & quantity surveying, site daily logs, payment certificates, inventory, HR/staff key governance, CRM & broadcast dispatches, digital bookstore marketplace, and security audit telemetry.
+- **Client Construction & Digital Portal:** Dedicated client login (`scrypt` hashed credentials + signed `HttpOnly` session cookies), project milestone tracking, photo galleries, invoice downloads, and quotation requests.
+- **200 GB Hybrid Media Library:** Tiered upload & delivery architecture combining Cloudinary, Supabase Storage (TUS), and MADECC-owned persistent storage (`storage-server/madecc-storage-server.ts`) under a server-enforced 200 GB library quota.
+- **Multi-Platform Hosting Support:** Configured out of the box for Netlify (`netlify.toml`, `netlify/functions/api.ts`), Vercel (`vercel.json`, `api/index.ts`), cPanel/VPS Node.js (`server.ts` / `dist/server.cjs`), and static shared hosts paired with an external Node.js API bridge.
+
+---
+
+## Technology Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| Frontend | React 19, TypeScript, Vite 6, Tailwind CSS 4, Lucide Icons, TipTap Editor |
+| Backend | Node.js >= 22, Express 4, Multer, Nodemailer, Cookie-Parser, Serverless-HTTP |
+| Database | PostgreSQL (Neon / Supabase / Standard PG) via Drizzle ORM (`drizzle-kit`) |
+| Authentication | Firebase Authentication (Google & Email/Password), Server `auth_sessions`, Signed Client Portal Cookies, `ADMIN_ACCESS_KEY` |
+| AI Features | Google Gemini via `@google/genai` (server-side proxy routes under `/api/*`) |
+| Media & Docs | Cloudinary, Supabase Storage (`@supabase/supabase-js`), `storage-server/`, Sharp, jsPDF, DOCX, XLSX |
+
+---
+
+## Quick Start (Local Development in Visual Studio Code)
+
 ```bash
+# 1. Install dependencies
 npm install
-```
 
-### 2. Configure Environment Variables
-Copy the `.env.example` file to `.env` and fill in your credentials:
-```bash
+# 2. Copy environment template and configure secrets
 cp .env.example .env
-```
-*Make sure to configure your `DATABASE_URL` (PostgreSQL), `GEMINI_API_KEY` (AI Assistant), and SMTP credentials.*
 
-### 3. Synchronize Database Schema
-Synchronize the Drizzle ORM schemas with your PostgreSQL database:
-```bash
+# 3. Synchronize PostgreSQL tables with Drizzle schema
 npm run db:push
-```
 
-### 4. Seed Initial Data
-Seed standard blog posts, banners, services, and categories:
-```bash
+# 4. Seed baseline records (non-destructive)
 npm run db:seed
-```
 
-### 5. Run Development Server
-Start the Express server and Vite frontend compiler concurrently:
-```bash
+# 5. Start full-stack Express + Vite server on port 3000
 npm run dev
 ```
-Open your browser at [http://localhost:3000](http://localhost:3000).
+
+Visit `http://localhost:3000` in your browser.
 
 ---
 
-## 📦 Deploying to GitHub
+## Documentation Index
 
-To prepare this repository and push it to your GitHub account:
-
-1. **Initialize Git Repository:**
-   ```bash
-   git init
-   ```
-2. **Add Files to Staging:**
-   ```bash
-   git add .
-   ```
-3. **Commit Changes:**
-   ```bash
-   git commit -m "Initial commit: prepared 100% full-stack app for Netlify"
-   ```
-4. **Create a Repository on GitHub** and link it to your local git:
-   ```bash
-   git remote add origin https://github.com/your-username/your-repo-name.git
-   git branch -M main
-   ```
-5. **Push Code to GitHub:**
-   ```bash
-   git push -u origin main
-   ```
+| Document | Purpose |
+| :--- | :--- |
+| [`INSTALLATION.md`](./INSTALLATION.md) | Complete local setup prerequisites, PostgreSQL initialization, and first-run checklist |
+| [`DEVELOPMENT.md`](./DEVELOPMENT.md) | Repository layout, VS Code workflow, npm scripts, coding conventions, and testing |
+| [`DATABASE.md`](./DATABASE.md) | PostgreSQL + Drizzle ORM schema domains, migrations, safe seeding, and backup discipline |
+| [`ENVIRONMENT.md`](./ENVIRONMENT.md) | Full reference for server secrets, client `VITE_*` variables, SMTP, Storage, and Firebase settings |
+| [`MEDIA-MANAGEMENT.md`](./MEDIA-MANAGEMENT.md) | 200 GB MADECC storage architecture, supported file types, URL resolution, and health checks |
+| [`DEPLOYMENT.md`](./DEPLOYMENT.md) | Step-by-step **VS Code PowerShell GitHub push/update guide**, plus Netlify, Vercel, cPanel, and InfinityFree hosting |
+| [`SECURITY.md`](./SECURITY.md) | Authentication boundaries, CSRF, XSS/HTML sanitization, SSRF guards, password hashing, and production hardening |
+| [`TROUBLESHOOTING.md`](./TROUBLESHOOTING.md) | Diagnostics and fixes for port 3000, DB connections, OAuth domains, uploads, and deployment errors |
+| [`docs/DEPLOYMENT_MATRIX.md`](./docs/DEPLOYMENT_MATRIX.md) | Platform compatibility matrix and media parity rules |
 
 ---
 
-## ⚡ 100% Netlify Serverless Deployment (No Render Needed!)
-
-This project is pre-configured to build the frontend and bundle the backend Express server as a Netlify Serverless Function automatically.
-
-### How it works:
-1. **Frontend Compilation:** Netlify runs `npm run build` to compile the Vite React app to static files in `dist/`.
-2. **Backend Serverless Wrapping:** Netlify discovers `/netlify/functions/api.ts`, which uses `serverless-http` to wrap our Express app.
-3. **Seamless Routing (`netlify.toml`):**
-   - All `/api/*` traffic is routed internally directly to the Serverless Function.
-   - All other routes fallback to `index.html` to support React Router SPA paths seamlessly, avoiding any `404 Not Found` errors on page refresh.
-
-### Step-by-Step Deployment:
-1. Go to your [Netlify Dashboard](https://netlify.com) and click **Add new site** -> **Import from GitHub**.
-2. Select your repository.
-3. Netlify will auto-detect the configuration settings from our pre-defined `netlify.toml`:
-   - **Build Command:** `npm run build`
-   - **Publish Directory:** `dist`
-   - **Functions Directory:** `netlify/functions`
-4. Under **Site Configuration** -> **Environment Variables**, click **Add Variable** and input:
-   - `DATABASE_URL`: Your PostgreSQL (Neon/Supabase/ElephantSQL) database connection string.
-   - `GEMINI_API_KEY`: Your Google Gemini API key.
-   - `SMTP_USER` / `SMTP_PASS` / `SMTP_HOST` / `SMTP_PORT`: (Optional, for automatic email dispatch).
-5. Click **Deploy**. Your 100% Netlify-hosted full-stack app is live!
-
----
-
-## 🛠️ Project Scripts Reference
+## Key NPM Scripts
 
 | Command | Action |
 | :--- | :--- |
-| `npm run dev` | Starts development server on port `3000` (Direct execution of `server.ts` via `tsx`) |
-| `npm run build` | Compiles static frontend files and bundles the Express server to `dist/server.cjs` |
-| `npm run start` | Runs the bundled production Express server from `dist/server.cjs` |
-| `npm run db:push` | Pushes local database schemas to the remote database |
-| `npm run db:seed` | Seeds the remote/local database with starter content |
-| `npm run lint` | Runs TypeScript type verification checking for any build-time errors |
+| `npm run dev` | Runs `tsx server.ts` (Express backend + Vite middleware on port `3000`) |
+| `npm run build` | Builds frontend (`dist/`) and bundles production Express server (`dist/server.cjs`) |
+| `npm start` | Starts the compiled production server (`node dist/server.cjs`) |
+| `npm run lint` | Runs `tsc --noEmit` across client and server TypeScript |
+| `npm run db:push` | Pushes Drizzle schema definitions (`src/db/schema.ts`) to `DATABASE_URL` |
+| `npm run db:seed` | Seeds baseline CMS/corporate records via `src/db/runSeed.ts` |

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { exportFaqsPDF } from '../lib/exportEngine.ts';
 import { useCmsPage } from '../lib/useCmsPage.ts';
+import { useCmsSyncListener } from '../lib/cmsSync.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { CmsCustomSections } from './cms/CmsCustomSections.tsx';
 
@@ -241,9 +242,8 @@ export const FAQ: React.FC<FAQProps> = ({ onNavigateToTab }) => {
     }
   ];
 
-  useEffect(() => {
-    // 1. Fetch from server API
-    fetch('/api/public/faqs')
+  const fetchPublicFaqs = () => {
+    fetch('/api/public/faqs', { cache: 'no-store' })
       .then(res => res.json())
       .then(data => {
         if (data.success && Array.isArray(data.faqs) && data.faqs.length > 0) {
@@ -278,8 +278,18 @@ export const FAQ: React.FC<FAQProps> = ({ onNavigateToTab }) => {
         loadFallbackFaqs();
         setLoading(false);
       });
+  };
 
-    // 2. Inject FAQPage JSON-LD Structured Data into DOM Head
+  useEffect(() => {
+    fetchPublicFaqs();
+  }, []);
+
+  useCmsSyncListener(['faqs', 'pages'], () => {
+    fetchPublicFaqs();
+  });
+
+  // 2. Inject FAQPage JSON-LD Structured Data into DOM Head
+  useEffect(() => {
     const schemaScript = document.createElement('script');
     schemaScript.type = 'application/ld+json';
     schemaScript.id = 'faqpage-schema';

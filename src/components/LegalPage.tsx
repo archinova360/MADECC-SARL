@@ -28,6 +28,7 @@ import {
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { usePublicCorporateData } from './CorporatePublicOverview.tsx';
 import { sanitizeCmsHtml } from '../lib/sanitizeHtml.ts';
+import { useCmsSyncListener } from '../lib/cmsSync.ts';
 
 export type LegalDocRouteType =
   | 'terms'
@@ -66,26 +67,31 @@ export default function LegalPage({ type, setCurrentTab }: LegalPageProps) {
   const [cmsDoc, setCmsDoc] = useState<any | null>(null);
   const [cmsLoaded, setCmsLoaded] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    setCmsDoc(null);
+  const fetchLegalDoc = () => {
     setCmsLoaded(false);
-    fetch(`/api/cms/legal/${encodeURIComponent(type)}?mode=live`)
+    fetch(`/api/cms/legal/${encodeURIComponent(type)}?mode=live`, { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!active) return;
         if (data?.success && data.published && data.document) {
           setCmsDoc(data.document);
+        } else if (data?.unpublished) {
+          setCmsDoc(null);
         }
         setCmsLoaded(true);
       })
       .catch(() => {
-        if (active) setCmsLoaded(true);
+        setCmsLoaded(true);
       });
-    return () => {
-      active = false;
-    };
+  };
+
+  useEffect(() => {
+    setCmsDoc(null);
+    fetchLegalDoc();
   }, [type]);
+
+  useCmsSyncListener(['legal', 'pages'], () => {
+    fetchLegalDoc();
+  });
 
   const handleCopyPageUrl = () => {
     if (typeof window !== 'undefined') {
@@ -102,7 +108,7 @@ export default function LegalPage({ type, setCurrentTab }: LegalPageProps) {
   };
 
   const companyName = corporateProfile?.companyName || settings?.siteName || 'MADECC Group';
-  const siteUrl = 'https://madeccgroup.online';
+  const siteUrl = (typeof window !== 'undefined' ? window.location.origin : '') || 'https://madeccgroup.online';
   const officeAddress = corporateProfile?.displayLocation || 'Yaoundé, Centre Region, Republic of Cameroon';
   const primaryEmail = settings?.email || 'kreboya603@gmail.com';
   const secondaryEmail = settings?.secondaryEmail || 'Infomadeccconstruction@gmail.com';
@@ -270,7 +276,7 @@ export default function LegalPage({ type, setCurrentTab }: LegalPageProps) {
                 : type === 'privacy'
                 ? 'GDPR / Law No. 2010/012 / Google AdSense Compliant'
                 : type === 'safety'
-                ? 'ISO 45001:2018 & ISO 14001:2015 Compliant'
+                ? 'OHSE & Environmental Policy Aligned (Cameroon Law No. 92/007)'
                 : 'MADECC Governance Framework'}
             </span>
           </div>
@@ -737,7 +743,7 @@ export default function LegalPage({ type, setCurrentTab }: LegalPageProps) {
           {type === 'safety' && (
             <>
               <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 leading-relaxed">
-                <strong>Executive Zero-Harm Charter:</strong> At {companyName}, the health, safety, and physical well-being of our engineers, construction artisans, subcontractors, clients, and host communities take absolute precedence over commercial milestones. We operate an uncompromising Zero-Harm policy in rigorous adherence to <strong>ISO 45001:2018 (Occupational Health &amp; Safety)</strong>, <strong>ISO 14001:2015 (Environmental Management)</strong>, and the <strong>Republic of Cameroon Labour Code (Law No. 92/007)</strong>.
+                <strong>Executive Zero-Harm Charter:</strong> At {companyName}, the health, safety, and physical well-being of our engineers, construction artisans, subcontractors, clients, and host communities take absolute precedence over commercial milestones. We operate a strict Zero-Harm policy in accordance with the <strong>Republic of Cameroon Labour Code (Law No. 92/007)</strong> and workplace safety and environmental management practices aligned with <strong>ISO 45001</strong> and <strong>ISO 14001</strong> frameworks.
               </div>
 
               {/* 01 */}

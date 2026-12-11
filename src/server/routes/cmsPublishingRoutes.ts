@@ -36,11 +36,12 @@ import {
   analyzeHumanContentEditorial,
 } from '../cmsSanitizer.ts';
 import { eq, desc, and, lte, gte, or, isNull, sql } from 'drizzle-orm';
-import { isSafePublicHttpsMediaUrl } from '../storageService.ts';
+import { isSafeProjectPublicAssetUrl, isSafePublicHttpsMediaUrl } from '../storageService.ts';
 import { ALL_PUBLIC_PAGE_TEMPLATES } from '../cmsDefaultPages.ts';
+import { resolveSafePublicOrigin } from '../corsOrigins.ts';
 
 const ADMIN_SMTP_USER = process.env.SMTP_USER || process.env.ADMIN_EMAIL || 'kreboya603@gmail.com';
-const CANONICAL_ORIGIN = 'https://madeccgroup.online';
+const CANONICAL_ORIGIN = resolveSafePublicOrigin();
 
 let lastScheduleSweepAt = 0;
 
@@ -916,26 +917,41 @@ export function setupCmsPublishingRoutes(app: express.Express) {
       if (existing.length === 0) return res.status(404).json({ error: 'Media asset not found.' });
       const oldUrl = existing[0].fileUrl;
 
+      const trimmedNewUrl = String(newFileUrl).trim();
       const nextProvider =
         storageProvider ||
-        (String(newFileUrl).includes('res.cloudinary.com')
+        (trimmedNewUrl.includes('res.cloudinary.com')
           ? 'cloudinary'
-          : String(newFileUrl).includes('.supabase.co')
+          : trimmedNewUrl.includes('.supabase.co')
             ? 'supabase'
-            : String(newFileUrl).startsWith('/uploads/')
+            : trimmedNewUrl.startsWith('/uploads/')
               ? 'local'
-              : 'external_https');
+              : isSafeProjectPublicAssetUrl(trimmedNewUrl)
+                ? 'project_public'
+                : 'external_https');
+      const nextTier =
+        nextProvider === 'project_public'
+          ? 'project_public'
+          : nextProvider === 'local'
+            ? 'madecc_library'
+            : existing[0].storageTier;
 
       const updated = await db
         .update(mediaLibrary)
         .set({
-          fileUrl: String(newFileUrl).trim(),
+          fileUrl: trimmedNewUrl,
           filename: filename || existing[0].filename,
           mimeType: mimeType || existing[0].mimeType,
           fileSize: fileSize !== undefined ? Number(fileSize) : existing[0].fileSize,
           dimensions: dimensions || existing[0].dimensions,
           storageProvider: nextProvider,
-          publicId: publicId !== undefined ? publicId : existing[0].publicId,
+          storageTier: nextTier,
+          publicId:
+            publicId !== undefined
+              ? publicId
+              : nextProvider === 'project_public'
+                ? `project_public:${trimmedNewUrl}`
+                : existing[0].publicId,
           updatedAt: new Date(),
         })
         .where(eq(mediaLibrary.id, id))

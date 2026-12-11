@@ -529,6 +529,10 @@ export function classifyMediaProvider(
   const serverUrl = String(process.env.MADECC_STORAGE_SERVER_URL || '').trim().toLowerCase().replace(/\/+$/, '');
   const publicBase = String(process.env.MADECC_STORAGE_PUBLIC_BASE_URL || '').trim().toLowerCase().replace(/\/+$/, '');
 
+  if (prov === 'project_public' || tier === 'project_public') {
+    return 'external_url';
+  }
+
   if (
     tier === 'madecc_library' ||
     prov === 'madecc_library' ||

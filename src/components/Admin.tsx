@@ -10,6 +10,7 @@ import {
   logoutUser
 } from '../lib/firebase.ts';
 import { getCsrfHeaders } from '../lib/csrf.ts';
+import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 import {
   uploadMediaAssetDirect,
   SAFE_ADMIN_ALL_ACCEPT,
@@ -403,7 +404,9 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
   const [blogCategory, setBlogCategory] = useState('');
 
   // Shared Admin Media Library Picker target
-  const [showAdminMediaPicker, setShowAdminMediaPicker] = useState<null | 'projImage' | 'projGallery' | 'blogImage'>(null);
+  const [showAdminMediaPicker, setShowAdminMediaPicker] = useState<
+    null | 'projImage' | 'projGallery' | 'blogImage' | 'bannerImage' | 'bannerVideo' | 'docUrl' | 'galImage' | 'galVideo' | 'teamImage'
+  >(null);
 
   // Shared file upload state
   const [uploadingFile, setUploadingFile] = useState<boolean>(false);
@@ -529,15 +532,24 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     if (!dbUser || (dbUser.role !== 'admin' && dbUser.role !== 'staff')) return;
     setLoadingData(true);
     try {
-      const token = await getAuthToken();
-      if (!token) return;
+      const token = await getAuthToken().catch(() => null);
+      const headers: Record<string, string> = {};
+      if (token && token !== 'null' && token !== 'undefined') {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
 
-      const headers = { 'Authorization': `Bearer ${token}` };
-
-      const safeFetch = async (url: string, options?: any, retries = 2) => {
+      const safeFetch = async (url: string, options?: RequestInit, retries = 2) => {
         for (let attempt = 0; attempt <= retries; attempt++) {
           try {
-            const res = await fetch(url, options);
+            const res = await fetch(url, {
+              ...options,
+              credentials: 'include',
+              cache: 'no-store',
+              headers: {
+                ...headers,
+                ...((options?.headers as Record<string, string>) || {})
+              }
+            });
             if (res.ok) return res;
             if (attempt < retries && (res.status === 502 || res.status === 503 || res.status === 504)) {
               await new Promise(r => setTimeout(r, 300));
@@ -818,11 +830,16 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
 
     const checkBackupStatus = async () => {
       try {
-        const token = await getAuthToken();
-        if (!token) return;
+        const token = await getAuthToken().catch(() => null);
+        const headers: Record<string, string> = {};
+        if (token && token !== 'null' && token !== 'undefined') {
+          headers['Authorization'] = `Bearer ${token}`;
+        }
 
         const res = await fetch('/api/backup-status', {
-          headers: { 'Authorization': `Bearer ${token}` }
+          credentials: 'include',
+          cache: 'no-store',
+          headers
         });
         if (res.ok) {
           const data = await res.json();
@@ -859,11 +876,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     }
 
     try {
-      const token = await getAuthToken();
-      const headers = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      };
+      const headers = await getAuthHeaders();
 
       const payload = {
         name: teamName,
@@ -877,12 +890,14 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       if (teamEditId) {
         response = await fetch(`/api/team/${teamEditId}`, {
           method: 'PUT',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload),
         });
       } else {
         response = await fetch('/api/team', {
           method: 'POST',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload),
         });
@@ -898,9 +913,10 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         setTeamSpecialization('');
         setTeamImage('');
         setTeamEmail('');
+        notifyCmsContentUpdated('team');
         fetchAdminData();
       } else {
-        const errData = await response.json();
+        const errData = await response.json().catch(() => ({}));
         showToast(errData.error || 'Failed to save team member.', 'error');
       }
     } catch (err: any) {
@@ -911,15 +927,15 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
   const handleDeleteTeamMember = async (id: number) => {
     if (!safeConfirm('Are you sure you want to delete this team member?')) return;
     try {
-      const token = await getAuthToken();
+      const headers = await getAuthHeaders();
       const response = await fetch(`/api/team/${id}`, {
         method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
+        credentials: 'include',
+        headers
       });
       if (response.ok) {
         showToast('Team member deleted successfully.', 'success');
+        notifyCmsContentUpdated('team');
         fetchAdminData();
       } else {
         showToast('Failed to delete team member.', 'error');
@@ -1346,11 +1362,15 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     );
   }
 
-  // Helper headers with auth token
+  // Helper headers with auth token + CSRF
   const getAuthHeaders = async () => {
-    const token = await getAuthToken();
+    const [token, csrf] = await Promise.all([
+      getAuthToken().catch(() => null),
+      getCsrfHeaders().catch(() => ({}))
+    ]);
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      ...csrf
     };
     if (token && token !== 'null' && token !== 'undefined') {
       headers['Authorization'] = `Bearer ${token}`;
@@ -1387,6 +1407,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         // Edit existing project
         response = await fetch(`/api/projects/${projEditId}`, {
           method: 'PUT',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload)
         });
@@ -1394,6 +1415,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         // Create new project
         response = await fetch('/api/projects', {
           method: 'POST',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload)
         });
@@ -1403,6 +1425,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         showToast(projEditId ? 'Project updated successfully!' : 'New project created successfully!', 'success');
         setShowProjModal(false);
         resetProjForm();
+        notifyCmsContentUpdated('projects');
         fetchAdminData();
       } else {
         const errData = await response.json().catch(() => ({}));
@@ -1441,10 +1464,12 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/projects/${id}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
         showToast('Project deleted successfully.', 'success');
+        notifyCmsContentUpdated('projects');
         fetchAdminData();
       } else {
         showToast('Failed to delete project.', 'error');
@@ -1480,7 +1505,12 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
   // ==========================================
   const fetchMilestonesForSelectedProject = async (projId: number) => {
     try {
-      const res = await fetch(`/api/projects/${projId}`);
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/projects/${projId}`, {
+        credentials: 'include',
+        cache: 'no-store',
+        headers
+      });
       if (res.ok) {
         const data = await res.json();
         setSelectedProjectForMilestones(data);
@@ -1499,6 +1529,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/projects/${selectedProjectForMilestones.id}/progress`, {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           milestoneName: newMilestoneName,
@@ -1513,6 +1544,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         setNewMilestoneDesc('');
         setNewMilestonePercent(0);
         setNewMilestoneStatus('pending');
+        notifyCmsContentUpdated('projects');
         fetchMilestonesForSelectedProject(selectedProjectForMilestones.id);
       }
     } catch (err) {
@@ -1526,6 +1558,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/projects/progress/${progressId}`, {
         method: 'PUT',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           milestoneName: name,
@@ -1535,6 +1568,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         })
       });
       if (response.ok) {
+        notifyCmsContentUpdated('projects');
         fetchMilestonesForSelectedProject(selectedProjectForMilestones.id);
       }
     } catch (err) {
@@ -1549,9 +1583,11 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/projects/progress/${progressId}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
+        notifyCmsContentUpdated('projects');
         fetchMilestonesForSelectedProject(selectedProjectForMilestones.id);
       }
     } catch (err) {
@@ -1567,10 +1603,14 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/reviews/${reviewId}/approve`, {
         method: 'PUT',
+        credentials: 'include',
         headers,
         body: JSON.stringify({ approved: !currentApprovedState })
       });
-      if (response.ok) fetchAdminData();
+      if (response.ok) {
+        notifyCmsContentUpdated('reviews');
+        fetchAdminData();
+      }
     } catch (err) {
       console.error(err);
     }
@@ -1582,9 +1622,13 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/reviews/${reviewId}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
-      if (response.ok) fetchAdminData();
+      if (response.ok) {
+        notifyCmsContentUpdated('reviews');
+        fetchAdminData();
+      }
     } catch (err) {
       console.error(err);
     }
@@ -1642,6 +1686,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
 
       const response = await fetch(url, {
         method,
+        credentials: 'include',
         headers,
         body: JSON.stringify(payload)
       });
@@ -1650,6 +1695,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         showToast(blogEditId ? 'Insight post updated successfully!' : 'Insight post published successfully!', 'success');
         setShowBlogModal(false);
         resetBlogForm();
+        notifyCmsContentUpdated('blogs');
         fetchAdminData();
       } else {
         const errData = await response.json().catch(() => ({}));
@@ -1667,10 +1713,12 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/blogs/${blogId}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
         showToast('Insight post deleted successfully.', 'success');
+        notifyCmsContentUpdated('blogs');
         fetchAdminData();
       } else {
         showToast('Failed to delete insight post.', 'error');
@@ -1689,6 +1737,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/appointments/${apptId}`, {
         method: 'PUT',
+        credentials: 'include',
         headers,
         body: JSON.stringify({ status: targetStatus })
       });
@@ -1711,6 +1760,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/appointments/${apptId}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
@@ -1734,6 +1784,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/contacts/${msgId}`, {
         method: 'PUT',
+        credentials: 'include',
         headers,
         body: JSON.stringify({ status: targetStatus })
       });
@@ -1756,6 +1807,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/contacts/${msgId}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
@@ -1816,12 +1868,14 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       if (bannerEditId) {
         response = await fetch(`/api/banners/${bannerEditId}`, {
           method: 'PUT',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload)
         });
       } else {
         response = await fetch('/api/banners', {
           method: 'POST',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload)
         });
@@ -1831,6 +1885,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         showToast(bannerEditId ? 'Banner updated successfully!' : 'Banner slide published successfully!', 'success');
         setShowBannerModal(false);
         resetBannerForm();
+        notifyCmsContentUpdated('banners');
         fetchAdminData();
       } else {
         const errData = await response.json().catch(() => ({}));
@@ -1847,10 +1902,12 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/banners/${bannerId}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
         showToast('Banner deleted successfully!', 'success');
+        notifyCmsContentUpdated('banners');
         fetchAdminData();
       } else {
         showToast('Failed to delete banner slide.', 'error');
@@ -1866,6 +1923,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch('/api/banners', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           title: `${b.title} (Copy)`,
@@ -1878,6 +1936,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       });
       if (response.ok) {
         showToast('Banner slide duplicated successfully!', 'success');
+        notifyCmsContentUpdated('banners');
         fetchAdminData();
       } else {
         const errData = await response.json().catch(() => ({}));
@@ -1916,6 +1975,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch('/api/documents', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           title: `${doc.title} (Copy)`,
@@ -1926,6 +1986,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       });
       if (response.ok) {
         showToast('Document duplicated successfully!', 'success');
+        notifyCmsContentUpdated('documents');
         fetchAdminData();
       } else {
         const errData = await response.json().catch(() => ({}));
@@ -1952,12 +2013,14 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       if (docEditId) {
         response = await fetch(`/api/documents/${docEditId}`, {
           method: 'PUT',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload)
         });
       } else {
         response = await fetch('/api/documents', {
           method: 'POST',
+          credentials: 'include',
           headers,
           body: JSON.stringify(payload)
         });
@@ -1967,6 +2030,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         showToast(docEditId ? 'Document updated successfully!' : 'Document uploaded successfully!', 'success');
         setShowDocModal(false);
         resetDocForm();
+        notifyCmsContentUpdated('documents');
         fetchAdminData();
       } else {
         const errData = await response.json().catch(() => ({}));
@@ -1984,10 +2048,12 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/documents/${docId}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
         showToast('Document deleted successfully.', 'success');
+        notifyCmsContentUpdated('documents');
         fetchAdminData();
       } else {
         showToast('Failed to delete document.', 'error');
@@ -2038,6 +2104,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
 
       const response = await fetch(url, {
         method,
+        credentials: 'include',
         headers,
         body: JSON.stringify(body)
       });
@@ -2045,6 +2112,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         showToast(galEditId ? 'Portfolio media update saved successfully!' : 'Portfolio update published successfully!', 'success');
         setShowGalModal(false);
         resetGalForm();
+        notifyCmsContentUpdated('gallery');
         fetchAdminData();
       } else {
         const errData = await response.json().catch(() => ({}));
@@ -2075,10 +2143,12 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const headers = await getAuthHeaders();
       const response = await fetch(`/api/gallery/${itemId}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
         showToast('Gallery item deleted successfully.', 'success');
+        notifyCmsContentUpdated('gallery');
         fetchAdminData();
       } else {
         showToast('Failed to delete gallery item.', 'error');
@@ -2098,6 +2168,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         
       const response = await fetch(url, {
         method: 'POST',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
@@ -2120,6 +2191,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
       const url = type === 'contract' ? `/api/contracts/${id}` : `/api/receipts/${id}`;
       const response = await fetch(url, {
         method: 'DELETE',
+        credentials: 'include',
         headers
       });
       if (response.ok) {
@@ -4267,10 +4339,10 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                         </div>
                         <div className="flex gap-2">
                           <input
-                            type="url"
+                            type="text"
                             value={projGalleryInput}
                             onChange={e => setProjGalleryInput(e.target.value)}
-                            placeholder="Paste extra gallery image URL..."
+                            placeholder="Paste extra gallery image URL or /assets/ path..."
                             className="flex-1 bg-slate-900 border border-slate-800 rounded py-1.5 px-3 text-white text-xs outline-none"
                           />
                           <button
@@ -5155,16 +5227,23 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                               >
                                 Upload File
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowAdminMediaPicker('bannerImage')}
+                                className="text-[10px] px-2.5 py-1 rounded-md font-bold uppercase bg-slate-800 text-amber-400 hover:bg-slate-700"
+                              >
+                                Library
+                              </button>
                             </div>
                           </div>
 
                           {bannerImageMode === 'url' ? (
                             <input
-                              type="url"
+                              type="text"
                               className="w-full bg-slate-955 border border-slate-800 rounded-lg py-2.5 px-3.5 text-white outline-none focus:border-amber-500/50 transition-colors text-xs font-mono"
                               value={bannerImage}
                               onChange={(e) => setBannerImage(e.target.value)}
-                              placeholder="e.g. https://kommodo.ai/i/6ZLVxXDvCisVwiX1fEej"
+                              placeholder="https://... or /images/... or /assets/..."
                               required
                             />
                           ) : (
@@ -5228,17 +5307,24 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                               >
                                 Upload File
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowAdminMediaPicker('bannerVideo')}
+                                className="text-[10px] px-2.5 py-1 rounded-md font-bold uppercase bg-slate-800 text-amber-400 hover:bg-slate-700"
+                              >
+                                Library
+                              </button>
                             </div>
                           </div>
 
                           {bannerVideoMode === 'url' ? (
                             <div className="space-y-3">
                               <input
-                                type="url"
+                                type="text"
                                 className="w-full bg-slate-955 border border-slate-800 rounded-lg py-2.5 px-3.5 text-white outline-none focus:border-amber-500/50 transition-colors text-xs font-mono"
                                 value={bannerVideoUrl}
                                 onChange={(e) => setBannerVideoUrl(e.target.value)}
-                                placeholder="YouTube Video URL (e.g. https://youtu.be/EJMGG_f2Ejs)"
+                                placeholder="YouTube / MP4 URL or /assets/ path"
                               />
                               
                               {bannerVideoUrl && (() => {
@@ -5483,16 +5569,23 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                           >
                             Upload File
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminMediaPicker('docUrl')}
+                            className="text-[10px] px-2 py-0.5 rounded font-bold uppercase bg-slate-800 text-amber-400 hover:bg-slate-700"
+                          >
+                            Library
+                          </button>
                         </div>
                       </div>
 
                       {docUploadMode === 'url' ? (
                         <input
-                          type="url"
+                          type="text"
                           className="w-full bg-slate-955 border border-slate-800 rounded py-2 px-3 text-white outline-none"
                           value={docUrl}
                           onChange={(e) => setDocUrl(e.target.value)}
-                          placeholder="https://..."
+                          placeholder="https://... or /assets/..."
                           required
                         />
                       ) : (
@@ -5735,6 +5828,13 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                           >
                             Upload File
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminMediaPicker('galImage')}
+                            className="text-[10px] px-2.5 py-0.5 rounded font-bold uppercase bg-slate-800 text-amber-400 hover:bg-slate-700 cursor-pointer"
+                          >
+                            Library
+                          </button>
                         </div>
                       </div>
 
@@ -5795,6 +5895,13 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                             }`}
                           >
                             Upload MP4
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminMediaPicker('galVideo')}
+                            className="text-[9px] px-2.5 py-0.5 rounded font-bold uppercase bg-slate-800 text-amber-400 hover:bg-slate-700 cursor-pointer"
+                          >
+                            Library
                           </button>
                         </div>
                       </div>
@@ -6146,6 +6253,13 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                             className={`py-1 px-2.5 rounded text-[10px] font-bold cursor-pointer ${teamImageMode === 'upload' ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'text-slate-400'}`}
                           >
                             Upload File
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminMediaPicker('teamImage')}
+                            className="py-1 px-2.5 rounded text-[10px] font-bold cursor-pointer bg-slate-800 text-amber-400 hover:bg-slate-700"
+                          >
+                            Library
                           </button>
                         </div>
                       </div>
@@ -7302,16 +7416,42 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
             <div className="flex-1 overflow-y-auto p-4">
               <CmsMediaLibrary
                 isPickerMode={true}
-                filterType="image"
+                filterType={
+                  showAdminMediaPicker === 'bannerVideo' || showAdminMediaPicker === 'galVideo'
+                    ? 'video'
+                    : showAdminMediaPicker === 'docUrl'
+                      ? 'document'
+                      : 'image'
+                }
                 onSelectMedia={media => {
                   if (showAdminMediaPicker === 'projImage') {
                     setProjImage(media.fileUrl);
+                    setProjImageMode('url');
                     if (media.altText) setProjImageAlt(media.altText);
                   } else if (showAdminMediaPicker === 'projGallery') {
                     setProjGalleryImages(prev => [...prev, media.fileUrl]);
                   } else if (showAdminMediaPicker === 'blogImage') {
                     setBlogImage(media.fileUrl);
+                    setBlogImageMode('url');
                     if (media.altText) setBlogImageAlt(media.altText);
+                  } else if (showAdminMediaPicker === 'bannerImage') {
+                    setBannerImage(media.fileUrl);
+                    setBannerImageMode('url');
+                  } else if (showAdminMediaPicker === 'bannerVideo') {
+                    setBannerVideoUrl(media.fileUrl);
+                    setBannerVideoMode('url');
+                  } else if (showAdminMediaPicker === 'docUrl') {
+                    setDocUrl(media.fileUrl);
+                    setDocUploadMode('url');
+                  } else if (showAdminMediaPicker === 'galImage') {
+                    setGalImage(media.fileUrl);
+                    setGalImageMode('url');
+                  } else if (showAdminMediaPicker === 'galVideo') {
+                    setGalVideoUrl(media.fileUrl);
+                    setGalVideoMode('url');
+                  } else if (showAdminMediaPicker === 'teamImage') {
+                    setTeamImage(media.fileUrl);
+                    setTeamImageMode('url');
                   }
                   setShowAdminMediaPicker(null);
                   showToast(`Selected "${media.title}" from Media Library.`, 'success');

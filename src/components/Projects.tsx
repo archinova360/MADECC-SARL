@@ -27,6 +27,7 @@ import { ProjectListSkeleton } from './Skeleton.tsx';
 import { FadeIn, StaggerContainer, StaggerItem, InteractiveCard } from './MotionReveal.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
 import { CmsCustomSections } from './cms/CmsCustomSections.tsx';
+import { useCmsSyncListener } from '../lib/cmsSync.ts';
 import { 
   PortfolioHero, 
   BeforeAfterGallery, 
@@ -62,29 +63,38 @@ export default function Projects({ selectedProjectId, setSelectedProjectId }: Pr
   const customSections = getCustomSections(['hero', 'projects', 'stats', 'gallery', 'timeline', 'testimonials', 'faq']);
   
   // Fetch full lists of projects, categories, and gallery items
-  useEffect(() => {
-    const fetchData = async () => {
-      setLoadingProjects(true);
-      try {
-        const [projRes, catRes, galRes] = await Promise.all([
-          fetch('/api/projects'),
-          fetch('/api/categories'),
-          fetch('/api/gallery')
-        ]);
-        if (projRes.ok) {
-          const allProj: Project[] = await projRes.json();
-          setProjects(allProj.filter((p) => p.publishStatus !== 'DRAFT' && p.publishStatus !== 'UNPUBLISHED'));
-        }
-        if (catRes.ok) setCategories(await catRes.json());
-        if (galRes.ok) setGalleryItems(await galRes.json());
-      } catch (err) {
-        console.error('Error fetching portfolio data:', err);
-      } finally {
-        setLoadingProjects(false);
+  const fetchData = async () => {
+    setLoadingProjects(true);
+    try {
+      const [projRes, catRes, galRes] = await Promise.all([
+        fetch('/api/projects', { cache: 'no-store' }),
+        fetch('/api/categories', { cache: 'no-store' }),
+        fetch('/api/gallery', { cache: 'no-store' })
+      ]);
+      if (projRes.ok) {
+        const allProj: Project[] = await projRes.json();
+        setProjects(
+          allProj.filter(
+            (p) => p.publishStatus !== 'DRAFT' && p.publishStatus !== 'UNPUBLISHED' && p.publishStatus !== 'ARCHIVED'
+          )
+        );
       }
-    };
+      if (catRes.ok) setCategories(await catRes.json());
+      if (galRes.ok) setGalleryItems(await galRes.json());
+    } catch (err) {
+      console.error('Error fetching portfolio data:', err);
+    } finally {
+      setLoadingProjects(false);
+    }
+  };
+
+  useEffect(() => {
     fetchData();
   }, []);
+
+  useCmsSyncListener(['projects', 'gallery', 'pages'], () => {
+    void fetchData();
+  });
 
   // Fetch individual project details (with milestones progress list!) when selectedProjectId updates
   useEffect(() => {

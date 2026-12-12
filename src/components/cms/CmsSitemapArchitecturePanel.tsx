@@ -119,13 +119,23 @@ export default function CmsSitemapArchitecturePanel() {
       <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-center gap-2">
         <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
         <span>
-          Security Enforcement Active: Private routes (<code>/admin</code>, <code>/api/</code>, <code>/login</code>) are permanently excluded from <code>sitemap.xml</code> and disallowed in <code>robots.txt</code>.
+          Security Enforcement Active: Private routes (<code>/admin</code>, <code>/api/</code>, <code>/login</code>, <code>/register</code>, <code>/client</code>, <code>/portal</code>, <code>/super-admin</code>, <code>/verify</code>) are permanently excluded from <code>sitemap.xml</code> and disallowed in <code>robots.txt</code>.
         </span>
       </div>
 
       {msg && (
-        <div className={`p-3 rounded-xl text-xs font-bold flex items-center gap-2 ${msg.type === 'success' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
-          <CheckCircle2 className="w-4 h-4" /> {msg.text}
+        <div className={`p-3 rounded-xl text-xs font-bold flex items-center justify-between gap-2 ${msg.type === 'success' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
+          <div className="flex items-center gap-2">
+            {msg.type === 'success' ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />} {msg.text}
+          </div>
+          {msg.type === 'error' && (
+            <button
+              onClick={loadAll}
+              className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 shrink-0"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -146,7 +156,11 @@ export default function CmsSitemapArchitecturePanel() {
             </thead>
             <tbody className="divide-y divide-slate-800">
               {routes.map((r) => {
-                const locked = r.isSystemRoute || r.path.startsWith('/admin') || r.path.startsWith('/api');
+                const normalizedPath = (r.path || '').toLowerCase();
+                const isPrivatePath = ['/admin', '/api', '/login', '/register', '/client', '/portal', '/super-admin', '/verify'].some(
+                  (prefix) => normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`)
+                );
+                const locked = r.isSystemRoute || isPrivatePath;
                 return (
                   <tr key={r.id} className="hover:bg-slate-800/30">
                     <td className="p-3 font-mono font-bold text-amber-400">
@@ -245,12 +259,12 @@ export default function CmsSitemapArchitecturePanel() {
         </div>
 
         <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <div className="flex gap-2 text-xs font-bold">
               {[
-                { id: 'sitemap', label: 'sitemap.xml' },
-                { id: 'robots', label: 'robots.txt' },
-                { id: 'llms', label: 'llms.txt' },
+                { id: 'sitemap', label: 'sitemap.xml', href: '/sitemap.xml' },
+                { id: 'robots', label: 'robots.txt', href: '/robots.txt' },
+                { id: 'llms', label: 'llms.txt', href: '/llms.txt' },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -261,11 +275,21 @@ export default function CmsSitemapArchitecturePanel() {
                 </button>
               ))}
             </div>
-            {routes.some((r) => r.robotsIndex === false && !r.isSystemRoute) && (
-              <span className="text-[11px] text-amber-400 flex items-center gap-1">
-                <AlertTriangle className="w-3.5 h-3.5" /> Some public routes marked noindex
-              </span>
-            )}
+            <div className="flex items-center gap-3">
+              {routes.some((r) => r.robotsIndex === false && !r.isSystemRoute) && (
+                <span className="text-[11px] text-amber-400 flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5" /> Some public routes marked noindex
+                </span>
+              )}
+              <a
+                href={activePreviewTab === 'sitemap' ? '/sitemap.xml' : activePreviewTab === 'robots' ? '/robots.txt' : '/llms.txt'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] font-mono text-sky-400 hover:underline"
+              >
+                Open Live /{activePreviewTab === 'sitemap' ? 'sitemap.xml' : activePreviewTab === 'robots' ? 'robots.txt' : 'llms.txt'} ↗
+              </a>
+            </div>
           </div>
 
           <pre className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-300 max-h-72 overflow-auto whitespace-pre-wrap">

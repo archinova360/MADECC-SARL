@@ -239,6 +239,20 @@ function AppContent({
   }, []);
 
   const [showFloatingWidgets, setShowFloatingWidgets] = useState(false);
+  const [toastBanner, setToastBanner] = useState<{
+    message: string;
+    type: 'success' | 'error' | 'info';
+  } | null>(null);
+
+  const showAppToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
+    setToastBanner({ message, type });
+  };
+
+  useEffect(() => {
+    if (!toastBanner) return;
+    const t = setTimeout(() => setToastBanner(null), 5500);
+    return () => clearTimeout(t);
+  }, [toastBanner]);
 
   useEffect(() => {
     let cancelled = false;
@@ -451,12 +465,14 @@ function AppContent({
         return (
           <ProjectBudgetCalculator 
             onNavigateToTab={handleNavigateWithState}
+            showToast={showAppToast}
           />
         );
       case 'construction-cost-guide':
         return (
           <ConstructionCostGuide 
             onNavigateToTab={handleNavigateWithState}
+            showToast={showAppToast}
           />
         );
       case 'walkthrough-guide':
@@ -838,6 +854,30 @@ function AppContent({
 
       {/* PWA Network Connectivity Indicator */}
       <OfflineIndicator />
+
+      {/* App-Level Toast Notification */}
+      {toastBanner && (
+        <div
+          role="status"
+          className={`fixed top-20 right-4 z-50 max-w-sm rounded-xl px-4 py-3 shadow-2xl border text-xs font-semibold flex items-start justify-between gap-3 ${
+            toastBanner.type === 'error'
+              ? 'bg-red-950/95 border-red-500/60 text-red-100'
+              : toastBanner.type === 'success'
+              ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-100'
+              : 'bg-slate-900/95 border-amber-500/50 text-slate-100'
+          }`}
+        >
+          <span>{toastBanner.message}</span>
+          <button
+            type="button"
+            onClick={() => setToastBanner(null)}
+            className="opacity-70 hover:opacity-100 font-bold"
+            aria-label="Close notification"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Global GDPR & Google AdSense Compliant Cookie Consent Banner (deferred past initial paint) */}
       {showFloatingWidgets && (

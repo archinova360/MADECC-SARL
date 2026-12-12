@@ -25,11 +25,13 @@ export default function CmsHumanReviewPanel({ initialSlug = 'home' }: CmsHumanRe
   const [activeReport, setActiveReport] = useState<CmsContentReviewReport | null>(null);
   const [customContentText, setCustomContentText] = useState('');
   const [reviewerNotes, setReviewerNotes] = useState('');
+  const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const loadAll = async () => {
+    setLoading(true);
     try {
       const [pRes, lRes, rRes] = await Promise.all([
         cmsFetch('/api/cms/pages/manage'),
@@ -47,6 +49,8 @@ export default function CmsHumanReviewPanel({ initialSlug = 'home' }: CmsHumanRe
       }
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'Failed to load review records' });
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -201,13 +205,26 @@ export default function CmsHumanReviewPanel({ initialSlug = 'home' }: CmsHumanRe
       </div>
 
       {/* Analysis Results */}
-      {activeReport ? (
+      {loading && !activeReport ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-10 text-center text-slate-400">
+          <RefreshCw className="w-6 h-6 animate-spin mx-auto text-amber-500 mb-2" />
+          <p className="text-xs font-mono uppercase tracking-wider">Loading Saved Review Reports from Neon DB...</p>
+        </div>
+      ) : activeReport ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-800">
               <div className="flex items-center gap-2">
                 <BookOpen className="w-4 h-4 text-amber-500" />
                 <h3 className="text-sm font-bold text-white">Editorial Report: {activeReport.targetType}/{activeReport.targetSlug}</h3>
+                {typeof activeReport.reportJson?.wordCount === 'number' && (
+                  <span className="text-[11px] font-mono text-slate-400">
+                    ({activeReport.reportJson.wordCount} words
+                    {typeof activeReport.reportJson.extractedSectionCount === 'number'
+                      ? ` • ${activeReport.reportJson.extractedSectionCount} active sections`
+                      : ''})
+                  </span>
+                )}
               </div>
               <span className={`px-2.5 py-0.5 rounded font-mono text-[10px] font-bold ${getStatusBadgeClass(activeReport.reviewStatus)}`}>
                 {activeReport.reviewStatus}
@@ -237,15 +254,15 @@ export default function CmsHumanReviewPanel({ initialSlug = 'home' }: CmsHumanRe
             {/* Fact-Check Verification Issues */}
             <div className="space-y-2">
               <h4 className="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                <FileWarning className="w-4 h-4" /> Verified Corporate Fact-Check Findings ({activeReport.factCheckIssues?.length || 0})
+                <FileWarning className="w-4 h-4" /> Verified Factual Findings ({(activeReport.reportJson?.verifiedFactualFindings || activeReport.factCheckIssues || []).length})
               </h4>
-              {(!activeReport.factCheckIssues || activeReport.factCheckIssues.length === 0) ? (
+              {((activeReport.reportJson?.verifiedFactualFindings || activeReport.factCheckIssues || []).length === 0) ? (
                 <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4" /> No corporate fact discrepancies detected against NIU P030217852934P, location, or registration status.
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {activeReport.factCheckIssues.map((f, idx) => (
+                  {(activeReport.reportJson?.verifiedFactualFindings || activeReport.factCheckIssues || []).map((f, idx) => (
                     <div key={idx} className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs space-y-1">
                       <div className="font-bold text-rose-300">[{f.severity}] {f.field}: {f.message}</div>
                       <div className="text-slate-300 font-mono text-[11px]">Verified Record: {f.verifiedFact}</div>
@@ -255,20 +272,35 @@ export default function CmsHumanReviewPanel({ initialSlug = 'home' }: CmsHumanRe
               )}
             </div>
 
-            {/* Recommendations & Style Notes */}
+            {/* Editorial Suggestions vs Style, Terminology & SEO Notes */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
-                <div className="font-bold text-white">Recommendations</div>
+                <div className="font-bold text-white">Editorial Suggestions</div>
                 <ul className="list-disc pl-4 space-y-1 text-slate-300">
-                  {(activeReport.reportJson?.recommendations || []).map((r, i) => (
+                  {(activeReport.reportJson?.editorialSuggestions || activeReport.reportJson?.recommendations || []).map((r, i) => (
                     <li key={i}>{r}</li>
                   ))}
                 </ul>
+                {(activeReport.reportJson?.seoNotes || []).length > 0 && (
+                  <div className="pt-2 border-t border-slate-800 space-y-1">
+                    <div className="text-[11px] font-mono text-sky-400">SEO Metadata Notes</div>
+                    {activeReport.reportJson.seoNotes!.map((note, idx) => (
+                      <p key={idx} className="text-sky-200/90">• {note}</p>
+                    ))}
+                  </div>
+                )}
               </div>
+
               <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
-                <div className="font-bold text-white">Style, Repetition & Hype Notes</div>
+                <div className="font-bold text-white">Style, Repetition & Terminology Checks</div>
                 {(activeReport.reportJson?.grammarNotes || []).map((g, i) => (
                   <p key={i} className="text-amber-300">• {g}</p>
+                ))}
+                {(activeReport.reportJson?.duplicateParagraphs || []).map((dp, i) => (
+                  <p key={`dp-${i}`} className="text-amber-300">• Duplicate paragraph ({dp.count}x): "{dp.snippet}"</p>
+                ))}
+                {(activeReport.reportJson?.terminologyNotes || []).map((tn, i) => (
+                  <p key={`tn-${i}`} className="text-sky-300">• {tn}</p>
                 ))}
                 {(activeReport.reportJson?.hypeMatches || []).length > 0 && (
                   <p className="text-rose-300">Flagged hype phrases: {activeReport.reportJson.hypeMatches.join(', ')}</p>
@@ -278,9 +310,12 @@ export default function CmsHumanReviewPanel({ initialSlug = 'home' }: CmsHumanRe
                     Repeated 3-word phrases: {activeReport.reportJson.repeatedPhrases.map((p) => `"${p.phrase}" (${p.count}x)`).join(', ')}
                   </p>
                 )}
-                {!activeReport.reportJson?.grammarNotes?.length && !activeReport.reportJson?.hypeMatches?.length && (
-                  <p className="text-emerald-400">Clean editorial tone detected.</p>
-                )}
+                {!activeReport.reportJson?.grammarNotes?.length &&
+                  !activeReport.reportJson?.hypeMatches?.length &&
+                  !activeReport.reportJson?.duplicateParagraphs?.length &&
+                  !activeReport.reportJson?.terminologyNotes?.length && (
+                    <p className="text-emerald-400">Clean editorial tone & consistent technical terminology detected.</p>
+                  )}
               </div>
             </div>
           </div>

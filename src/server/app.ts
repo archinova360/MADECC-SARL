@@ -14,7 +14,7 @@ import { ensureSaasTables } from '../db/ensureSaasTables.ts';
 import { ensureProDocStudioTables } from '../db/ensureProDocStudioTables.ts';
 import { ensureCorporatePlatformTables } from '../db/ensureCorporatePlatformTables.ts';
 import { ensureSecurityMonitoringTables } from '../db/ensureSecurityMonitoringTables.ts';
-import { ensureCmsTables } from '../db/ensureCmsTables.ts';
+import { ensureCmsTables, verifyPageContentsSchema } from '../db/ensureCmsTables.ts';
 import { ensureIntegrationsTables } from '../db/ensureIntegrationsTables.ts';
 import { ensurePublishingTables } from '../db/ensurePublishingTables.ts';
 import { ensureApiPlatformTables } from '../db/ensureApiPlatformTables.ts';
@@ -67,12 +67,13 @@ async function initializeAppSchemas(): Promise<void> {
       process.env.LAMBDA_TASK_ROOT !== undefined
   );
 
-  // Critical auth, security & site-settings tables required immediately by middleware/auth routes
+  // Critical auth, security, site-settings & CMS page_contents tables required immediately by cold-start routes
   const criticalEnsures = Promise.allSettled([
     ensureSecurityMonitoringTables(),
     ensureAuthSessionsTable(),
     ensureAuthorizedLoginEmailsTable(),
     ensureSiteSettingsTable(),
+    ensureCmsTables(),
   ]);
 
   const secondaryEnsures = () =>
@@ -83,7 +84,6 @@ async function initializeAppSchemas(): Promise<void> {
       ensureSaasTables(),
       ensureProDocStudioTables(),
       ensureCorporatePlatformTables(),
-      ensureCmsTables(),
       ensureIntegrationsTables(),
       ensurePublishingTables(),
       ensureApiPlatformTables(),
@@ -92,10 +92,10 @@ async function initializeAppSchemas(): Promise<void> {
     ]);
 
   if (isNetlify) {
-    // Bound cold-start schema checks tightly so Netlify Functions stay well below the 10s timeout
+    // Wait up to 4.5s for critical schema verification so cold-start CMS/auth routes never race ahead
     await Promise.race([
       criticalEnsures,
-      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+      new Promise<void>((resolve) => setTimeout(resolve, 4500)),
     ]);
     void secondaryEnsures().catch((e: any) =>
       console.warn('[NETLIFY_SCHEMA_ASYNC]', e?.message || e)
@@ -185,17 +185,45 @@ export async function getApp(): Promise<express.Express> {
     next();
   });
 
-  // Support Netlify Serverless environment path forwarding (preserving /uploads/* routes)
+  // Support Netlify Serverless environment path forwarding (preserving /uploads/* and crawler discovery routes)
   app.use((req, _res, next) => {
+    const isDirectDiscoveryOrUpload = (p: string) =>
+      p.startsWith('/api') ||
+      p.startsWith('/uploads') ||
+      p === '/sitemap.xml' ||
+      p === '/robots.txt' ||
+      p === '/llms.txt' ||
+      p === '/ads.txt' ||
+      p === '/ai-catalog.json';
+
     if (req.url.startsWith('/.netlify/functions/api')) {
-      const remainder = req.url.slice('/.netlify/functions/api'.length);
-      if (remainder.startsWith('/api') || remainder.startsWith('/uploads')) {
+      const remainder = req.url.slice('/.netlify/functions/api'.length) || '/';
+      if (isDirectDiscoveryOrUpload(remainder)) {
         req.url = remainder;
       } else {
-        req.url = `/api${remainder || ''}`;
+        req.url = `/api${remainder === '/' ? '' : remainder}`;
       }
-    } else if (process.env.NETLIFY && !req.url.startsWith('/api') && !req.url.startsWith('/uploads')) {
+    } else if (process.env.NETLIFY && !isDirectDiscoveryOrUpload(req.url)) {
       req.url = `/api${req.url.startsWith('/') ? '' : '/'}${req.url}`;
+    }
+    next();
+  });
+
+  // Enforce X-Robots-Tag: noindex, nofollow on all API and private portal routes
+  const PRIVATE_NOINDEX_PREFIXES = [
+    '/api',
+    '/admin',
+    '/super-admin',
+    '/login',
+    '/register',
+    '/client',
+    '/portal',
+    '/verify',
+  ];
+  app.use((req, res, next) => {
+    const reqPath = (req.path || req.url || '').toLowerCase();
+    if (PRIVATE_NOINDEX_PREFIXES.some((prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`))) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     }
     next();
   });
@@ -206,7 +234,7 @@ export async function getApp(): Promise<express.Express> {
     next();
   });
   app.use(
-    ['/api/cms', '/api/blogs', '/api/projects', '/api/services', '/api/banners', '/api/gallery', '/api/team', '/api/sales', '/api/site-settings', '/api/categories', '/api/public'],
+    ['/api/cms', '/api/blogs', '/api/projects', '/api/services', '/api/banners', '/api/gallery', '/api/team', '/api/sales', '/api/site-settings', '/api/categories', '/api/public', '/api/budget-calculator', '/api/cost-library'],
     (req, res, next) => {
       if (req.method === 'GET' && !res.getHeader('Cache-Control')) {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -319,13 +347,15 @@ export async function getApp(): Promise<express.Express> {
   });
 
   // Base Health and Diagnostic Endpoints (Guaranteed JSON responses)
-  app.get('/api/health', (req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    const schemaStatus = await verifyPageContentsSchema().catch(() => ({ ok: false }));
     res.json({
       status: 'ok',
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
       service: 'MADECC GROUP Portal API',
-      environment: process.env.NODE_ENV || 'development'
+      environment: process.env.NODE_ENV || 'development',
+      cmsSchemaReady: schemaStatus.ok,
     });
   });
 
@@ -376,6 +406,7 @@ export async function getApp(): Promise<express.Express> {
       req.path === '/client/logout' ||
       req.path === '/client/forgot-password' ||
       req.path === '/erp/estimates/calculate' ||
+      req.path.startsWith('/budget-calculator') ||
       req.path.startsWith('/doc-studio') ||
       req.path.startsWith('/corporate') ||
       req.path.startsWith('/public/corporate') ||

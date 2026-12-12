@@ -7,12 +7,12 @@ import {
   impactMetrics,
   sustainabilityRevisions,
   cmsActivityLogs,
-  pageContents,
 } from '../../db/schema.ts';
 import { eq, desc, asc, ne } from 'drizzle-orm';
 import { requireStaffOrAdmin, type AuthRequest } from '../../middleware/auth.ts';
 import { ensureSustainabilityTables } from '../../db/ensureSustainabilityTables.ts';
 import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
+import { syncPageSeoPatch } from '../services/pageContentService.ts';
 import {
   hasActiveDatabase,
   normalizeJsonField,
@@ -338,28 +338,20 @@ async function ensureSustainabilityDefaults(): Promise<void> {
  */
 async function syncPageContentsSeo(seo: EsgSeoConfig, title: string, actor: string): Promise<void> {
   try {
-    const existing = await db.select({ id: pageContents.id, seo: pageContents.seo }).from(pageContents).where(eq(pageContents.slug, 'sustainability')).limit(1);
-    if (existing.length === 0) return;
-    const prevSeo = normalizeJsonField<Record<string, any>>(existing[0].seo, {});
-    const mergedSeo = {
-      ...prevSeo,
-      title: seo.metaTitle || title,
-      metaTitle: seo.metaTitle || title,
-      description: seo.metaDescription,
-      metaDescription: seo.metaDescription,
-      keywords: seo.keywords,
-      canonicalUrl: seo.canonicalUrl || '/sustainability',
-      ogImage: seo.ogImage || prevSeo.ogImage || '',
-      robots: seo.robots || 'index, follow',
-    };
-    await db
-      .update(pageContents)
-      .set({
-        seo: mergedSeo,
-        lastSavedBy: actor,
-        updatedAt: new Date(),
-      })
-      .where(eq(pageContents.id, existing[0].id));
+    await syncPageSeoPatch(
+      'sustainability',
+      {
+        title: seo.metaTitle || title,
+        metaTitle: seo.metaTitle || title,
+        description: seo.metaDescription,
+        metaDescription: seo.metaDescription,
+        keywords: seo.keywords,
+        canonicalUrl: seo.canonicalUrl || '/sustainability',
+        ogImage: seo.ogImage || undefined,
+        robots: seo.robots || 'index, follow',
+      },
+      actor
+    );
   } catch (err: any) {
     console.warn('[ESG_SEO_SYNC_WARN]', err?.message || err);
   }

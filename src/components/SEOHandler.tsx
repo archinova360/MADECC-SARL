@@ -267,11 +267,34 @@ export default function SEOHandler({ currentTab, selectedProjectId, currentTenan
 
     setCanonicalTag(canonicalUrl);
 
+    const normalizedTab = (currentTab || 'home').toLowerCase();
+    const PRIVATE_TABS = new Set([
+      'admin',
+      'super-admin',
+      'client-portal',
+      'login',
+      'register',
+      'portal',
+      'verify',
+    ]);
+    const isPrivateTab =
+      PRIVATE_TABS.has(normalizedTab) ||
+      normalizedTab.startsWith('admin/') ||
+      normalizedTab.startsWith('portal/') ||
+      normalizedTab.startsWith('client/');
+
     setMetaTag('name', 'description', description);
     setMetaTag('name', 'keywords', keywords);
     setMetaTag('name', 'author', legalName);
-    const defaultRobotsIndex = (isFlagship && settings?.globalSeo?.robotsIndex === false) ? 'noindex' : 'index';
-    setMetaTag('name', 'robots', `${defaultRobotsIndex}, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1`);
+    const defaultRobotsIndex = isPrivateTab || (isFlagship && settings?.globalSeo?.robotsIndex === false) ? 'noindex' : 'index';
+    const defaultRobotsFollow = isPrivateTab ? 'nofollow' : 'follow';
+    setMetaTag(
+      'name',
+      'robots',
+      isPrivateTab
+        ? 'noindex, nofollow, noarchive'
+        : `${defaultRobotsIndex}, ${defaultRobotsFollow}, max-snippet:-1, max-image-preview:large, max-video-preview:-1`
+    );
 
     setMetaTag('property', 'og:title', (isFlagship && currentTab === 'home' && settings?.globalSeo?.ogTitle) || title);
     setMetaTag('property', 'og:description', (isFlagship && currentTab === 'home' && settings?.globalSeo?.ogDescription) || description);
@@ -443,36 +466,81 @@ export default function SEOHandler({ currentTab, selectedProjectId, currentTenan
 
     // 6. Non-blocking Live CMS SEO Override Hydration (from Neon DB /api/cms/pages/:slug?mode=live)
     let cancelled = false;
-    const slug = (currentTab || 'home').toLowerCase();
-    if (slug !== 'admin' && slug !== 'super-admin') {
+    const slug = normalizedTab;
+    if (!isPrivateTab) {
       fetch(`/api/cms/pages/${encodeURIComponent(slug)}?mode=live`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (cancelled || !data || !data.seo) return;
           const cmsSeo = data.seo;
+          const resolvedTitle = cmsSeo.seoTitle || title;
+          const resolvedDesc = cmsSeo.metaDescription || description;
+          const resolvedOgTitle = cmsSeo.ogTitle || resolvedTitle;
+          const resolvedOgDesc = cmsSeo.ogDescription || resolvedDesc;
+          const resolvedCanonical = cmsSeo.canonicalUrl || canonicalUrl;
+          const resolvedOgImage = cmsSeo.ogImage || shareImage;
+
           if (cmsSeo.seoTitle) {
-            document.title = cmsSeo.seoTitle;
-            setMetaTag('property', 'og:title', cmsSeo.ogTitle || cmsSeo.seoTitle);
-            setMetaTag('name', 'twitter:title', cmsSeo.ogTitle || cmsSeo.seoTitle);
+            document.title = resolvedTitle;
+            setMetaTag('property', 'og:title', resolvedOgTitle);
+            setMetaTag('name', 'twitter:title', resolvedOgTitle);
           }
           if (cmsSeo.metaDescription) {
-            setMetaTag('name', 'description', cmsSeo.metaDescription);
-            setMetaTag('property', 'og:description', cmsSeo.ogDescription || cmsSeo.metaDescription);
-            setMetaTag('name', 'twitter:description', cmsSeo.ogDescription || cmsSeo.metaDescription);
+            setMetaTag('name', 'description', resolvedDesc);
+            setMetaTag('property', 'og:description', resolvedOgDesc);
+            setMetaTag('name', 'twitter:description', resolvedOgDesc);
           }
           if (cmsSeo.keywords) {
             setMetaTag('name', 'keywords', cmsSeo.keywords);
           }
           if (cmsSeo.canonicalUrl) {
-            setCanonicalTag(cmsSeo.canonicalUrl);
+            setCanonicalTag(resolvedCanonical);
           }
           if (cmsSeo.ogImage) {
-            setMetaTag('property', 'og:image', cmsSeo.ogImage);
-            setMetaTag('name', 'twitter:image', cmsSeo.ogImage);
+            setMetaTag('property', 'og:image', resolvedOgImage);
+            setMetaTag('name', 'twitter:image', resolvedOgImage);
           }
           const idx = cmsSeo.robotsIndex === false ? 'noindex' : 'index';
           const flw = cmsSeo.robotsFollow === false ? 'nofollow' : 'follow';
           setMetaTag('name', 'robots', `${idx}, ${flw}, max-snippet:-1, max-image-preview:large, max-video-preview:-1`);
+
+          // Keep JSON-LD synchronized with live CMS SEO fields when configured
+          if (cmsSeo.schemaType || cmsSeo.seoTitle || cmsSeo.metaDescription || cmsSeo.canonicalUrl) {
+            let jsonLdEl = document.getElementById('seo-jsonld') as HTMLScriptElement | null;
+            if (!jsonLdEl) {
+              jsonLdEl = document.createElement('script');
+              jsonLdEl.id = 'seo-jsonld';
+              jsonLdEl.type = 'application/ld+json';
+              document.head.appendChild(jsonLdEl);
+            }
+            try {
+              const existing = jsonLdEl.textContent ? JSON.parse(jsonLdEl.textContent) : null;
+              if (existing && Array.isArray(existing['@graph'])) {
+                existing['@graph'] = existing['@graph'].map((node: any, index: number) =>
+                  index === 0
+                    ? { ...node, description: resolvedDesc }
+                    : node
+                );
+                jsonLdEl.textContent = JSON.stringify(existing);
+              } else {
+                const updatedSchema = {
+                  '@context': 'https://schema.org',
+                  '@type': cmsSeo.schemaType || existing?.['@type'] || 'WebPage',
+                  name: resolvedTitle,
+                  description: resolvedDesc,
+                  url: resolvedCanonical,
+                  publisher: existing?.publisher || {
+                    '@type': 'Organization',
+                    name: brandName,
+                    url: origin,
+                  },
+                };
+                jsonLdEl.textContent = JSON.stringify(updatedSchema);
+              }
+            } catch {
+              // Ignore malformed existing JSON-LD
+            }
+          }
         })
         .catch(() => {});
     }

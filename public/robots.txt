@@ -6,6 +6,11 @@ Allow: /ai-catalog.json
 Disallow: /admin
 Disallow: /api/
 Disallow: /login
+Disallow: /register
+Disallow: /client/
+Disallow: /portal/
+Disallow: /super-admin
+Disallow: /verify
 
 User-agent: GPTBot
 Allow: /
@@ -14,6 +19,11 @@ Allow: /ai-catalog.json
 Disallow: /admin
 Disallow: /api/
 Disallow: /login
+Disallow: /register
+Disallow: /client/
+Disallow: /portal/
+Disallow: /super-admin
+Disallow: /verify
 
 User-agent: *
 Allow: /
@@ -23,6 +33,11 @@ Allow: /ai-catalog.json
 Disallow: /admin
 Disallow: /api/
 Disallow: /login
+Disallow: /register
+Disallow: /client/
+Disallow: /portal/
+Disallow: /super-admin
+Disallow: /verify
 
 Host: https://madeccgroup.online
 Sitemap: https://madeccgroup.online/sitemap.xml

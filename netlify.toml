@@ -28,7 +28,7 @@
   status = 200
   force = true
 
-# 2. Explicit direct static serving for sitemap.xml, robots.txt, and ads.txt
+# 2. Route dynamic database-backed sitemap.xml, robots.txt, and llms.txt to Express serverless handler
 [[redirects]]
   from = "/ads.txt"
   to = "/ads.txt"
@@ -36,18 +36,21 @@
 
 [[redirects]]
   from = "/sitemap.xml"
-  to = "/sitemap.xml"
+  to = "/.netlify/functions/api/sitemap.xml"
   status = 200
+  force = true
 
 [[redirects]]
   from = "/robots.txt"
-  to = "/robots.txt"
+  to = "/.netlify/functions/api/robots.txt"
   status = 200
+  force = true
 
 [[redirects]]
   from = "/llms.txt"
-  to = "/llms.txt"
+  to = "/.netlify/functions/api/llms.txt"
   status = 200
+  force = true
 
 [[redirects]]
   from = "/ai-catalog.json"
@@ -150,3 +153,44 @@
   [headers.values]
     Content-Type = "application/json; charset=utf-8"
     Cache-Control = "public, max-age=3600, stale-while-revalidate=86400"
+
+# Enforce noindex, nofollow on private administrative, auth, and client portal routes
+[[headers]]
+  for = "/admin*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[headers]]
+  for = "/super-admin*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[headers]]
+  for = "/login*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[headers]]
+  for = "/register*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[headers]]
+  for = "/client*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[headers]]
+  for = "/portal*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[headers]]
+  for = "/verify*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"

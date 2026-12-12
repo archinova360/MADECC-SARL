@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { getCsrfHeaders } from '../lib/csrf.ts';
 import { 
   Calculator, 
   Building2, 
@@ -110,6 +111,15 @@ export const ProjectBudgetCalculator: React.FC<ProjectBudgetCalculatorProps> = (
   const [calculationResult, setCalculationResult] = useState<any | null>(null);
   const [isSubmittingLead, setIsSubmittingLead] = useState<boolean>(false);
   const [leadSubmittedSuccess, setLeadSubmittedSuccess] = useState<boolean>(false);
+  const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const topContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const notify = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
+    setStatusNotice({ type, message });
+    if (showToast) {
+      showToast(message, type);
+    }
+  };
 
   // Active Rates Data from Server with default fallback
   const [rateData, setRateData] = useState<any>({
@@ -166,18 +176,160 @@ export const ProjectBudgetCalculator: React.FC<ProjectBudgetCalculatorProps> = (
     }
   };
 
+  const totalSteps = mode === 'quick' ? 5 : 7;
+
+  const goToStep = (nextStep: number) => {
+    if (nextStep > 1 && currentStep === 1 && projectType === 'Other' && !customProjectType.trim()) {
+      notify('Please specify your custom building type before continuing.', 'error');
+      return;
+    }
+    if (nextStep > 3 && currentStep <= 3 && (!areaInM2 || areaInM2 <= 0)) {
+      notify('Please enter a valid positive building floor area.', 'error');
+      return;
+    }
+    setStatusNotice(null);
+    setCurrentStep(nextStep);
+    topContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const computeClientSideFallbackEstimate = () => {
+    const regionalMultipliers: Record<string, number> = {
+      Centre: 1.0,
+      Littoral: 0.96,
+      South: 1.05,
+      West: 1.03,
+      'North-West': 1.08,
+      'South-West': 1.08,
+      North: 1.12,
+      'Far North': 1.18,
+      Adamawa: 1.1,
+      East: 1.08,
+      ...(rateData?.regionalFactors || {}),
+    };
+    const standardMultipliers: Record<string, number> = {
+      Economy: 0.85,
+      Standard: 1.0,
+      Premium: 1.28,
+      Luxury: 1.65,
+    };
+    const projectTypeBaseRates: Record<string, number> = {
+      'Residential House': 210000,
+      Duplex: 245000,
+      Villa: 280000,
+      'Apartment Building': 260000,
+      'Commercial Building': 290000,
+      'Office Building': 310000,
+      Shop: 220000,
+      Warehouse: 180000,
+      Hotel: 340000,
+      School: 200000,
+      'Hospital/Clinic': 350000,
+      'Industrial Building': 230000,
+      Renovation: 140000,
+      Extension: 190000,
+      Other: 220000,
+    };
+    const allScopeRatios: Record<string, number> = {
+      'Site Preparation': 0.03,
+      Earthworks: 0.04,
+      Foundations: 0.16,
+      'Concrete Works': 0.22,
+      Reinforcement: 0.12,
+      Formwork: 0.07,
+      Masonry: 0.09,
+      Roofing: 0.08,
+      'Doors & Windows': 0.06,
+      Plastering: 0.04,
+      Flooring: 0.05,
+      Painting: 0.03,
+      Plumbing: 0.05,
+      Electrical: 0.05,
+      'External Works': 0.04,
+      Labour: 0.18,
+      'Plant & Equipment': 0.06,
+    };
+
+    const regionalFactor = regionalMultipliers[region] || 1.0;
+    const standardFactor = standardMultipliers[constructionStandard] || 1.0;
+    const baseRatePerM2 = projectTypeBaseRates[projectType] || 220000;
+
+    let structuralFactor = 1.0;
+    if (hasBasement) structuralFactor += 0.14;
+    if (roofType === 'Concrete Flat Roof Slab') structuralFactor += 0.06;
+    else if (roofType === 'Tiles Roof') structuralFactor += 0.04;
+    else if (roofType === 'Steel Truss Framework') structuralFactor += 0.05;
+    if (foundationType === 'Raft Foundation') structuralFactor += 0.08;
+    else if (foundationType === 'Strip Foundation') structuralFactor += 0.02;
+
+    const floorsNum = Math.max(1, numberOfFloors || 1);
+    const heightFactor = floorsNum > 1 ? 1 + (floorsNum - 1) * 0.08 : 1.0;
+
+    const scopesList = selectedScopes.length > 0 ? selectedScopes : ALL_SCOPES;
+    let scopeRatioSum = scopesList.reduce((acc, s) => acc + (allScopeRatios[s] || 0), 0);
+    if (scopeRatioSum <= 0) scopeRatioSum = 1.0;
+
+    const rawCost =
+      areaInM2 * baseRatePerM2 * heightFactor * standardFactor * regionalFactor * structuralFactor;
+
+    let totalCalculatedXaf = 0;
+    const lineItemsBreakdown = scopesList.map((sName) => {
+      const ratio = allScopeRatios[sName] || 0.05;
+      const amountXaf = Math.round(rawCost * (ratio / scopeRatioSum));
+      totalCalculatedXaf += amountXaf;
+      return {
+        category: sName,
+        amountXaf,
+        percentage: Math.round((ratio / scopeRatioSum) * 100),
+      };
+    });
+
+    const expectedTotal = Math.round(totalCalculatedXaf);
+    const minTotal = Math.round(expectedTotal * 0.9);
+    const maxTotal = Math.round(expectedTotal * 1.12);
+    const costPerM2 = Math.round(expectedTotal / areaInM2);
+    const effectiveProjectType =
+      projectType === 'Other' && customProjectType.trim() ? customProjectType.trim() : projectType;
+
+    return {
+      success: true,
+      persistedInDb: false,
+      estimateReference:
+        'MADECC-EST-' + new Date().getFullYear() + '-' + Math.floor(100000 + Math.random() * 900000),
+      projectType: effectiveProjectType,
+      location: location || 'Yaoundé',
+      region,
+      totalFloorAreaM2: Number(areaInM2.toFixed(1)),
+      numberOfFloors: floorsNum,
+      constructionStandard,
+      estimatedBudgetMin: minTotal,
+      estimatedBudgetMax: maxTotal,
+      estimatedBudgetExpected: expectedTotal,
+      costPerM2,
+      currency: 'XAF',
+      rateVersion: rateData?.rateVersion || 'MADECC-RATES-2026',
+      generatedAt: new Date().toISOString(),
+      lineItemsBreakdown,
+      includedScopes: scopesList,
+      confidenceLevel: mode === 'detailed' ? 'High' : 'Preliminary',
+    };
+  };
+
   // Perform Calculation
   const handleCalculateEstimate = async () => {
     if (!areaInM2 || areaInM2 <= 0) {
-      if (showToast) showToast('Please enter a valid building floor area.', 'error');
+      notify('Please enter a valid building floor area.', 'error');
       return;
     }
 
     setIsCalculating(true);
+    setStatusNotice(null);
+    setLeadSubmittedSuccess(false);
     try {
+      const csrfHeaders = await getCsrfHeaders();
       const response = await fetch('/api/budget-calculator/estimate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...csrfHeaders },
         body: JSON.stringify({
           projectType,
           customProjectType,
@@ -201,17 +353,40 @@ export const ProjectBudgetCalculator: React.FC<ProjectBudgetCalculatorProps> = (
         })
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to calculate estimate');
+      const rawText = await response.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
       }
 
-      setCalculationResult(data);
-      setCurrentStep(99); // Results step
-      if (showToast) showToast('Estimate calculated successfully!', 'success');
+      if (response.ok && data && typeof data.estimatedBudgetExpected === 'number') {
+        setCalculationResult(data);
+        setCurrentStep(99); // Results step
+        notify('Estimate calculated successfully!', 'success');
+        topContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+
+      if (response.status === 400 && data?.error) {
+        notify(data.error, 'error');
+        return;
+      }
+
+      // Gateway / static-host / cold serverless fallback so visitors always get an accurate FCFA calculation
+      const fallbackResult = computeClientSideFallbackEstimate();
+      setCalculationResult(fallbackResult);
+      setCurrentStep(99);
+      notify('Estimate generated using local MADECC 2026 rate matrix (offline/static calculation fallback).', 'info');
+      topContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (err: any) {
-      console.error('Calculation error:', err);
-      if (showToast) showToast(err.message || 'Error running calculation', 'error');
+      console.error('Calculation fallback activated:', err);
+      const fallbackResult = computeClientSideFallbackEstimate();
+      setCalculationResult(fallbackResult);
+      setCurrentStep(99);
+      notify('Estimate generated using local MADECC 2026 rate matrix (offline/static calculation fallback).', 'info');
+      topContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } finally {
       setIsCalculating(false);
     }
@@ -222,27 +397,30 @@ export const ProjectBudgetCalculator: React.FC<ProjectBudgetCalculatorProps> = (
     e.preventDefault();
     if (!calculationResult || !calculationResult.estimateReference) return;
     if (!clientName || (!clientPhone && !clientEmail)) {
-      if (showToast) showToast('Please provide your name and phone number or email.', 'error');
+      notify('Please provide your name and phone number or email.', 'error');
       return;
     }
 
     // Anti-Bot verification: 15x + 5x - 10 = 90 -> 20x = 100 -> x = 5
     if (leadCaptcha.trim() !== '5') {
       setLeadCaptchaError(true);
-      if (showToast) showToast('Verification error: please solve the anti-bot math question (x = 5).', 'error');
+      notify('Verification error: please solve the anti-bot math question (x = 5).', 'error');
       return;
     }
 
     if (!agreeLeadTerms) {
-      if (showToast) showToast('Please agree to our terms and conditions before submitting.', 'error');
+      notify('Please agree to our terms and conditions before submitting.', 'error');
       return;
     }
 
     setIsSubmittingLead(true);
+    setStatusNotice(null);
     try {
+      const csrfHeaders = await getCsrfHeaders();
       const res = await fetch('/api/budget-calculator/lead', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...csrfHeaders },
         body: JSON.stringify({
           estimateReference: calculationResult.estimateReference,
           clientName,
@@ -250,17 +428,27 @@ export const ProjectBudgetCalculator: React.FC<ProjectBudgetCalculatorProps> = (
           clientPhone,
           preferredContactMethod: preferredContact,
           projectTimeline,
-          notes
+          notes,
+          estimateSnapshot: calculationResult,
         })
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to submit request');
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!res.ok) {
+        throw new Error(data?.error || 'Could not reach the booking server. You can also send your estimate directly via WhatsApp above.');
+      }
 
       setLeadSubmittedSuccess(true);
-      if (showToast) showToast('Request submitted! Our Quantity Surveyors will contact you shortly.', 'success');
+      notify('Request submitted! Our Quantity Surveyors will contact you shortly.', 'success');
     } catch (err: any) {
-      if (showToast) showToast(err.message || 'Error submitting request', 'error');
+      notify(err.message || 'Error submitting request. Please use the WhatsApp button above if the issue persists.', 'error');
     } finally {
       setIsSubmittingLead(false);
     }
@@ -371,10 +559,10 @@ export const ProjectBudgetCalculator: React.FC<ProjectBudgetCalculatorProps> = (
       doc.text(`Contact ${siteName}: ${secondaryPhone} / ${primaryPhone} (WhatsApp) | Email: ${contactEmail}`, 14, yPos + 8);
 
       doc.save(`MADECC-Budget-Estimate-${ref}.pdf`);
-      if (showToast) showToast('PDF downloaded successfully.', 'success');
+      notify('PDF downloaded successfully.', 'success');
     } catch (err) {
       console.error('PDF generation error:', err);
-      if (showToast) showToast('Failed generating PDF export.', 'error');
+      notify('Failed generating PDF export.', 'error');
     }
   };
 
@@ -392,7 +580,7 @@ I would like to discuss this project and request a formal BOQ.`;
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 pb-20">
+    <div className="min-h-screen bg-slate-50 text-slate-800 pb-28">
       {/* Top Banner / Hero Header */}
       <div className="bg-slate-900 text-white border-b border-slate-800 py-12 px-4 sm:px-6 lg:px-8">
         <div className="max-w-6xl mx-auto">
@@ -408,9 +596,14 @@ I would like to discuss this project and request a formal BOQ.`;
           </p>
 
           {/* Mode Switcher */}
-          <div className="inline-flex p-1 bg-slate-800 rounded-xl border border-slate-700">
+          <div className="inline-flex flex-wrap p-1 bg-slate-800 rounded-xl border border-slate-700 gap-1">
             <button
-              onClick={() => { setMode('quick'); if (currentStep !== 99) setCurrentStep(1); }}
+              type="button"
+              onClick={() => {
+                setMode('quick');
+                setStatusNotice(null);
+                setCurrentStep((prev) => (prev === 99 ? 1 : Math.min(prev, 5)));
+              }}
               className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
                 mode === 'quick' 
                   ? 'bg-amber-500 text-slate-950 shadow-sm' 
@@ -420,7 +613,12 @@ I would like to discuss this project and request a formal BOQ.`;
               Quick Guided Estimate (5 Steps)
             </button>
             <button
-              onClick={() => { setMode('detailed'); if (currentStep !== 99) setCurrentStep(1); }}
+              type="button"
+              onClick={() => {
+                setMode('detailed');
+                setStatusNotice(null);
+                setCurrentStep((prev) => (prev === 99 ? 1 : prev));
+              }}
               className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
                 mode === 'detailed' 
                   ? 'bg-amber-500 text-slate-950 shadow-sm' 
@@ -434,7 +632,7 @@ I would like to discuss this project and request a formal BOQ.`;
       </div>
 
       {/* Main Container */}
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-6">
+      <div ref={topContainerRef} className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-6 scroll-mt-24">
         
         {/* Preliminary Notice Disclaimer Card */}
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 mb-6 backdrop-blur-sm flex items-start gap-3 shadow-sm">
@@ -444,38 +642,96 @@ I would like to discuss this project and request a formal BOQ.`;
           </div>
         </div>
 
+        {/* Inline Status Notice Banner */}
+        {statusNotice && (
+          <div
+            role="alert"
+            className={`mb-6 rounded-2xl p-4 border flex items-start justify-between gap-3 shadow-sm ${
+              statusNotice.type === 'error'
+                ? 'bg-red-50 border-red-200 text-red-900'
+                : statusNotice.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-sky-50 border-sky-200 text-sky-900'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 text-xs font-medium leading-relaxed">
+              {statusNotice.type === 'error' ? (
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              ) : statusNotice.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+              )}
+              <span>{statusNotice.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStatusNotice(null)}
+              className="text-xs font-bold opacity-60 hover:opacity-100 px-1.5"
+              aria-label="Dismiss notification"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         {/* WORKFLOW STEPS OR RESULTS */}
         {currentStep !== 99 ? (
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden">
             
             {/* Step Indicator Header */}
-            <div className="bg-slate-50 border-b border-slate-200 p-4 sm:px-8 flex items-center justify-between">
+            <div className="bg-slate-50 border-b border-slate-200 p-4 sm:px-8 flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-full bg-amber-500 text-slate-950 font-bold text-sm flex items-center justify-center">
                   {currentStep}
                 </div>
                 <div>
                   <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                    Step {currentStep} of {mode === 'quick' ? 5 : 7}
+                    Step {currentStep} of {totalSteps}
                   </div>
                   <div className="text-sm font-semibold text-slate-900">
                     {currentStep === 1 && 'Select Project Type'}
                     {currentStep === 2 && 'Location & Region'}
                     {currentStep === 3 && 'Building Size & Floors'}
                     {currentStep === 4 && 'Structural Configuration'}
-                    {currentStep === 5 && 'Construction Standard'}
+                    {currentStep === 5 && (mode === 'quick' ? 'Review & Calculate' : 'Construction Standard')}
                     {currentStep === 6 && 'Work Scopes Included'}
                     {currentStep === 7 && 'Review & Calculate'}
                   </div>
                 </div>
               </div>
 
-              {/* Progress Bar */}
-              <div className="hidden sm:block w-36 bg-slate-200 h-2 rounded-full overflow-hidden">
-                <div 
-                  className="bg-amber-500 h-full transition-all duration-300"
-                  style={{ width: `${(currentStep / (mode === 'quick' ? 5 : 7)) * 100}%` }}
-                />
+              {/* Clickable Step Indicators & Progress */}
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  {Array.from({ length: totalSteps }, (_, idx) => idx + 1).map((stepNum) => {
+                    const isCurrent = stepNum === currentStep;
+                    const isCompleted = stepNum < currentStep;
+                    return (
+                      <button
+                        key={stepNum}
+                        type="button"
+                        onClick={() => goToStep(stepNum)}
+                        title={`Go to Step ${stepNum}`}
+                        className={`w-7 h-7 rounded-full text-xs font-bold transition-all ${
+                          isCurrent
+                            ? 'bg-amber-500 text-slate-950 ring-2 ring-amber-500/30'
+                            : isCompleted
+                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                            : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                        }`}
+                      >
+                        {stepNum}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="hidden md:block w-24 bg-slate-200 h-2 rounded-full overflow-hidden ml-2">
+                  <div 
+                    className="bg-amber-500 h-full transition-all duration-300"
+                    style={{ width: `${(currentStep / totalSteps) * 100}%` }}
+                  />
+                </div>
               </div>
             </div>
 
@@ -503,6 +759,7 @@ I would like to discuss this project and request a formal BOQ.`;
                       { name: 'School', desc: 'Educational facility', icon: Home },
                       { name: 'Hospital/Clinic', desc: 'Healthcare facility', icon: ShieldCheck },
                       { name: 'Renovation', desc: 'Structural remodeling / upgrades', icon: RefreshCw },
+                      { name: 'Other', desc: 'Specify custom building type', icon: HelpCircle },
                     ].map(type => {
                       const IconComp = type.icon;
                       const isSelected = projectType === type.name;
@@ -535,6 +792,21 @@ I would like to discuss this project and request a formal BOQ.`;
                       );
                     })}
                   </div>
+
+                  {projectType === 'Other' && (
+                    <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-4">
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-2">
+                        Specify Custom Building Type *
+                      </label>
+                      <input
+                        type="text"
+                        value={customProjectType}
+                        onChange={(e) => setCustomProjectType(e.target.value)}
+                        placeholder="e.g. Agro-Processing Plant, Mixed-Use Annex, Event Hall"
+                        className="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -552,12 +824,21 @@ I would like to discuss this project and request a formal BOQ.`;
                       <select
                         value={region}
                         onChange={(e) => {
-                          setRegion(e.target.value);
-                          if (e.target.value === 'Centre') setLocation('Yaoundé');
-                          else if (e.target.value === 'Littoral') setLocation('Douala');
-                          else if (e.target.value === 'North') setLocation('Garoua');
-                          else if (e.target.value === 'West') setLocation('Bafoussam');
-                          else if (e.target.value === 'South') setLocation('Kribi');
+                          const val = e.target.value;
+                          setRegion(val);
+                          const defaultCities: Record<string, string> = {
+                            Centre: 'Yaoundé',
+                            Littoral: 'Douala',
+                            South: 'Kribi',
+                            West: 'Bafoussam',
+                            'North-West': 'Bamenda',
+                            'South-West': 'Buea / Limbe',
+                            North: 'Garoua',
+                            'Far North': 'Maroua',
+                            Adamawa: 'Ngaoundéré',
+                            East: 'Bertoua',
+                          };
+                          if (defaultCities[val]) setLocation(defaultCities[val]);
                         }}
                         className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none"
                       >
@@ -847,7 +1128,9 @@ I would like to discuss this project and request a formal BOQ.`;
                   <div className="bg-slate-50 rounded-2xl p-5 border border-slate-200 space-y-3 text-xs">
                     <div className="flex justify-between border-b border-slate-200 pb-2">
                       <span className="text-slate-500">Project Building Type:</span>
-                      <span className="font-bold text-slate-900">{projectType}</span>
+                      <span className="font-bold text-slate-900">
+                        {projectType === 'Other' && customProjectType.trim() ? customProjectType.trim() : projectType}
+                      </span>
                     </div>
                     <div className="flex justify-between border-b border-slate-200 pb-2">
                       <span className="text-slate-500">Location:</span>
@@ -891,20 +1174,20 @@ I would like to discuss this project and request a formal BOQ.`;
               )}
 
               {/* BOTTOM NAVIGATION BUTTONS */}
-              <div className="mt-8 pt-6 border-t border-slate-200 flex items-center justify-between">
+              <div className="mt-8 pt-6 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
-                  onClick={() => setCurrentStep(Math.max(1, currentStep - 1))}
+                  onClick={() => goToStep(Math.max(1, currentStep - 1))}
                   disabled={currentStep === 1}
                   className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2"
                 >
                   <ChevronLeft className="w-4 h-4" /> Previous
                 </button>
 
-                {currentStep < (mode === 'quick' ? 5 : 7) && (
+                {currentStep < totalSteps && (
                   <button
                     type="button"
-                    onClick={() => setCurrentStep(currentStep + 1)}
+                    onClick={() => goToStep(currentStep + 1)}
                     className="px-6 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold rounded-xl shadow-md transition-all flex items-center gap-2"
                   >
                     Next Step <ChevronRight className="w-4 h-4" />
@@ -933,12 +1216,21 @@ I would like to discuss this project and request a formal BOQ.`;
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="px-3 py-1 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-full text-xs font-bold">
                       {calculationResult.confidenceLevel} Confidence
                     </span>
+                    {calculationResult.persistedInDb === false && (
+                      <span className="px-3 py-1 bg-sky-500/20 text-sky-300 border border-sky-500/30 rounded-full text-xs font-bold">
+                        Offline Rate Matrix
+                      </span>
+                    )}
                     <button
-                      onClick={() => setCurrentStep(1)}
+                      type="button"
+                      onClick={() => {
+                        setStatusNotice(null);
+                        setCurrentStep(1);
+                      }}
                       className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-full text-xs font-semibold transition-all flex items-center gap-1.5"
                     >
                       <RefreshCw className="w-3.5 h-3.5" /> Re-estimate

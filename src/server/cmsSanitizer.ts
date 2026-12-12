@@ -154,14 +154,99 @@ export function sanitizeDeveloperPortalConfig(cfg: any): any {
 }
 
 /**
+ * Extracts clean human-readable prose from a CMS page record or payload without leaking
+ * JSON syntax keys, HTML markup tags, or raw asset URLs into editorial metrics.
+ */
+export function extractReadableCmsPageText(pageOrPayload: any): {
+  text: string;
+  sectionCount: number;
+  seo: Record<string, any>;
+} {
+  if (!pageOrPayload || typeof pageOrPayload !== 'object') {
+    return { text: '', sectionCount: 0, seo: {} };
+  }
+
+  const payload =
+    (pageOrPayload.draftData && typeof pageOrPayload.draftData === 'object' ? pageOrPayload.draftData : null) ||
+    (pageOrPayload.publishedData && typeof pageOrPayload.publishedData === 'object' ? pageOrPayload.publishedData : null) ||
+    pageOrPayload;
+
+  const stripHtml = (val: unknown): string => {
+    if (typeof val !== 'string') return '';
+    return val
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  const chunks: string[] = [];
+  if (typeof pageOrPayload.title === 'string' && pageOrPayload.title.trim()) {
+    chunks.push(pageOrPayload.title.trim());
+  }
+
+  const hero = (payload.heroConfig && typeof payload.heroConfig === 'object' ? payload.heroConfig : pageOrPayload.heroConfig) || {};
+  for (const field of ['eyebrow', 'title', 'headline', 'subtitle', 'subheadline', 'description', 'ctaText', 'secondaryCtaText']) {
+    const cleaned = stripHtml(hero[field]);
+    if (cleaned) chunks.push(cleaned);
+  }
+
+  const sections = Array.isArray(payload.sections)
+    ? payload.sections
+    : Array.isArray(pageOrPayload.sections)
+      ? pageOrPayload.sections
+      : [];
+
+  let activeSectionCount = 0;
+  for (const sec of sections) {
+    if (!sec || typeof sec !== 'object' || sec.enabled === false) continue;
+    activeSectionCount += 1;
+    for (const field of ['title', 'subtitle', 'description', 'content', 'contentHtml', 'caption', 'ctaText']) {
+      const cleaned = stripHtml(sec[field]);
+      if (cleaned) chunks.push(cleaned);
+    }
+    if (Array.isArray(sec.items)) {
+      for (const item of sec.items) {
+        if (typeof item === 'string') {
+          const cleaned = stripHtml(item);
+          if (cleaned) chunks.push(cleaned);
+        } else if (item && typeof item === 'object') {
+          for (const k of ['title', 'label', 'subtitle', 'description', 'value', 'quote', 'answer', 'question']) {
+            const cleaned = stripHtml(item[k]);
+            if (cleaned) chunks.push(cleaned);
+          }
+        }
+      }
+    }
+  }
+
+  const seo = (payload.seo && typeof payload.seo === 'object' ? payload.seo : pageOrPayload.seo) || {};
+  for (const field of ['seoTitle', 'metaDescription']) {
+    const cleaned = stripHtml(seo[field]);
+    if (cleaned) chunks.push(cleaned);
+  }
+
+  return {
+    text: chunks.join('\n\n').trim(),
+    sectionCount: activeSectionCount,
+    seo,
+  };
+}
+
+/**
  * Deterministic Editorial & Factual Verification Analyzer (Human Content Review)
- * Checks readability, grammar/punctuation hygiene, repeated phrases, exaggerated hype terms,
+ * Checks readability, grammar/punctuation hygiene, repeated phrases, duplicate paragraphs,
+ * exaggerated hype/certification claims, construction terminology consistency, SEO quality,
  * and cross-checks corporate identity claims against verified Neon DB facts.
  */
 export function analyzeHumanContentEditorial(params: {
   targetType: string;
   targetSlug: string;
   rawText: string;
+  seo?: Record<string, any>;
+  extractedSectionCount?: number;
   verifiedFacts: {
     companyName: string;
     founderName: string;
@@ -208,7 +293,7 @@ export function analyzeHumanContentEditorial(params: {
 
   // Grammar & Style Hygiene Checks
   const grammarNotes: string[] = [];
-  if (/\s{2,}/.test(params.rawText.replace(/<[^>]+>/g, ' '))) {
+  if (/[ \t]{2,}/.test(params.rawText.replace(/<[^>]+>/g, ' '))) {
     grammarNotes.push('Contains double spacing between words.');
   }
   if (/\b(teh|recieve|seperate|occured|untill|definately|guarentee|structral|managment|enginering)\b/i.test(plain)) {
@@ -238,7 +323,48 @@ export function analyzeHumanContentEditorial(params: {
     .slice(0, 8)
     .map(([phrase, count]) => ({ phrase, count }));
 
-  // Exaggerated / unverifiable hype wording check
+  // Duplicate paragraphs / repeated blocks check
+  const paragraphs = params.rawText
+    .split(/\n{2,}/)
+    .map((p) => p.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((p) => p.split(/\s+/).length >= 6);
+  const paraCounts = new Map<string, { original: string; count: number }>();
+  for (const para of paragraphs) {
+    const norm = para.toLowerCase();
+    const existing = paraCounts.get(norm);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      paraCounts.set(norm, { original: para, count: 1 });
+    }
+  }
+  const duplicateParagraphs = Array.from(paraCounts.values())
+    .filter((item) => item.count >= 2)
+    .slice(0, 5)
+    .map((item) => ({
+      snippet: item.original.length > 90 ? `${item.original.slice(0, 87)}...` : item.original,
+      count: item.count,
+    }));
+  if (duplicateParagraphs.length > 0) {
+    grammarNotes.push(`${duplicateParagraphs.length} duplicate paragraph(s) detected across page blocks.`);
+  }
+
+  // Construction terminology & regional currency consistency
+  const terminologyNotes: string[] = [];
+  const hasFcfa = /\bFCFA\b/i.test(plain);
+  const hasXaf = /\bXAF\b/i.test(plain);
+  const hasCfaOnly = /\bCFA\b/i.test(plain) && !hasFcfa && !hasXaf;
+  if (hasCfaOnly) {
+    terminologyNotes.push('Use standardized "FCFA" or "XAF" currency notation instead of bare "CFA".');
+  }
+  if (hasFcfa && hasXaf && /\bcost|budget|rate|price\b/i.test(plain)) {
+    terminologyNotes.push('Page mixes "FCFA" and "XAF"; use "FCFA" consistently for Cameroon client pricing.');
+  }
+  if (/\bm2\b/i.test(plain) && !plain.includes('m²')) {
+    terminologyNotes.push('Consider formatting area units cleanly as "m²" rather than "m2".');
+  }
+
+  // Exaggerated / unverifiable hype & unsupported certification wording check
   const hypeLexicon = [
     '#1 in the world',
     '100% guaranteed results',
@@ -254,12 +380,11 @@ export function analyzeHumanContentEditorial(params: {
   const hypeMatches = hypeLexicon.filter((term) => plain.toLowerCase().includes(term));
 
   // Cross-check against verified Neon DB corporate facts
-  const factCheckIssues: CmsContentReviewReport['factCheckIssues'] = [];
+  const verifiedFactualFindings: CmsContentReviewReport['factCheckIssues'] = [];
   const lower = plain.toLowerCase();
 
-  // Flag unverified RCCM claim if DB has none
   if (!params.verifiedFacts.rccmNumber && /\brccm\s*[:#]?\s*[a-z0-9/-]{6,}/i.test(plain) && !/pending/i.test(plain)) {
-    factCheckIssues.push({
+    verifiedFactualFindings.push({
       severity: 'ERROR',
       field: 'rccmNumber',
       message: 'Content references a specific RCCM number, but verified Neon DB record shows registration pending.',
@@ -267,10 +392,9 @@ export function analyzeHumanContentEditorial(params: {
     });
   }
 
-  // Check NIU mismatch if NIU is mentioned
   const niuMatch = plain.match(/\bNIU\b[^A-Z0-9]*([A-Z0-9]{8,20})/i);
   if (niuMatch && niuMatch[1] && niuMatch[1].toUpperCase() !== params.verifiedFacts.niuNumber.toUpperCase()) {
-    factCheckIssues.push({
+    verifiedFactualFindings.push({
       severity: 'ERROR',
       field: 'niuNumber',
       message: `NIU mismatch: found "${niuMatch[1]}" instead of verified taxpayer number.`,
@@ -278,13 +402,12 @@ export function analyzeHumanContentEditorial(params: {
     });
   }
 
-  // Check SARL overstatement if entity registration is pending
   if (
     /pending/i.test(params.verifiedFacts.legalStatus) &&
     /\bs\.?a\.?r\.?l\.?\b/i.test(plain) &&
     !/planned|upon registration|transition|pending/i.test(plain)
   ) {
-    factCheckIssues.push({
+    verifiedFactualFindings.push({
       severity: 'WARNING',
       field: 'legalStatus',
       message: 'Text references "SARL" without noting that formal incorporation is currently pending/planned.',
@@ -292,8 +415,21 @@ export function analyzeHumanContentEditorial(params: {
     });
   }
 
+  // Flag missing corporate disclosure on governance/legal/about pages
+  if (
+    (params.targetType === 'legal' || ['about', 'legal', 'contact'].includes(params.targetSlug)) &&
+    !lower.includes('madecc')
+  ) {
+    verifiedFactualFindings.push({
+      severity: 'WARNING',
+      field: 'companyName',
+      message: `Corporate governance/legal page "/${params.targetSlug}" omits "${params.verifiedFacts.companyName}".`,
+      verifiedFact: `Verified Name: ${params.verifiedFacts.companyName}`,
+    });
+  }
+
   if (hypeMatches.length > 0) {
-    factCheckIssues.push({
+    verifiedFactualFindings.push({
       severity: 'WARNING',
       field: 'certifications',
       message: `Potentially unverified certification/superlative claim detected: ${hypeMatches.join(', ')}`,
@@ -302,7 +438,7 @@ export function analyzeHumanContentEditorial(params: {
   }
 
   if (lower.includes('douala') && !lower.includes('yaound')) {
-    factCheckIssues.push({
+    verifiedFactualFindings.push({
       severity: 'INFO',
       field: 'headquarters',
       message: 'Page mentions Douala without mentioning primary HQ in Mbankolo, Yaoundé.',
@@ -310,25 +446,56 @@ export function analyzeHumanContentEditorial(params: {
     });
   }
 
-  const recommendations: string[] = [];
-  if (factCheckIssues.some((i) => i.severity === 'ERROR')) {
-    recommendations.push('Resolve factual discrepancies against Corporate Profile before publishing.');
+  // SEO metadata & quality check (when page SEO is provided)
+  const seoNotes: string[] = [];
+  if (params.targetType === 'page' && params.seo) {
+    const seoTitle = String(params.seo.seoTitle || '').trim();
+    const metaDesc = String(params.seo.metaDescription || '').trim();
+    if (!seoTitle) {
+      seoNotes.push('Missing SEO title tag.');
+    } else if (seoTitle.length < 30 || seoTitle.length > 65) {
+      seoNotes.push(`SEO title is ${seoTitle.length} chars (target 30–65 chars).`);
+    }
+    if (!metaDesc) {
+      seoNotes.push('Missing meta description.');
+    } else if (metaDesc.length < 70 || metaDesc.length > 160) {
+      seoNotes.push(`Meta description is ${metaDesc.length} chars (target 70–160 chars).`);
+    }
+    if (params.seo.robotsIndex !== false && !params.seo.ogImage) {
+      seoNotes.push('No OpenGraph social share image configured.');
+    }
   }
+
+  const editorialSuggestions: string[] = [];
   if (grammarNotes.length > 0) {
-    recommendations.push('Review sentence length, spacing, and spelling hygiene notes.');
+    editorialSuggestions.push(...grammarNotes);
   }
   if (repeatedPhrases.length > 0) {
-    recommendations.push('Vary phrasing to eliminate repeated 3-word templates.');
+    editorialSuggestions.push('Vary phrasing to eliminate repeated 3-word templates.');
+  }
+  if (terminologyNotes.length > 0) {
+    editorialSuggestions.push(...terminologyNotes);
+  }
+  if (seoNotes.length > 0) {
+    editorialSuggestions.push(...seoNotes);
+  }
+
+  const recommendations: string[] = [];
+  if (verifiedFactualFindings.some((i) => i.severity === 'ERROR')) {
+    recommendations.push('Resolve factual discrepancies against Corporate Profile before publishing.');
+  }
+  if (editorialSuggestions.length > 0) {
+    recommendations.push('Address editorial, terminology, and SEO notes above before final approval.');
   }
   if (recommendations.length === 0) {
     recommendations.push('Copy passed automated editorial & fact consistency checks. Ready for human admin sign-off.');
   }
 
   const reviewStatus: CmsContentReviewReport['reviewStatus'] =
-    factCheckIssues.some((i) => i.severity === 'ERROR') || hypeMatches.length > 0
+    verifiedFactualFindings.some((i) => i.severity === 'ERROR') ||
+    hypeMatches.length > 0 ||
+    duplicateParagraphs.length > 0
       ? 'CHANGES_RECOMMENDED'
-      : grammarNotes.length > 1 || repeatedPhrases.length > 1
-      ? 'REVIEW_REQUIRED'
       : 'REVIEW_REQUIRED';
 
   return {
@@ -339,7 +506,7 @@ export function analyzeHumanContentEditorial(params: {
     readabilityScore,
     repeatedPhrasesCount: repeatedPhrases.length,
     hypeFlagsCount: hypeMatches.length,
-    factCheckIssues,
+    factCheckIssues: verifiedFactualFindings,
     reportJson: {
       wordCount,
       sentenceCount,
@@ -347,10 +514,16 @@ export function analyzeHumanContentEditorial(params: {
       readingEaseLabel,
       grammarNotes,
       repeatedPhrases,
+      duplicateParagraphs,
       hypeMatches,
+      terminologyNotes,
+      seoNotes,
+      editorialSuggestions,
+      verifiedFactualFindings,
+      extractedSectionCount: params.extractedSectionCount,
       recommendations,
       disclaimer:
-        'Editorial Review Assistance Only: This automated analyzer evaluates readability, repetition, and database fact consistency. It does not certify authorship or replace human editorial/legal approval.',
+        'Editorial Review Assistance Only: This automated analyzer evaluates readability, repetition, terminology, SEO completeness, and database fact consistency. It does not certify authorship or replace human editorial/legal approval.',
     },
   };
 }

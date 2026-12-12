@@ -136,6 +136,51 @@ export async function ensureCmsTables(force = false): Promise<void> {
     try {
       // 0. Ensure core publishing tables exist (strictly additive, never touches existing rows)
       await client.query(`
+        CREATE TABLE IF NOT EXISTS page_contents (
+          id SERIAL PRIMARY KEY,
+          slug TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          page_group TEXT DEFAULT 'public',
+          status TEXT NOT NULL DEFAULT 'PUBLISHED',
+          review_status TEXT DEFAULT 'NOT_REVIEWED',
+          hero_config JSON,
+          sections JSON,
+          seo JSON,
+          draft_data JSON,
+          published_data JSON,
+          version INTEGER NOT NULL DEFAULT 1,
+          last_saved_by TEXT DEFAULT 'MADECC Executive Admin',
+          approval_notes TEXT,
+          approved_by TEXT,
+          approved_at TIMESTAMP WITHOUT TIME ZONE,
+          scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE,
+          expires_at TIMESTAMP WITHOUT TIME ZONE,
+          archived_at TIMESTAMP WITHOUT TIME ZONE,
+          last_publish_error TEXT,
+          published_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now(),
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
+          updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS page_content_revisions (
+          id SERIAL PRIMARY KEY,
+          page_slug TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          snapshot_data JSON NOT NULL,
+          change_summary TEXT,
+          author TEXT DEFAULT 'MADECC Admin',
+          status TEXT DEFAULT 'PUBLISHED',
+          action_type TEXT DEFAULT 'PUBLISH',
+          published_at TIMESTAMP WITHOUT TIME ZONE,
+          is_published BOOLEAN DEFAULT false,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_page_contents_status ON page_contents (status);
+        CREATE INDEX IF NOT EXISTS idx_page_contents_group ON page_contents (page_group);
+        CREATE INDEX IF NOT EXISTS idx_page_content_revisions_slug ON page_content_revisions (page_slug);
+
         CREATE TABLE IF NOT EXISTS media_library (
           id SERIAL PRIMARY KEY,
           title TEXT NOT NULL,
@@ -180,22 +225,44 @@ export async function ensureCmsTables(force = false): Promise<void> {
         );
       `);
 
-      // 1. Safe isolated additive columns on existing CMS tables (each guarded so one missing table never blocks media_library!)
+      // 1. Unconditional safe additive migrations on page_contents & page_content_revisions
+      await client.query(`
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS page_group TEXT DEFAULT 'public';
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS review_status TEXT DEFAULT 'NOT_REVIEWED';
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS hero_config JSON;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS sections JSON;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS seo JSON;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS draft_data JSON;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS published_data JSON;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1 NOT NULL;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS last_saved_by TEXT DEFAULT 'MADECC Executive Admin';
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approval_notes TEXT;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approved_by TEXT;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS last_publish_error TEXT;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL;
+        ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL;
+
+        ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+        ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS action_type TEXT DEFAULT 'PUBLISH';
+        ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS is_published BOOLEAN DEFAULT false;
+      `);
+
+      // 1b. Non-destructive backfill for null defaults on pre-existing legacy rows
+      await client.query(`
+        UPDATE page_contents SET page_group = 'public' WHERE page_group IS NULL;
+        UPDATE page_contents SET review_status = 'NOT_REVIEWED' WHERE review_status IS NULL;
+      `);
+
+      // 1c. Isolated additive columns on other existing CMS tables
       await client.query(`
         DO $$
         BEGIN
-          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'page_contents') THEN
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS page_group TEXT DEFAULT 'public';
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS review_status TEXT DEFAULT 'NOT_REVIEWED';
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE;
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITHOUT TIME ZONE;
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approval_notes TEXT;
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approved_by TEXT;
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITHOUT TIME ZONE;
-            ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS last_publish_error TEXT;
-          END IF;
-
           IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'projects') THEN
             ALTER TABLE projects ADD COLUMN IF NOT EXISTS image_alt TEXT;
             ALTER TABLE projects ADD COLUMN IF NOT EXISTS gallery_images JSONB DEFAULT '[]'::jsonb;
@@ -497,10 +564,41 @@ export async function ensureCmsTables(force = false): Promise<void> {
       );
     }
 
+      // 6. Verify page_contents schema matches Drizzle select columns before setting ensured flag
+      const colCheck = await client.query(`
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'page_contents'
+      `);
+      const presentCols = new Set(colCheck.rows.map((r: any) => String(r.column_name)));
+      const requiredCols = [
+        'id',
+        'slug',
+        'title',
+        'page_group',
+        'status',
+        'review_status',
+        'hero_config',
+        'sections',
+        'seo',
+        'draft_data',
+        'published_data',
+        'version',
+        'scheduled_publish_at',
+        'last_publish_error',
+      ];
+      const missingCols = requiredCols.filter((c) => !presentCols.has(c));
+      if (missingCols.length > 0) {
+        throw new Error(`page_contents schema missing required columns: ${missingCols.join(', ')}`);
+      }
+
       cmsTablesEnsured = true;
       console.log('✅ [DATABASE] Website Content & Publishing Management Centre tables ensured.');
     } catch (err: any) {
-      console.error('⚠️ [CMS_DB_INIT_ERROR]', err.message);
+      cmsTablesEnsured = false;
+      console.error('⚠️ [CMS_DB_INIT_ERROR]', err?.message || err);
+      throw err;
     } finally {
       client.release();
     }
@@ -511,4 +609,72 @@ export async function ensureCmsTables(force = false): Promise<void> {
   });
 
   return cmsEnsureInFlight;
+}
+
+export async function verifyPageContentsSchema(): Promise<{
+  ok: boolean;
+  columns: string[];
+  missingColumns: string[];
+  rowCount: number;
+  error?: string;
+}> {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) {
+    return { ok: false, columns: [], missingColumns: [], rowCount: 0, error: 'Database pool not initialized' };
+  }
+  const required = [
+    'id',
+    'slug',
+    'title',
+    'page_group',
+    'status',
+    'review_status',
+    'hero_config',
+    'sections',
+    'seo',
+    'draft_data',
+    'published_data',
+    'version',
+    'last_saved_by',
+    'approval_notes',
+    'approved_by',
+    'approved_at',
+    'scheduled_publish_at',
+    'expires_at',
+    'archived_at',
+    'last_publish_error',
+    'published_at',
+    'created_at',
+    'updated_at',
+  ];
+  try {
+    const colRes = await activePool.query(`
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'page_contents'
+      ORDER BY ordinal_position
+    `);
+    const columns = colRes.rows.map((r: any) => String(r.column_name));
+    const colSet = new Set(columns);
+    const missingColumns = required.filter((c) => !colSet.has(c));
+    let rowCount = 0;
+    if (columns.length > 0) {
+      const cntRes = await activePool.query(`SELECT COUNT(*)::int AS cnt FROM page_contents`);
+      rowCount = Number(cntRes.rows[0]?.cnt || 0);
+    }
+    return {
+      ok: missingColumns.length === 0,
+      columns,
+      missingColumns,
+      rowCount,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      columns: [],
+      missingColumns: required,
+      rowCount: 0,
+      error: err?.message || String(err),
+    };
+  }
 }

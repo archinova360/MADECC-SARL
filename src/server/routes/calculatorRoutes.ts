@@ -1,5 +1,5 @@
 import express from 'express';
-import { db } from '../../db/index.ts';
+import { db, getDatabaseConnectionString, getOrInitPool } from '../../db/index.ts';
 import { 
   projectBudgetEstimates, costLibraryItems, boqs, boqSections, boqItems, 
   boqRevisions, boqAuditLogs, boqUnits, boqChangeOrders, structuralProjects, 
@@ -11,6 +11,73 @@ import { logAudit } from '../../lib/audit.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { getGeminiClient } from '../geminiService.ts';
 
+let calculatorTablesChecked = false;
+async function ensureCalculatorTables(): Promise<boolean> {
+  if (!getDatabaseConnectionString()) return false;
+  const activePool = getOrInitPool();
+  if (!activePool) return false;
+  if (calculatorTablesChecked) return true;
+  try {
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS cost_library_items (
+        id SERIAL PRIMARY KEY,
+        item_code TEXT NOT NULL UNIQUE,
+        category TEXT NOT NULL,
+        name TEXT NOT NULL,
+        unit TEXT NOT NULL,
+        base_price_xaf NUMERIC NOT NULL,
+        douala_price NUMERIC,
+        yaounde_price NUMERIC,
+        garoua_price NUMERIC,
+        supplier_name TEXT,
+        brand TEXT,
+        specifications TEXT,
+        last_updated TIMESTAMP DEFAULT NOW() NOT NULL,
+        updated_by TEXT
+      );
+      CREATE TABLE IF NOT EXISTS project_budget_estimates (
+        id SERIAL PRIMARY KEY,
+        estimate_reference TEXT NOT NULL UNIQUE,
+        client_name TEXT,
+        client_email TEXT,
+        client_phone TEXT,
+        preferred_contact_method TEXT DEFAULT 'WhatsApp',
+        project_type TEXT NOT NULL,
+        custom_project_type TEXT,
+        location TEXT NOT NULL,
+        region TEXT,
+        total_floor_area_m2 NUMERIC NOT NULL,
+        number_of_floors INTEGER DEFAULT 1 NOT NULL,
+        construction_standard TEXT DEFAULT 'Standard' NOT NULL,
+        building_configuration JSON,
+        selected_scopes JSON,
+        selected_finishes JSON,
+        mode TEXT DEFAULT 'quick' NOT NULL,
+        estimated_budget_min NUMERIC NOT NULL,
+        estimated_budget_max NUMERIC NOT NULL,
+        estimated_budget_expected NUMERIC NOT NULL,
+        cost_per_m2 NUMERIC NOT NULL,
+        rate_version TEXT DEFAULT 'MADECC-RATES-2026' NOT NULL,
+        rate_snapshot JSON,
+        line_items_breakdown JSON,
+        project_timeline TEXT,
+        notes TEXT,
+        status TEXT DEFAULT 'CALCULATED' NOT NULL,
+        lead_status TEXT DEFAULT 'NEW' NOT NULL,
+        converted_project_id INTEGER,
+        converted_boq_id INTEGER,
+        created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+        updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+      );
+    `);
+    calculatorTablesChecked = true;
+    return true;
+  } catch (err) {
+    console.warn('[CALCULATOR_TABLES_ENSURE_WARN]', err);
+    return false;
+  }
+}
+
 export function setupCalculatorRoutes(app: express.Express) {
   // --- PUBLIC PROJECT BUDGET CALCULATOR ENDPOINTS ---
   // ==========================================
@@ -18,7 +85,14 @@ export function setupCalculatorRoutes(app: express.Express) {
   // 1. Get current active rates & configuration factors
   app.get('/api/budget-calculator/rates', async (req, res) => {
     try {
-      const activeRates = await db.select().from(costLibraryItems).orderBy(costLibraryItems.category, costLibraryItems.name);
+      let activeRates: any[] = [];
+      try {
+        if (await ensureCalculatorTables()) {
+          activeRates = await db.select().from(costLibraryItems).orderBy(costLibraryItems.category, costLibraryItems.name);
+        }
+      } catch (dbErr) {
+        console.warn('[BUDGET_RATES_DB_FALLBACK]', dbErr);
+      }
       
       const regionalFactors: Record<string, number> = {
         'Centre': 1.00,
@@ -128,21 +202,38 @@ export function setupCalculatorRoutes(app: express.Express) {
       };
       const baseRatePerM2 = projectTypeBaseRates[projectType] || 220000;
 
+      // Structural & Foundation Configuration Multipliers
+      const cfg = (buildingConfiguration && typeof buildingConfiguration === 'object') ? buildingConfiguration : {};
+      let structuralFactor = 1.0;
+      if (cfg.hasBasement) structuralFactor += 0.14;
+      if (cfg.roofType === 'Concrete Flat Roof Slab') structuralFactor += 0.06;
+      else if (cfg.roofType === 'Tiles Roof') structuralFactor += 0.04;
+      else if (cfg.roofType === 'Steel Truss Framework') structuralFactor += 0.05;
+      if (cfg.foundationType === 'Raft Foundation') structuralFactor += 0.08;
+      else if (cfg.foundationType === 'Strip Foundation') structuralFactor += 0.02;
+
       // Height / Floors multiplier
-      const floorsNum = parseInt(numberOfFloors) || 1;
+      const floorsNum = Math.max(1, parseInt(numberOfFloors) || 1);
       const heightFactor = floorsNum > 1 ? 1 + (floorsNum - 1) * 0.08 : 1.0;
 
-      // Fetch active db rates for rate snapshot
-      const dbRates = await db.select().from(costLibraryItems);
+      // Fetch active db rates for rate snapshot (non-fatal if DB cold/offline)
       const ratesSnapshotMap: Record<string, any> = {};
-      dbRates.forEach(r => {
-        ratesSnapshotMap[r.itemCode] = {
-          name: r.name,
-          unit: r.unit,
-          basePriceXaf: r.basePriceXaf,
-          category: r.category
-        };
-      });
+      const dbAvailable = await ensureCalculatorTables();
+      if (dbAvailable) {
+        try {
+          const dbRates = await db.select().from(costLibraryItems);
+          dbRates.forEach((r: any) => {
+            ratesSnapshotMap[r.itemCode] = {
+              name: r.name,
+              unit: r.unit,
+              basePriceXaf: r.basePriceXaf,
+              category: r.category
+            };
+          });
+        } catch (rateErr) {
+          console.warn('[BUDGET_ESTIMATE_RATE_SNAPSHOT_WARN]', rateErr);
+        }
+      }
 
       // Default scope ratios if specific scopes selected
       const allScopeRatios: Record<string, number> = {
@@ -166,7 +257,7 @@ export function setupCalculatorRoutes(app: express.Express) {
       };
 
       // Determine active scope ratio sum
-      let selectedScopesList: string[] = Array.isArray(selectedScopes) && selectedScopes.length > 0 
+      const selectedScopesList: string[] = Array.isArray(selectedScopes) && selectedScopes.length > 0 
         ? selectedScopes 
         : Object.keys(allScopeRatios);
 
@@ -179,7 +270,7 @@ export function setupCalculatorRoutes(app: express.Express) {
       if (scopeRatioSum === 0) scopeRatioSum = 1.0;
 
       // Base unadjusted total cost
-      const rawCost = area * baseRatePerM2 * heightFactor * standardFactor * regionalFactor;
+      const rawCost = area * baseRatePerM2 * heightFactor * standardFactor * regionalFactor * structuralFactor;
 
       // Category breakdown
       const categoryBreakdown: Array<{ category: string; amountXaf: number; percentage: number }> = [];
@@ -204,54 +295,73 @@ export function setupCalculatorRoutes(app: express.Express) {
 
       // Unique Estimate Reference Code
       const randRef = 'MADECC-EST-' + new Date().getFullYear() + '-' + Math.floor(100000 + Math.random() * 900000);
+      const effectiveProjectType =
+        projectType === 'Other' && customProjectType && String(customProjectType).trim()
+          ? String(customProjectType).trim()
+          : projectType || 'Residential House';
 
-      // Insert record in Neon PostgreSQL
-      const inserted = await db.insert(projectBudgetEstimates).values({
-        estimateReference: randRef,
-        clientName: clientName || null,
-        clientEmail: clientEmail || null,
-        clientPhone: clientPhone || null,
-        preferredContactMethod: preferredContactMethod || 'WhatsApp',
-        projectType: projectType || 'Residential House',
-        customProjectType: customProjectType || null,
-        location: location || 'Yaounde',
-        region: regionKey,
-        totalFloorAreaM2: area.toString(),
-        numberOfFloors: floorsNum,
-        constructionStandard: constructionStandard || 'Standard',
-        buildingConfiguration: buildingConfiguration,
-        selectedScopes: selectedScopesList,
-        selectedFinishes: selectedFinishes,
-        mode: mode || 'quick',
-        estimatedBudgetMin: minTotal.toString(),
-        estimatedBudgetMax: maxTotal.toString(),
-        estimatedBudgetExpected: expectedTotal.toString(),
-        costPerM2: calculatedCostPerM2.toString(),
-        rateVersion: 'MADECC-RATES-2026-08',
-        rateSnapshot: ratesSnapshotMap,
-        lineItemsBreakdown: categoryBreakdown,
-        status: 'CALCULATED',
-        leadStatus: 'NEW'
-      }).returning();
+      let createdEstimateId: number | null = null;
+      let generatedAt: any = new Date().toISOString();
+      let persistedInDb = false;
 
-      const createdEstimate = inserted[0];
+      if (dbAvailable) {
+        try {
+          const inserted = await db.insert(projectBudgetEstimates).values({
+            estimateReference: randRef,
+            clientName: clientName || null,
+            clientEmail: clientEmail || null,
+            clientPhone: clientPhone || null,
+            preferredContactMethod: preferredContactMethod || 'WhatsApp',
+            projectType: effectiveProjectType,
+            customProjectType: customProjectType || null,
+            location: location || 'Yaoundé',
+            region: regionKey,
+            totalFloorAreaM2: area.toString(),
+            numberOfFloors: floorsNum,
+            constructionStandard: constructionStandard || 'Standard',
+            buildingConfiguration: cfg,
+            selectedScopes: selectedScopesList,
+            selectedFinishes: selectedFinishes,
+            mode: mode || 'quick',
+            estimatedBudgetMin: minTotal.toString(),
+            estimatedBudgetMax: maxTotal.toString(),
+            estimatedBudgetExpected: expectedTotal.toString(),
+            costPerM2: calculatedCostPerM2.toString(),
+            rateVersion: 'MADECC-RATES-2026-08',
+            rateSnapshot: ratesSnapshotMap,
+            lineItemsBreakdown: categoryBreakdown,
+            status: 'CALCULATED',
+            leadStatus: 'NEW'
+          }).returning();
+
+          if (inserted && inserted[0]) {
+            createdEstimateId = inserted[0].id;
+            generatedAt = inserted[0].createdAt || generatedAt;
+            persistedInDb = true;
+          }
+        } catch (insertErr) {
+          console.warn('[BUDGET_ESTIMATE_DB_PERSIST_WARN]', insertErr);
+        }
+      }
 
       res.json({
         success: true,
+        persistedInDb,
         estimateReference: randRef,
-        estimateId: createdEstimate.id,
-        projectType: createdEstimate.projectType,
-        location: createdEstimate.location,
+        estimateId: createdEstimateId,
+        projectType: effectiveProjectType,
+        location: location || 'Yaoundé',
+        region: regionKey,
         totalFloorAreaM2: area,
         numberOfFloors: floorsNum,
-        constructionStandard: createdEstimate.constructionStandard,
+        constructionStandard: constructionStandard || 'Standard',
         estimatedBudgetMin: minTotal,
         estimatedBudgetMax: maxTotal,
         estimatedBudgetExpected: expectedTotal,
         costPerM2: calculatedCostPerM2,
         currency: 'XAF',
         rateVersion: 'MADECC-RATES-2026-08',
-        generatedAt: createdEstimate.createdAt,
+        generatedAt,
         lineItemsBreakdown: categoryBreakdown,
         includedScopes: selectedScopesList,
         exclusions: [
@@ -281,34 +391,90 @@ export function setupCalculatorRoutes(app: express.Express) {
         clientPhone,
         preferredContactMethod = 'WhatsApp',
         projectTimeline,
-        notes
-      } = req.body;
+        notes,
+        estimateSnapshot,
+      } = req.body || {};
 
       if (!estimateReference) {
         return res.status(400).json({ error: 'Estimate reference is required.' });
       }
 
-      const existing = await db.select().from(projectBudgetEstimates).where(eq(projectBudgetEstimates.estimateReference, estimateReference)).limit(1);
-      if (existing.length === 0) {
-        return res.status(404).json({ error: 'Estimate reference not found.' });
+      let record: any = {
+        estimateReference,
+        clientName,
+        clientEmail,
+        clientPhone,
+        preferredContactMethod,
+        projectTimeline,
+        notes,
+        projectType: estimateSnapshot?.projectType || 'Residential House',
+        totalFloorAreaM2: estimateSnapshot?.totalFloorAreaM2 || 0,
+        location: estimateSnapshot?.location || 'Yaoundé',
+        constructionStandard: estimateSnapshot?.constructionStandard || 'Standard',
+        estimatedBudgetExpected: estimateSnapshot?.estimatedBudgetExpected || 0,
+      };
+
+      const dbAvailable = await ensureCalculatorTables();
+      if (dbAvailable) {
+        try {
+          const existing = await db
+            .select()
+            .from(projectBudgetEstimates)
+            .where(eq(projectBudgetEstimates.estimateReference, estimateReference))
+            .limit(1);
+
+          if (existing.length > 0) {
+            const updated = await db
+              .update(projectBudgetEstimates)
+              .set({
+                clientName,
+                clientEmail,
+                clientPhone,
+                preferredContactMethod,
+                projectTimeline,
+                notes,
+                status: 'CONTACT_REQUESTED',
+                leadStatus: 'BOQ_REQUESTED',
+                updatedAt: new Date(),
+              })
+              .where(eq(projectBudgetEstimates.estimateReference, estimateReference))
+              .returning();
+            if (updated?.[0]) record = updated[0];
+          } else if (estimateSnapshot) {
+            const inserted = await db
+              .insert(projectBudgetEstimates)
+              .values({
+                estimateReference,
+                clientName: clientName || null,
+                clientEmail: clientEmail || null,
+                clientPhone: clientPhone || null,
+                preferredContactMethod: preferredContactMethod || 'WhatsApp',
+                projectType: String(estimateSnapshot.projectType || 'Residential House'),
+                location: String(estimateSnapshot.location || 'Yaoundé'),
+                region: String(estimateSnapshot.region || 'Centre'),
+                totalFloorAreaM2: String(estimateSnapshot.totalFloorAreaM2 || 180),
+                numberOfFloors: Number(estimateSnapshot.numberOfFloors || 1),
+                constructionStandard: String(estimateSnapshot.constructionStandard || 'Standard'),
+                estimatedBudgetMin: String(estimateSnapshot.estimatedBudgetMin || 0),
+                estimatedBudgetMax: String(estimateSnapshot.estimatedBudgetMax || 0),
+                estimatedBudgetExpected: String(estimateSnapshot.estimatedBudgetExpected || 0),
+                costPerM2: String(estimateSnapshot.costPerM2 || 0),
+                lineItemsBreakdown: estimateSnapshot.lineItemsBreakdown || [],
+                selectedScopes: estimateSnapshot.includedScopes || [],
+                projectTimeline,
+                notes,
+                status: 'CONTACT_REQUESTED',
+                leadStatus: 'BOQ_REQUESTED',
+              })
+              .returning();
+            if (inserted?.[0]) record = inserted[0];
+          } else {
+            return res.status(404).json({ error: 'Estimate reference not found.' });
+          }
+        } catch (dbErr) {
+          console.warn('[BUDGET_LEAD_DB_WARN]', dbErr);
+        }
       }
-
-      const updated = await db.update(projectBudgetEstimates)
-        .set({
-          clientName,
-          clientEmail,
-          clientPhone,
-          preferredContactMethod,
-          projectTimeline,
-          notes,
-          status: 'CONTACT_REQUESTED',
-          leadStatus: 'BOQ_REQUESTED',
-          updatedAt: new Date()
-        })
-        .where(eq(projectBudgetEstimates.estimateReference, estimateReference))
-        .returning();
-
-      const record = updated[0];
 
       // Send SMTP email notification to admin (kreboya603@gmail.com)
       const emailSubject = `[MADECC GROUP] New Client Budget Estimate Request: ${estimateReference}`;
@@ -503,7 +669,10 @@ export function setupCalculatorRoutes(app: express.Express) {
   // 6. Cost Library Rates Management (Admin)
   app.get('/api/cost-library', async (req, res) => {
     try {
-      const items = await db.select().from(costLibraryItems).orderBy(costLibraryItems.category, costLibraryItems.name);
+      let items: any[] = [];
+      if (await ensureCalculatorTables()) {
+        items = await db.select().from(costLibraryItems).orderBy(costLibraryItems.category, costLibraryItems.name);
+      }
       res.json(items);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -561,7 +730,14 @@ export function setupCalculatorRoutes(app: express.Express) {
 
   app.get('/api/public/construction-cost-guide', async (req, res) => {
     try {
-      const allRates = await db.select().from(costLibraryItems).orderBy(costLibraryItems.category, costLibraryItems.name);
+      let allRates: any[] = [];
+      try {
+        if (await ensureCalculatorTables()) {
+          allRates = await db.select().from(costLibraryItems).orderBy(costLibraryItems.category, costLibraryItems.name);
+        }
+      } catch (dbErr) {
+        console.warn('[COST_GUIDE_DB_FALLBACK]', dbErr);
+      }
       
       const materials = allRates.filter(r => r.category === 'Material');
       const labour = allRates.filter(r => r.category === 'Labour');

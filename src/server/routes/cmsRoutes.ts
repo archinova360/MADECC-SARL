@@ -3,7 +3,7 @@ import { db } from '../../db/index.ts';
 import { 
   categories, services, projects, projectProgress, blogPosts, galleryItems, heroBanners, 
   faqCategories, faqs, sustainabilityContent, sustainabilityInitiatives, socialImpactProjects, 
-  impactMetrics, pageContents, pageContentRevisions, siteSettings, mediaLibrary, cmsActivityLogs, cmsContentRevisions,
+  impactMetrics, siteSettings, mediaLibrary, cmsActivityLogs, cmsContentRevisions,
   teamMembers, companyDocuments, auditLogs, appointments, contactMessages, newsletterSubscribers, users, signedContracts, signedReceipts, reviews
 } from '../../db/schema.ts';
 import { eq, desc, and, sql, or } from 'drizzle-orm';
@@ -15,9 +15,15 @@ import { seedDatabase } from '../../db/seed.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { getSiteSettings, upsertSiteSettings } from '../../db/ensureSiteSettings.ts';
 import { ensureWebsiteDevelopmentServices } from '../../db/ensureWebServices.ts';
-import { sanitizeCmsPagePayload } from '../cmsSanitizer.ts';
-import { processDueCmsSchedules, ensureCoreCmsPagesExist } from './cmsPublishingRoutes.ts';
-import { ALL_PUBLIC_PAGE_TEMPLATES } from '../cmsDefaultPages.ts';
+import {
+  getAllManagedPages,
+  getPageBySlug,
+  getPageRevisions,
+  publishPage,
+  restorePageRevision,
+  savePageDraft,
+  transitionPageWorkflow,
+} from '../services/pageContentService.ts';
 import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
 import { ensureMediaStorageTables } from '../../db/ensureMediaStorageTables.ts';
 import { publicationHistory } from '../../db/schema.ts';
@@ -1079,21 +1085,11 @@ export function setupCmsRoutes(app: express.Express) {
   // 2. CMS Pages List
   app.get('/api/cms/pages', async (req: any, res) => {
     try {
-      await processDueCmsSchedules();
-      await ensureCoreCmsPagesExist();
-      const allPages = await db.select({
-        id: pageContents.id,
-        slug: pageContents.slug,
-        title: pageContents.title,
-        pageGroup: pageContents.pageGroup,
-        status: pageContents.status,
-        reviewStatus: pageContents.reviewStatus,
-        version: pageContents.version,
-        scheduledPublishAt: pageContents.scheduledPublishAt,
-        lastSavedBy: pageContents.lastSavedBy,
-        publishedAt: pageContents.publishedAt,
-        updatedAt: pageContents.updatedAt
-      }).from(pageContents).orderBy(pageContents.id, pageContents.slug);
+      const allPages = await getAllManagedPages({
+        pageGroup: typeof req.query.pageGroup === 'string' ? req.query.pageGroup : undefined,
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      });
 
       const hiddenSlugs = allPages
         .filter((p) => p.status === 'UNPUBLISHED' || p.status === 'ARCHIVED')
@@ -1110,19 +1106,32 @@ export function setupCmsRoutes(app: express.Express) {
         }
       }
 
-      res.json({ success: true, pages, hiddenSlugs });
+      const compactPages = pages.map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        title: p.title,
+        pageGroup: p.pageGroup,
+        status: p.status,
+        reviewStatus: p.reviewStatus,
+        version: p.version,
+        scheduledPublishAt: p.scheduledPublishAt,
+        lastSavedBy: p.lastSavedBy,
+        publishedAt: p.publishedAt,
+        updatedAt: p.updatedAt,
+      }));
+
+      res.json({ success: true, pages: compactPages, hiddenSlugs });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   // 3. CMS Page Details (Live vs Draft)
   app.get('/api/cms/pages/:slug', async (req: any, res, next) => {
     try {
-      await processDueCmsSchedules();
       const { slug } = req.params;
       if (slug === 'manage') return next();
-      const { mode } = req.query; // 'draft' or 'live' (default)
+      const mode = req.query.mode === 'draft' ? 'draft' : 'live';
 
       if (mode === 'draft') {
         const staffUser = await resolveOptionalStaffOrAdmin(req);
@@ -1131,73 +1140,21 @@ export function setupCmsRoutes(app: express.Express) {
         }
       }
 
-      let pages = await db.select().from(pageContents).where(eq(pageContents.slug, slug)).limit(1);
-
-      const template = ALL_PUBLIC_PAGE_TEMPLATES.find((t) => t.slug === slug);
-      if (pages.length === 0 && template) {
-        const payload = {
-          heroConfig: template.heroConfig,
-          sections: template.sections,
-          seo: template.seo,
-        };
-        const inserted = await db.insert(pageContents).values({
-          slug: template.slug,
-          title: template.title,
-          pageGroup: template.group,
-          status: 'PUBLISHED',
-          version: 1,
-          heroConfig: template.heroConfig,
-          sections: template.sections,
-          seo: template.seo,
-          draftData: payload,
-          publishedData: payload,
-          lastSavedBy: 'MADECC System Auto-Initializer',
-          publishedAt: new Date(),
-          updatedAt: new Date()
-        }).onConflictDoNothing().returning();
-
-        if (inserted.length > 0) {
-          pages = inserted;
-        } else {
-          pages = await db.select().from(pageContents).where(eq(pageContents.slug, slug)).limit(1);
-        }
-      }
-
-      if (pages.length === 0) {
+      const resolved = await getPageBySlug(slug, { mode, autoSeedTemplate: true });
+      if (!resolved) {
         return res.status(404).json({ error: `Page with slug "${slug}" not found` });
       }
 
-      const page = pages[0];
-      if (mode !== 'draft') {
-        if (
-          page.status === 'UNPUBLISHED' ||
-          page.status === 'ARCHIVED' ||
-          (page.status !== 'PUBLISHED' && !page.publishedData)
-        ) {
-          return res.status(404).json({
-            success: false,
-            unpublished: true,
-            status: page.status,
-            error: 'Page is not currently published'
-          });
-        }
-      }
-      let pageData: any = {};
-
-      if (mode === 'draft') {
-        pageData = page.draftData || page.publishedData || {
-          heroConfig: page.heroConfig,
-          sections: page.sections,
-          seo: page.seo
-        };
-      } else {
-        pageData = page.publishedData || {
-          heroConfig: page.heroConfig,
-          sections: page.sections,
-          seo: page.seo
-        };
+      if (resolved.unpublished) {
+        return res.status(404).json({
+          success: false,
+          unpublished: true,
+          status: resolved.page.status,
+          error: 'Page is not currently published',
+        });
       }
 
+      const page = resolved.page;
       res.json({
         success: true,
         id: page.id,
@@ -1208,11 +1165,11 @@ export function setupCmsRoutes(app: express.Express) {
         lastSavedBy: page.lastSavedBy,
         publishedAt: page.publishedAt,
         updatedAt: page.updatedAt,
-        heroConfig: pageData.heroConfig || page.heroConfig,
-        sections: pageData.sections || page.sections || [],
-        seo: pageData.seo || page.seo || {},
+        heroConfig: resolved.heroConfig,
+        sections: resolved.sections,
+        seo: resolved.seo,
         ...(mode === 'draft' ? { draftData: page.draftData } : {}),
-        publishedData: page.publishedData
+        publishedData: page.publishedData,
       });
     } catch (error: any) {
       return sendPublishError(res, error);
@@ -1221,73 +1178,22 @@ export function setupCmsRoutes(app: express.Express) {
 
   // 4. Save Page Draft (does NOT affect live published site or flip PUBLISHED status to DRAFT)
   app.put('/api/cms/pages/:slug/draft', requireStaffOrAdmin, async (req: any, res) => {
+    const slug = String(req.params.slug || '').trim();
+    const actor = req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin';
     try {
-      if (!hasActiveDatabase()) {
-        return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
-      }
-      await ensureCmsTables();
-      const { slug } = req.params;
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const { heroConfig, sections, seo, title } = body;
-
-      const existing = await db.select().from(pageContents).where(eq(pageContents.slug, slug)).limit(1);
-      const draftPayload = normalizeJsonField(
-        sanitizeCmsPagePayload({
-          heroConfig: heroConfig ?? (existing[0]?.draftData as any)?.heroConfig ?? existing[0]?.heroConfig ?? {},
-          sections: sections ?? (existing[0]?.draftData as any)?.sections ?? existing[0]?.sections ?? [],
-          seo: seo ?? (existing[0]?.draftData as any)?.seo ?? existing[0]?.seo ?? {},
-        }),
-        { heroConfig: {}, sections: [], seo: {} }
+      const pageRecord = await savePageDraft(
+        slug,
+        {
+          title: body.title,
+          pageGroup: body.pageGroup,
+          heroConfig: body.heroConfig,
+          sections: body.sections,
+          seo: body.seo,
+        },
+        actor,
+        req.dbUser?.email
       );
-
-      let pageRecord;
-      if (existing.length > 0) {
-        const updated = await db.update(pageContents)
-          .set({
-            title: title ? String(title).trim() : existing[0].title,
-            draftData: draftPayload,
-            // Preserve PUBLISHED live status while storing unpublished changes inside draftData
-            status: existing[0].status === 'PUBLISHED' ? 'PUBLISHED' : existing[0].status || 'DRAFT',
-            lastSavedBy: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin',
-            updatedAt: new Date()
-          })
-          .where(eq(pageContents.id, existing[0].id))
-          .returning();
-        pageRecord = updated[0];
-      } else {
-        const inserted = await db.insert(pageContents).values({
-          slug,
-          title: (title && String(title).trim()) || slug.toUpperCase(),
-          status: 'DRAFT',
-          heroConfig: draftPayload.heroConfig || {},
-          sections: Array.isArray(draftPayload.sections) ? draftPayload.sections : [],
-          seo: draftPayload.seo || {},
-          draftData: draftPayload,
-          version: 1,
-          lastSavedBy: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin'
-        }).returning();
-        pageRecord = inserted[0];
-      }
-
-      await recordPublishingOperation({
-        moduleType: 'page',
-        entityId: pageRecord.id,
-        entitySlug: slug,
-        entityTitle: pageRecord.title,
-        action: 'SAVE_DRAFT',
-        status: 'DRAFT',
-        fromStatus: existing[0]?.status || 'NONE',
-        performedBy: req.dbUser?.email || 'Admin',
-      });
-
-      await db.insert(cmsActivityLogs).values({
-        module: 'PAGE_BUILDER',
-        action: 'DRAFT_SAVE',
-        recordId: String(pageRecord.id),
-        recordTitle: `Page: ${pageRecord.title} (${slug})`,
-        performedBy: req.dbUser?.email || 'Admin',
-        details: `Saved draft for page ${slug}`
-      }).catch(e => console.warn('[CMS_LOG]', e));
 
       return sendPublishSuccess(res, {
         page: pageRecord,
@@ -1297,124 +1203,42 @@ export function setupCmsRoutes(app: express.Express) {
     } catch (error: any) {
       await recordPublishingOperation({
         moduleType: 'page',
-        entitySlug: req.params?.slug,
-        entityTitle: `Page: ${req.params?.slug || 'unknown'}`,
+        entitySlug: slug,
+        entityTitle: `Page: ${slug || 'unknown'}`,
         action: 'SAVE_DRAFT',
         status: 'DEPLOYMENT_FAILED',
         errorCode: error?.code || 'DRAFT_SAVE_ERROR',
         errorMessage: error?.message || 'Failed to save draft',
-        performedBy: req.dbUser?.email || 'Admin',
-      });
-      return sendPublishError(res, error);
+        performedBy: req.dbUser?.email || actor,
+      }).catch(() => {});
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
-  // 5. Publish Page (makes draft live, bumps version, records revision snapshot + publication history)
+  // 5. Publish Page (atomic transaction: makes draft live, bumps version, records revision snapshot + publication history)
   app.post('/api/cms/pages/:slug/publish', requireStaffOrAdmin, async (req: any, res) => {
     const slug = String(req.params.slug || '').trim();
     const actor = req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin';
     try {
-      if (!hasActiveDatabase()) {
-        return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
-      }
-      await ensureCmsTables();
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const { heroConfig, sections, seo, changeSummary, title } = body;
-
-      const existing = await db.select().from(pageContents).where(eq(pageContents.slug, slug)).limit(1);
-      if (existing.length === 0) {
-        return sendPublishError(res, `Page "${slug}" not found to publish`, 404, 'PAGE_NOT_FOUND');
-      }
-
-      const currentPage = existing[0];
-      const publishPayload = normalizeJsonField(
-        sanitizeCmsPagePayload({
-          heroConfig: heroConfig ?? (currentPage.draftData as any)?.heroConfig ?? currentPage.heroConfig ?? {},
-          sections: sections ?? (currentPage.draftData as any)?.sections ?? currentPage.sections ?? [],
-          seo: seo ?? (currentPage.draftData as any)?.seo ?? currentPage.seo ?? {}
-        }),
-        { heroConfig: {}, sections: [], seo: {} }
+      const result = await publishPage(
+        slug,
+        {
+          title: body.title,
+          heroConfig: body.heroConfig,
+          sections: body.sections,
+          seo: body.seo,
+          changeSummary: body.changeSummary,
+        },
+        actor,
+        req.dbUser?.email
       );
-      const liveHero = publishPayload.heroConfig || {};
-      const liveSections = Array.isArray(publishPayload.sections) ? publishPayload.sections : [];
-      const liveSeo = publishPayload.seo || {};
-
-      const newVersion = (currentPage.version || 1) + 1;
-      const now = new Date();
-      const finalTitle = (title && String(title).trim()) || currentPage.title;
-
-      // 1. Update Page record
-      const updated = await db.update(pageContents)
-        .set({
-          title: finalTitle,
-          heroConfig: liveHero,
-          sections: liveSections,
-          seo: liveSeo,
-          publishedData: publishPayload,
-          draftData: publishPayload,
-          status: 'PUBLISHED',
-          version: newVersion,
-          lastSavedBy: actor,
-          lastPublishError: null,
-          publishedAt: now,
-          updatedAt: now
-        })
-        .where(eq(pageContents.id, currentPage.id))
-        .returning();
-
-      // 2. Save revision snapshot for Undo / Restore
-      await db.insert(pageContentRevisions).values({
-        pageSlug: slug,
-        version: newVersion,
-        title: `${finalTitle} - Version ${newVersion}`,
-        snapshotData: publishPayload,
-        changeSummary: changeSummary || `Published version ${newVersion} via CMS Admin`,
-        author: actor,
-        isPublished: true,
-        createdAt: now
-      }).catch(e => console.warn('[CMS_REVISION_WARN]', e?.message || e));
-
-      // 3. Record in legacy publication_history + unified publishing_operations
-      await db.insert(publicationHistory).values({
-        targetType: 'page',
-        targetSlug: slug,
-        targetTitle: finalTitle,
-        action: 'PUBLISH',
-        fromStatus: currentPage.status || 'DRAFT',
-        toStatus: 'PUBLISHED',
-        version: newVersion,
-        success: true,
-        performedBy: actor,
-        details: changeSummary || `Published live version ${newVersion}`,
-      }).catch(e => console.warn('[PUB_HIST_WARN]', e?.message || e));
-
-      await recordPublishingOperation({
-        moduleType: 'page',
-        entityId: currentPage.id,
-        entitySlug: slug,
-        entityTitle: finalTitle,
-        action: 'PUBLISH',
-        status: 'PUBLISHED_TO_DATABASE',
-        fromStatus: currentPage.status || 'DRAFT',
-        requiresDeploy: false,
-        performedBy: req.dbUser?.email || actor,
-      });
-
-      // 4. Log activity
-      await db.insert(cmsActivityLogs).values({
-        module: 'PAGE_BUILDER',
-        action: 'PUBLISH',
-        recordId: String(currentPage.id),
-        recordTitle: `Page: ${finalTitle} (${slug}) v${newVersion}`,
-        performedBy: req.dbUser?.email || 'Admin',
-        details: `Published live version ${newVersion} with ${liveSections.length} sections`
-      }).catch(e => console.warn('[CMS_LOG]', e));
 
       return sendPublishSuccess(res, {
-        page: updated[0],
-        version: newVersion,
+        page: result.page,
+        version: result.version,
         publishStatus: 'PUBLISHED_TO_DATABASE',
-        message: `Published "${finalTitle}" (v${newVersion}) to Neon PostgreSQL database.`,
+        message: `Published "${result.page.title}" (v${result.version}) to Neon PostgreSQL database.`,
       });
     } catch (error: any) {
       await recordPublishingOperation({
@@ -1426,109 +1250,46 @@ export function setupCmsRoutes(app: express.Express) {
         errorCode: error?.code || 'PAGE_PUBLISH_ERROR',
         errorMessage: error?.message || 'Unknown publish error',
         performedBy: req.dbUser?.email || actor,
-      });
-      return sendPublishError(res, error);
+      }).catch(() => {});
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   // 6. Unpublish Page
   app.post('/api/cms/pages/:slug/unpublish', requireStaffOrAdmin, async (req: any, res) => {
     try {
-      if (!hasActiveDatabase()) {
-        return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
-      }
-      await ensureCmsTables();
-      const { slug } = req.params;
-      const updated = await db.update(pageContents)
-        .set({ status: 'UNPUBLISHED', updatedAt: new Date() })
-        .where(eq(pageContents.slug, slug))
-        .returning();
-
-      if (updated.length === 0) {
-        return sendPublishError(res, `Page "${slug}" not found`, 404, 'PAGE_NOT_FOUND');
-      }
-
-      await recordPublishingOperation({
-        moduleType: 'page',
-        entityId: updated[0].id,
-        entitySlug: slug,
-        entityTitle: updated[0].title,
-        action: 'UNPUBLISH',
-        status: 'DRAFT',
-        fromStatus: 'PUBLISHED',
-        performedBy: req.dbUser?.email || 'Admin',
-      });
-
-      await db.insert(cmsActivityLogs).values({
-        module: 'PAGE_BUILDER',
-        action: 'UNPUBLISH',
-        recordId: String(updated[0].id),
-        recordTitle: `Page: ${updated[0].title} (${slug})`,
-        performedBy: req.dbUser?.email || 'Admin',
-        details: `Unpublished page ${slug}`
-      }).catch(e => console.warn('[CMS_LOG]', e));
-
-      return sendPublishSuccess(res, { page: updated[0], message: `Page "${updated[0].title}" unpublished.` });
+      const slug = String(req.params.slug || '').trim();
+      const actor = req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin';
+      const result = await transitionPageWorkflow(slug, 'unpublish', {}, actor, req.dbUser?.email);
+      return sendPublishSuccess(res, { page: result.page, message: `Page "${result.page.title}" unpublished.` });
     } catch (error: any) {
-      return sendPublishError(res, error);
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   // 7. Get Page Revisions (Version History)
   app.get('/api/cms/pages/:slug/revisions', requireStaffOrAdmin, async (req: any, res) => {
     try {
-      const { slug } = req.params;
-      const revisions = await db.select()
-        .from(pageContentRevisions)
-        .where(eq(pageContentRevisions.pageSlug, slug))
-        .orderBy(desc(pageContentRevisions.createdAt));
-
+      const revisions = await getPageRevisions(String(req.params.slug || '').trim());
       res.json({ success: true, revisions });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   // 8. Restore Revision Snapshot
   app.post('/api/cms/pages/:slug/restore/:revisionId', requireStaffOrAdmin, async (req: any, res) => {
     try {
-      const { slug, revisionId } = req.params;
-      const rev = await db.select()
-        .from(pageContentRevisions)
-        .where(and(eq(pageContentRevisions.id, Number(revisionId)), eq(pageContentRevisions.pageSlug, slug)))
-        .limit(1);
-
-      if (rev.length === 0) {
-        return res.status(404).json({ error: 'Revision not found' });
+      const slug = String(req.params.slug || '').trim();
+      const revId = parsePositiveRouteId(req.params.revisionId);
+      if (!revId) {
+        return sendPublishError(res, 'Valid revisionId is required.', 400, 'INVALID_REVISION_ID');
       }
-
-      const snapshot = rev[0].snapshotData as any;
-      if (!snapshot) {
-        return res.status(400).json({ error: 'Selected revision has no snapshot data' });
-      }
-
-      const updated = await db.update(pageContents)
-        .set({
-          draftData: snapshot,
-          status: 'DRAFT',
-          lastSavedBy: req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin',
-          updatedAt: new Date()
-        })
-        .where(eq(pageContents.slug, slug))
-        .returning();
-
-      await db.insert(cmsActivityLogs).values({
-        module: 'PAGE_BUILDER',
-        action: 'RESTORE_REVISION',
-        recordId: String(revisionId),
-        recordTitle: `Page: ${slug} restored to revision #${revisionId} (v${rev[0].version})`,
-        performedBy: req.dbUser?.email || 'Admin',
-        details: `Restored snapshot from ${new Date(rev[0].createdAt).toLocaleDateString()}`
-      }).catch(e => console.warn('[CMS_LOG]', e));
-
-      res.json({ success: true, page: updated[0], restoredRevision: rev[0] });
+      const actor = req.dbUser?.displayName || req.dbUser?.email || 'MADECC Admin';
+      const result = await restorePageRevision(slug, revId, actor, req.dbUser?.email);
+      res.json({ success: true, page: result.page, restoredRevision: result.restoredRevision });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -1936,7 +1697,7 @@ export function setupCmsRoutes(app: express.Express) {
       if (!force) {
         const usedIn: string[] = [];
         const [allPages, allBanners, allProjects, allBlogs] = await Promise.all([
-          db.select().from(pageContents).catch(() => []),
+          getAllManagedPages().catch(() => []),
           db.select().from(heroBanners).catch(() => []),
           db.select().from(projects).catch(() => []),
           db.select().from(blogPosts).catch(() => [])

@@ -1,6 +1,7 @@
 /ads.txt       /ads.txt       200
-/sitemap.xml   /sitemap.xml   200
-/robots.txt    /robots.txt    200
-/api/*         /.netlify/functions/api/:splat  200
+/sitemap.xml   /.netlify/functions/api/sitemap.xml  200
+/robots.txt    /.netlify/functions/api/robots.txt   200
+/llms.txt      /.netlify/functions/api/llms.txt     200
+/api/*         /.netlify/functions/api/:splat       200
 /uploads/*     /.netlify/functions/api/uploads/:splat  200
-/*             /index.html                     200
+/*             /index.html                          200

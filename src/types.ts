@@ -911,7 +911,18 @@ export interface CmsContentReviewReport {
     readingEaseLabel: string;
     grammarNotes: string[];
     repeatedPhrases: Array<{ phrase: string; count: number }>;
+    duplicateParagraphs?: Array<{ snippet: string; count: number }>;
     hypeMatches: string[];
+    terminologyNotes?: string[];
+    seoNotes?: string[];
+    editorialSuggestions?: string[];
+    verifiedFactualFindings?: Array<{
+      severity: 'ERROR' | 'WARNING' | 'INFO';
+      field: string;
+      message: string;
+      verifiedFact: string;
+    }>;
+    extractedSectionCount?: number;
     recommendations: string[];
     disclaimer: string;
   };

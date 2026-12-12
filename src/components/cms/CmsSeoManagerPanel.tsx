@@ -158,9 +158,24 @@ export default function CmsSeoManagerPanel() {
         </div>
       )}
 
+      <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-300 flex items-center gap-2">
+        <Info className="w-4 h-4 text-sky-400 shrink-0" />
+        <span>
+          Public routes only: private routes (<code>/admin</code>, <code>/login</code>, <code>/register</code>, <code>/client</code>, <code>/portal</code>) are automatically locked to <code>noindex, nofollow</code> and excluded from search audits.
+        </span>
+      </div>
+
       {toast && (
-        <div className={`p-3 rounded-xl text-xs font-bold ${toast.type === 'success' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
-          {toast.msg}
+        <div className={`p-3 rounded-xl text-xs font-bold flex items-center justify-between gap-3 ${toast.type === 'success' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'}`}>
+          <span>{toast.msg}</span>
+          {toast.type === 'error' && (
+            <button
+              onClick={loadAudit}
+              className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 shrink-0"
+            >
+              Retry Audit
+            </button>
+          )}
         </div>
       )}
 
@@ -237,9 +252,16 @@ export default function CmsSeoManagerPanel() {
           {/* Fields */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div>
-              <label className="block font-semibold text-slate-300 mb-1">
-                SEO Title ({seoForm.seoTitle.length}/65 chars recommended)
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-semibold text-slate-300">SEO Title</label>
+                <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                  seoForm.seoTitle.length >= 30 && seoForm.seoTitle.length <= 65
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-amber-500/15 text-amber-300'
+                }`}>
+                  {seoForm.seoTitle.length}/65 chars
+                </span>
+              </div>
               <input
                 type="text"
                 value={seoForm.seoTitle}
@@ -259,9 +281,16 @@ export default function CmsSeoManagerPanel() {
           </div>
 
           <div className="text-xs">
-            <label className="block font-semibold text-slate-300 mb-1">
-              Meta Description ({seoForm.metaDescription.length}/160 chars recommended)
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="font-semibold text-slate-300">Meta Description</label>
+              <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                seoForm.metaDescription.length >= 70 && seoForm.metaDescription.length <= 160
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-amber-500/15 text-amber-300'
+              }`}>
+                {seoForm.metaDescription.length}/160 chars
+              </span>
+            </div>
             <textarea
               rows={2}
               value={seoForm.metaDescription}
@@ -316,6 +345,17 @@ export default function CmsSeoManagerPanel() {
             </div>
           </div>
 
+          <div className="text-xs">
+            <label className="block font-semibold text-slate-300 mb-1">Open Graph Description</label>
+            <textarea
+              rows={2}
+              value={seoForm.ogDescription}
+              onChange={(e) => setSeoForm({ ...seoForm, ogDescription: e.target.value })}
+              placeholder="Social share summary (defaults to Meta Description when left blank)"
+              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white"
+            />
+          </div>
+
           <div className="flex flex-wrap gap-6 text-xs pt-1">
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -335,8 +375,48 @@ export default function CmsSeoManagerPanel() {
             </label>
           </div>
 
+          {/* Search & Social Snippet Preview */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+            <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+              <div className="text-[10px] font-mono uppercase text-slate-400">Google Search Snippet Preview</div>
+              <div className="text-[11px] font-mono text-emerald-400 truncate">
+                {seoForm.canonicalUrl || `https://madeccgroup.online/${selectedSlug === 'home' ? '' : selectedSlug}`}
+              </div>
+              <div className="text-sm font-bold text-sky-400 truncate">
+                {seoForm.seoTitle || currentAudit?.title || 'Untitled Page'}
+              </div>
+              <div className="text-xs text-slate-300 line-clamp-2">
+                {seoForm.metaDescription || 'No meta description set yet.'}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+              <div className="text-[10px] font-mono uppercase text-slate-400">Open Graph Social Card Preview</div>
+              <div className="text-xs font-bold text-white truncate">
+                {seoForm.ogTitle || seoForm.seoTitle || currentAudit?.title || 'Untitled Page'}
+              </div>
+              <div className="text-[11px] text-slate-400 line-clamp-2">
+                {seoForm.ogDescription || seoForm.metaDescription || 'No Open Graph summary set yet.'}
+              </div>
+              <div className="text-[10px] font-mono text-amber-400 truncate">
+                Image: {seoForm.ogImage || 'Using site default (/logo.webp)'}
+              </div>
+            </div>
+          </div>
+
           <div>
-            <div className="text-[11px] font-mono text-slate-400 mb-1">Generated Schema.org JSON-LD Preview</div>
+            <div className="flex items-center justify-between mb-1">
+              <div className="text-[11px] font-mono text-slate-400">Generated Schema.org JSON-LD Preview</div>
+              <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                sampleJsonLd['@context'] && sampleJsonLd['@type'] && sampleJsonLd.name && sampleJsonLd.description && sampleJsonLd.url
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-amber-500/15 text-amber-300'
+              }`}>
+                {sampleJsonLd['@context'] && sampleJsonLd['@type'] && sampleJsonLd.name && sampleJsonLd.description && sampleJsonLd.url
+                  ? 'Valid Schema Fields'
+                  : 'Missing title or description'}
+              </span>
+            </div>
             <pre className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-300 overflow-x-auto">
               {JSON.stringify(sampleJsonLd, null, 2)}
             </pre>

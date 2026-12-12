@@ -1,7 +1,6 @@
 import type express from 'express';
 import { getOrInitPool, db } from '../../db/index.ts';
 import {
-  pageContents,
   blogPosts,
   projects,
   services,
@@ -34,6 +33,11 @@ import {
   sendPublishError,
   sendPublishSuccess,
 } from '../publishingContract.ts';
+import {
+  getAllManagedPages,
+  publishPage,
+  transitionPageWorkflow,
+} from '../services/pageContentService.ts';
 import { logAudit } from '../../lib/audit.ts';
 
 /**
@@ -141,7 +145,17 @@ export function setupPublishingHubRoutes(app: express.Express) {
       };
 
       let legacyHistory: any[] = [];
+      const queryWarnings: string[] = [];
       if (dbConnected) {
+        const track = async <T>(label: string, p: Promise<T>, fallback: T): Promise<T> => {
+          try {
+            return await p;
+          } catch (e: any) {
+            queryWarnings.push(`${label}: ${e?.code || e?.message || 'query failed'}`);
+            return fallback;
+          }
+        };
+
         const [
           pagesRows,
           blogRows,
@@ -153,15 +167,15 @@ export function setupPublishingHubRoutes(app: express.Express) {
           prodRows,
           histRows,
         ] = await Promise.all([
-          db.select({ status: pageContents.status }).from(pageContents).catch(() => []),
-          db.select({ status: blogPosts.status }).from(blogPosts).catch(() => []),
-          db.select({ publishStatus: projects.publishStatus }).from(projects).catch(() => []),
-          db.select({ status: services.status }).from(services).catch(() => []),
-          db.select({ active: heroBanners.active }).from(heroBanners).catch(() => []),
-          db.select({ id: galleryItems.id }).from(galleryItems).catch(() => []),
-          db.select({ status: legalDocuments.status }).from(legalDocuments).catch(() => []),
-          db.select({ status: salesProducts.status }).from(salesProducts).catch(() => []),
-          db.select().from(publicationHistory).orderBy(desc(publicationHistory.createdAt)).limit(25).catch(() => []),
+          getAllManagedPages(),
+          track('blog_posts', db.select({ status: blogPosts.status }).from(blogPosts), []),
+          track('projects', db.select({ publishStatus: projects.publishStatus }).from(projects), []),
+          track('services', db.select({ status: services.status }).from(services), []),
+          track('hero_banners', db.select({ active: heroBanners.active }).from(heroBanners), []),
+          track('gallery_items', db.select({ id: galleryItems.id }).from(galleryItems), []),
+          track('legal_documents', db.select({ status: legalDocuments.status }).from(legalDocuments), []),
+          track('sales_products', db.select({ status: salesProducts.status }).from(salesProducts), []),
+          track('publication_history', db.select().from(publicationHistory).orderBy(desc(publicationHistory.createdAt)).limit(25), []),
         ]);
 
         counts.pagesPublished = pagesRows.filter((r: any) => r.status === 'PUBLISHED').length;
@@ -197,13 +211,14 @@ export function setupPublishingHubRoutes(app: express.Express) {
         netlifyConfig,
         counts,
         queueSummary,
+        warnings: queryWarnings,
         dependencyMap: PUBLISHING_DEPENDENCY_MAP,
         recentOperations: operations.slice(0, 20),
         legacyPublicationHistory: legacyHistory,
         recentDeployments: storedDeploys,
       });
     } catch (err: any) {
-      return sendPublishError(res, err);
+      return sendPublishError(res, err, err?.status, err?.code);
     }
   });
 
@@ -234,7 +249,7 @@ export function setupPublishingHubRoutes(app: express.Express) {
       }
 
       const [pagesRows, blogRows, projRows, srvRows, prodRows, failedOps] = await Promise.all([
-        db.select().from(pageContents).catch(() => []),
+        getAllManagedPages(),
         db.select().from(blogPosts).catch(() => []),
         db.select().from(projects).catch(() => []),
         db.select().from(services).catch(() => []),
@@ -347,28 +362,14 @@ export function setupPublishingHubRoutes(app: express.Express) {
       if (moduleType === 'page') {
         const pageSlug = String(slug || '').trim();
         if (!pageSlug) return sendPublishError(res, 'Page slug is required.', 400);
-        const rows = await db.select().from(pageContents).where(eq(pageContents.slug, pageSlug)).limit(1);
-        if (rows.length === 0) return sendPublishError(res, 'Page not found.', 404);
-        const p = rows[0];
-        entityTitle = p.title;
-        const pageStatus = cleanAction === 'UNPUBLISH' ? 'UNPUBLISHED' : targetStatus;
-        await db
-          .update(pageContents)
-          .set({
-            status: pageStatus,
-            ...(cleanAction === 'PUBLISH'
-              ? {
-                  publishedData: p.draftData || { heroConfig: p.heroConfig, sections: p.sections, seo: p.seo },
-                  publishedAt: now,
-                  version: (p.version || 1) + 1,
-                  scheduledPublishAt: null,
-                  lastPublishError: null,
-                }
-              : {}),
-            updatedAt: now,
-            lastSavedBy: actor,
-          })
-          .where(eq(pageContents.id, p.id));
+        if (cleanAction === 'PUBLISH') {
+          const result = await publishPage(pageSlug, {}, actor, req.dbUser?.email);
+          entityTitle = result.page.title;
+        } else {
+          const wfAction = cleanAction === 'ARCHIVE' ? 'archive' : 'unpublish';
+          const result = await transitionPageWorkflow(pageSlug, wfAction, {}, actor, req.dbUser?.email);
+          entityTitle = result.page.title;
+        }
       } else if (moduleType === 'blog') {
         const numId = parsePositiveRouteId(id);
         if (!numId) return sendPublishError(res, 'Valid blog ID is required.', 400);

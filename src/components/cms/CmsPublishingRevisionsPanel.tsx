@@ -11,9 +11,12 @@ import {
   History,
   GitCompare,
   AlertCircle,
+  Eye,
   EyeOff,
   Edit3,
   ShieldCheck,
+  ExternalLink,
+  X,
 } from 'lucide-react';
 import { cmsFetch, formatDateTimeInTz, getStatusBadgeClass, PAGE_GROUP_OPTIONS } from './cmsClient.ts';
 import { notifyCmsContentUpdated } from '../../lib/cmsSync.ts';
@@ -54,6 +57,15 @@ export default function CmsPublishingRevisionsPanel({
   const [history, setHistory] = useState<CmsPublicationHistoryEntry[]>([]);
   const [diffLeftId, setDiffLeftId] = useState<number | null>(null);
   const [diffRightId, setDiffRightId] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    open: boolean;
+    loading: boolean;
+    slug: string;
+    draft: any | null;
+    live: any | null;
+    error: string | null;
+  }>({ open: false, loading: false, slug: '', draft: null, live: null, error: null });
 
   const notify = (type: 'success' | 'error', msg: string) => {
     setToast({ type, msg });
@@ -62,6 +74,7 @@ export default function CmsPublishingRevisionsPanel({
 
   const loadData = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [pagesRes, histRes] = await Promise.all([
         cmsFetch('/api/cms/pages/manage'),
@@ -74,9 +87,35 @@ export default function CmsPublishingRevisionsPanel({
         setSelectedSlug(list[0].slug);
       }
     } catch (err: any) {
-      notify('error', err.message || 'Failed to load pages');
+      const message = err.message || 'Failed to load pages';
+      setLoadError(message);
+      notify('error', message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const openPagePreview = async (slug: string) => {
+    setPreviewState({ open: true, loading: true, slug, draft: null, live: null, error: null });
+    try {
+      const [draftRes, liveRes] = await Promise.all([
+        cmsFetch(`/api/cms/pages/${encodeURIComponent(slug)}?mode=draft`),
+        cmsFetch(`/api/cms/pages/${encodeURIComponent(slug)}?mode=live`).catch(() => null),
+      ]);
+      setPreviewState({
+        open: true,
+        loading: false,
+        slug,
+        draft: draftRes,
+        live: liveRes,
+        error: null,
+      });
+    } catch (err: any) {
+      setPreviewState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err.message || 'Failed to load page preview',
+      }));
     }
   };
 
@@ -244,6 +283,20 @@ export default function CmsPublishingRevisionsPanel({
         </div>
       </div>
 
+      {loadError && (
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" /> {loadError}
+          </div>
+          <button
+            onClick={loadData}
+            className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 font-bold shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
         <select
@@ -336,6 +389,12 @@ export default function CmsPublishingRevisionsPanel({
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => openPagePreview(selectedPage.slug)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs font-bold flex items-center gap-1.5 border border-slate-700"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Preview Draft / Live
+                    </button>
                     {onOpenEditor && (
                       <button
                         onClick={() => onOpenEditor(selectedPage.slug)}
@@ -532,6 +591,55 @@ export default function CmsPublishingRevisionsPanel({
                   </div>
                 </div>
 
+                {leftRev && rightRev && (() => {
+                  const leftSnap = leftRev.snapshotData || {};
+                  const rightSnap = rightRev.snapshotData || {};
+                  const leftSections = Array.isArray(leftSnap.sections) ? leftSnap.sections : [];
+                  const rightSections = Array.isArray(rightSnap.sections) ? rightSnap.sections : [];
+                  const fieldDiffs: Array<{ field: string; changed: boolean; summary: string }> = [
+                    {
+                      field: 'Page Title',
+                      changed: (leftSnap.title || leftRev.title) !== (rightSnap.title || rightRev.title),
+                      summary: `"${leftSnap.title || leftRev.title || '—'}" → "${rightSnap.title || rightRev.title || '—'}"`,
+                    },
+                    {
+                      field: 'Hero Headline',
+                      changed: (leftSnap.heroConfig?.headline || '') !== (rightSnap.heroConfig?.headline || ''),
+                      summary: `${(leftSnap.heroConfig?.headline || '—').slice(0, 48)} → ${(rightSnap.heroConfig?.headline || '—').slice(0, 48)}`,
+                    },
+                    {
+                      field: 'Sections Count',
+                      changed: leftSections.length !== rightSections.length || JSON.stringify(leftSections) !== JSON.stringify(rightSections),
+                      summary: `${leftSections.length} section(s) → ${rightSections.length} section(s)`,
+                    },
+                    {
+                      field: 'SEO Metadata',
+                      changed: JSON.stringify(leftSnap.seo || {}) !== JSON.stringify(rightSnap.seo || {}),
+                      summary: `Title: "${rightSnap.seo?.seoTitle || 'Not set'}" • Robots: ${rightSnap.seo?.robotsIndex === false ? 'noindex' : 'index'}`,
+                    },
+                  ];
+                  return (
+                    <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
+                      <div className="text-[11px] font-mono uppercase text-amber-400 font-bold">
+                        Structured Revision Field Diff (v{leftRev.version} → v{rightRev.version})
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                        {fieldDiffs.map((d) => (
+                          <div key={d.field} className="p-2 rounded bg-slate-900 border border-slate-800 flex items-start justify-between gap-2">
+                            <div>
+                              <div className="font-bold text-slate-200">{d.field}</div>
+                              <div className="text-[11px] text-slate-400 truncate max-w-xs">{d.summary}</div>
+                            </div>
+                            <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${d.changed ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-slate-400'}`}>
+                              {d.changed ? 'CHANGED' : 'UNCHANGED'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <pre className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 max-h-80 overflow-auto whitespace-pre-wrap">
                     {leftRev ? JSON.stringify(leftRev.snapshotData, null, 2) : '—'}
@@ -618,6 +726,124 @@ export default function CmsPublishingRevisionsPanel({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Draft vs Live Page Preview Modal */}
+      {previewState.open && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-emerald-400" />
+                  Page Preview: /{previewState.slug}
+                </h3>
+                <p className="text-[11px] font-mono text-slate-400">
+                  Draft snapshot loaded from Neon PostgreSQL ({previewState.draft?.status || 'LOADING'})
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={`/${previewState.slug === 'home' ? '' : previewState.slug}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs font-bold flex items-center gap-1.5"
+                >
+                  Open Live Route <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                <button
+                  onClick={() => setPreviewState((prev) => ({ ...prev, open: false }))}
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  aria-label="Close preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 text-xs">
+              {previewState.loading ? (
+                <div className="py-12 text-center text-slate-400">
+                  <RefreshCw className="w-6 h-6 animate-spin mx-auto text-amber-500 mb-2" />
+                  Loading Neon DB draft & published snapshots...
+                </div>
+              ) : previewState.error ? (
+                <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300">
+                  {previewState.error}
+                </div>
+              ) : (
+                <>
+                  {/* Hero Preview */}
+                  <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono uppercase text-amber-400 font-bold">Draft Hero Banner</span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        Live Status: {previewState.live ? `Published v${previewState.live.version}` : 'Not published live yet'}
+                      </span>
+                    </div>
+                    {previewState.draft?.heroConfig?.eyebrow && (
+                      <div className="text-[11px] font-mono uppercase text-sky-400">{previewState.draft.heroConfig.eyebrow}</div>
+                    )}
+                    <div className="text-lg font-black text-white">
+                      {previewState.draft?.heroConfig?.headline || previewState.draft?.title || 'No Hero Headline'}
+                    </div>
+                    {previewState.draft?.heroConfig?.subtitle && (
+                      <p className="text-slate-300 leading-relaxed">{previewState.draft.heroConfig.subtitle}</p>
+                    )}
+                    {previewState.draft?.heroConfig?.mediaUrl && (
+                      <div className="text-[11px] font-mono text-emerald-400">
+                        Hero Media: {previewState.draft.heroConfig.mediaUrl}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Sections Preview */}
+                  <div className="space-y-2">
+                    <div className="font-bold text-white">
+                      Page Sections ({Array.isArray(previewState.draft?.sections) ? previewState.draft.sections.length : 0})
+                    </div>
+                    {(!Array.isArray(previewState.draft?.sections) || previewState.draft.sections.length === 0) ? (
+                      <div className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-slate-400">
+                        No structured sections defined in draft yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {previewState.draft.sections.map((sec: any, idx: number) => (
+                          <div key={sec.id || idx} className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-white">{sec.title || sec.type || `Section #${idx + 1}`}</span>
+                              <span className={`px-2 py-0.5 rounded font-mono text-[10px] ${sec.enabled === false ? 'bg-slate-800 text-slate-400' : 'bg-emerald-500/15 text-emerald-300'}`}>
+                                {sec.enabled === false ? 'DISABLED' : 'VISIBLE'} • {sec.type || 'content'}
+                              </span>
+                            </div>
+                            {sec.subtitle && <div className="text-slate-300">{sec.subtitle}</div>}
+                            {sec.body && (
+                              <p className="text-slate-400 line-clamp-2">
+                                {String(sec.body).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* SEO Metadata Preview */}
+                  <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                    <div className="text-[10px] font-mono uppercase text-amber-400 font-bold">Draft SEO & Robots Metadata</div>
+                    <div className="font-bold text-sky-400">{previewState.draft?.seo?.seoTitle || 'Not set'}</div>
+                    <div className="text-slate-300">{previewState.draft?.seo?.metaDescription || 'No meta description configured.'}</div>
+                    <div className="text-[11px] font-mono text-slate-400 pt-1">
+                      Robots: {previewState.draft?.seo?.robotsIndex === false ? 'noindex' : 'index'},{' '}
+                      {previewState.draft?.seo?.robotsFollow === false ? 'nofollow' : 'follow'} • Canonical:{' '}
+                      {previewState.draft?.seo?.canonicalUrl || `/${previewState.slug === 'home' ? '' : previewState.slug}`}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

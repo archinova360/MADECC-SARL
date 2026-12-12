@@ -106,8 +106,29 @@ export default function WebsiteOverviewPanel({ onNavigateCmsTab }: WebsiteOvervi
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" /> {error}
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" /> {error}
+          </div>
+          <button
+            onClick={loadOverview}
+            className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-bold shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {Array.isArray(data?.warnings) && data.warnings.length > 0 && (
+        <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs space-y-1">
+          <div className="font-bold flex items-center gap-2 text-amber-300">
+            <AlertTriangle className="w-4 h-4 shrink-0" /> Partial Query Warning ({data.warnings.length})
+          </div>
+          <ul className="list-disc pl-5 space-y-0.5 text-[11px] font-mono text-amber-200/90">
+            {data.warnings.map((w: string, i: number) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
         </div>
       )}
 

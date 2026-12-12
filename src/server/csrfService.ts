@@ -1,12 +1,23 @@
 import crypto from 'crypto';
 
-const CSRF_SECRET = process.env.CSRF_SECRET || crypto.randomBytes(32).toString('hex');
+function getCsrfSecret(): string {
+  if (process.env.CSRF_SECRET && process.env.CSRF_SECRET.trim().length >= 16) {
+    return process.env.CSRF_SECRET.trim();
+  }
+  const seed =
+    process.env.SESSION_SECRET ||
+    process.env.DATABASE_URL ||
+    process.env.NETLIFY_SITE_ID ||
+    process.env.VERCEL_PROJECT_ID ||
+    'madecc-group-stateless-csrf-2026';
+  return crypto.createHash('sha256').update(`madecc-csrf:${seed}`).digest('hex');
+}
 
 export function generateCsrfToken(): string {
   const timestamp = Date.now().toString();
   const randomSalt = crypto.randomBytes(16).toString('hex');
   const payload = `${timestamp}.${randomSalt}`;
-  const hmac = crypto.createHmac('sha256', CSRF_SECRET);
+  const hmac = crypto.createHmac('sha256', getCsrfSecret());
   hmac.update(payload);
   const signature = hmac.digest('hex');
   return `${payload}.${signature}`;
@@ -27,7 +38,7 @@ export function validateCsrfToken(token: string): boolean {
   if (age < 0 || age > MAX_AGE) return false;
   
   const payload = `${timestampStr}.${randomSalt}`;
-  const hmac = crypto.createHmac('sha256', CSRF_SECRET);
+  const hmac = crypto.createHmac('sha256', getCsrfSecret());
   hmac.update(payload);
   const expectedSignature = hmac.digest('hex');
   

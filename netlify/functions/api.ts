@@ -102,14 +102,23 @@ async function getServerlessHandler() {
 
 function normalizeApiPath(rawPathname: string): string {
   const pathname = rawPathname || '/api';
+  const isDirectDiscoveryOrUpload = (p: string) =>
+    p.startsWith('/api') ||
+    p.startsWith('/uploads') ||
+    p === '/sitemap.xml' ||
+    p === '/robots.txt' ||
+    p === '/llms.txt' ||
+    p === '/ads.txt' ||
+    p === '/ai-catalog.json';
+
   if (pathname.startsWith('/.netlify/functions/api')) {
-    const remainder = pathname.slice('/.netlify/functions/api'.length);
-    if (remainder.startsWith('/api') || remainder.startsWith('/uploads')) {
+    const remainder = pathname.slice('/.netlify/functions/api'.length) || '/';
+    if (isDirectDiscoveryOrUpload(remainder)) {
       return remainder;
     }
-    return `/api${remainder || ''}`;
+    return `/api${remainder === '/' ? '' : remainder}`;
   }
-  if (!pathname.startsWith('/api') && !pathname.startsWith('/uploads')) {
+  if (!isDirectDiscoveryOrUpload(pathname)) {
     return `/api${pathname.startsWith('/') ? '' : '/'}${pathname}`;
   }
   return pathname;

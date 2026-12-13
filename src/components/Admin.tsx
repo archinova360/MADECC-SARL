@@ -1100,7 +1100,10 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
               <ShieldCheck className="w-8 h-8" />
             </div>
             <div className="space-y-2">
-              <h2 className="text-2xl font-extrabold tracking-tight text-amber-500">Admin Portal Access</h2>
+              <span className="inline-block px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 text-[10px] font-mono font-bold uppercase tracking-widest">
+                Restricted HQ Access
+              </span>
+              <h2 className="text-2xl font-extrabold tracking-tight text-amber-500">MADECC GROUP Terminal</h2>
               <p className="text-xs text-slate-400 leading-relaxed">
                 Restricted to the authorized administrator and admin-assigned staff accounts.
               </p>
@@ -1356,6 +1359,17 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
                 </button>
               </div>
             )}
+
+            <div className="pt-3 border-t border-slate-700/70">
+              <button
+                type="button"
+                onClick={() => setCurrentTab('home')}
+                className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-700/40 transition-colors cursor-pointer"
+                id="terminal-return-home-btn"
+              >
+                ← Return to Public Website
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -16,6 +16,7 @@ import { sendNotificationEmail, sendEmail, SMTP_CANONICAL_USER } from '../mailSe
 import { getSiteSettings } from '../../db/ensureSiteSettings.ts';
 import { ensureSalesTables } from '../../db/ensureSalesTables.ts';
 import { isServerlessRuntime } from '../storageService.ts';
+import { escapeHtml } from '../publishingContract.ts';
 import {
   abortPublicationUpload,
   appendLocalPublicationChunk,
@@ -426,7 +427,7 @@ export function setupSalesRoutes(app: express.Express) {
       const isFreeOrder = calculatedGrandTotal === 0;
 
       // Unique human-readable order reference and cryptographic access token
-      const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+      const randomSuffix = crypto.randomInt(1000, 10000);
       const orderReference = `KRR-ORD-${new Date().getFullYear()}-${randomSuffix}`;
       const accessToken = `krr_token_${crypto.randomBytes(16).toString('hex')}`;
 
@@ -503,24 +504,25 @@ export function setupSalesRoutes(app: express.Express) {
       try {
         const orderEmailSubject = `[KRR Group] Order Confirmation — Ref: ${orderReference}`;
         const orderEmailText = `Dear ${newOrder.customerName}, thank you for your order with KRR Group / MADECC Educational Publishing.\nOrder Ref: ${orderReference}\nTotal: ${calculatedGrandTotal.toLocaleString()} XAF\nPayment accounts: MTN (${mtnNumbers}) | Orange (${orangeNumbers})\nTrack order: ${process.env.APP_URL || ''}/?tab=order-tracking&order=${orderReference}&token=${accessToken}`;
+        const trackHref = `${process.env.APP_URL || ''}/?tab=order-tracking&order=${encodeURIComponent(orderReference)}&token=${encodeURIComponent(accessToken)}`;
         const orderEmailHtml = `
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b;">
               <h2 style="color: #0f172a; border-bottom: 2px solid #f59e0b; padding-bottom: 8px;">KRR Group Order Confirmation</h2>
-              <p>Dear <strong>${newOrder.customerName}</strong>,</p>
+              <p>Dear <strong>${escapeHtml(newOrder.customerName)}</strong>,</p>
               <p>Thank you for your order with KRR Group / MADECC Educational Publishing. Your order reference is:</p>
               <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 16px 0;">
-                <p style="margin: 0; font-size: 18px; font-weight: bold; color: #f59e0b;">Order Ref: ${orderReference}</p>
+                <p style="margin: 0; font-size: 18px; font-weight: bold; color: #f59e0b;">Order Ref: ${escapeHtml(orderReference)}</p>
                 <p style="margin: 4px 0 0 0; color: #64748b;">Total Amount Due: <strong>${calculatedGrandTotal.toLocaleString()} XAF</strong></p>
               </div>
               <h3 style="color: #0f172a;">Payment Instructions:</h3>
               <p>Please transfer <strong>${calculatedGrandTotal.toLocaleString()} XAF</strong> using either of our verified merchant accounts:</p>
               <ul>
-                <li><strong>MTN Mobile Money:</strong> ${mtnNumbers}</li>
-                <li><strong>Orange Money:</strong> ${orangeNumbers}</li>
+                <li><strong>MTN Mobile Money:</strong> ${escapeHtml(mtnNumbers)}</li>
+                <li><strong>Orange Money:</strong> ${escapeHtml(orangeNumbers)}</li>
               </ul>
               <p>After transferring, please record your transaction reference (TXID) on your order tracking link below so our staff can verify and deliver your order immediately:</p>
               <p style="text-align: center; margin: 24px 0;">
-                <a href="${process.env.APP_URL || ''}/?tab=order-tracking&order=${orderReference}&token=${accessToken}" 
+                <a href="${escapeHtml(trackHref)}" 
                    style="background: #f59e0b; color: #0f172a; padding: 12px 24px; text-decoration: none; font-weight: bold; border-radius: 6px;">
                   View Order & Submit Payment Proof →
                 </a>
@@ -613,7 +615,7 @@ export function setupSalesRoutes(app: express.Express) {
       try {
         const notifSubject = `[ACTION REQUIRED] New Payment Proof Submitted: ${order.orderReference}`;
         const notifText = `Customer ${order.customerName} submitted transaction reference ${transactionReference} (${order.grandTotal.toLocaleString()} XAF) via ${paymentMethod || order.paymentMethod}. Please verify in the KRR Group Admin Dashboard.`;
-        const notifHtml = `<p>Customer <strong>${order.customerName}</strong> submitted transaction reference <strong>${transactionReference}</strong> (${order.grandTotal.toLocaleString()} XAF) via ${paymentMethod || order.paymentMethod}.</p><p>Please verify in the KRR Group Admin Dashboard.</p>`;
+        const notifHtml = `<p>Customer <strong>${escapeHtml(order.customerName)}</strong> submitted transaction reference <strong>${escapeHtml(transactionReference)}</strong> (${order.grandTotal.toLocaleString()} XAF) via ${escapeHtml(paymentMethod || order.paymentMethod)}.</p><p>Please verify in the KRR Group Admin Dashboard.</p>`;
         await sendNotificationEmail(notifSubject, notifText, notifHtml);
       } catch (notifyErr) {
         console.warn('[ADMIN_NOTIFY_WARN]', notifyErr);
@@ -947,12 +949,14 @@ export function setupSalesRoutes(app: express.Express) {
         });
       }
 
-      // Redirect standard single-file cloud URLs
-      if (digitalUrl.startsWith('http://') || digitalUrl.startsWith('https://')) {
-        return res.redirect(digitalUrl);
-      } else {
-        return res.redirect(digitalUrl);
+      // Validate download redirect URL strictly (https/http URL or safe internal /uploads/ path; block scheme-relative // or javascript:)
+      const trimmedDigitalUrl = String(digitalUrl || '').trim();
+      const isSafeRemote = /^https?:\/\/[^/]/i.test(trimmedDigitalUrl);
+      const isSafeLocalUpload = /^\/(?!\/)(?:uploads|media|assets)\//i.test(trimmedDigitalUrl);
+      if (!isSafeRemote && !isSafeLocalUpload) {
+        return res.status(400).json({ success: false, error: 'Invalid or unsafe digital download location.' });
       }
+      return res.redirect(trimmedDigitalUrl);
     } catch (err: any) {
       console.error('[DIGITAL_DOWNLOAD_ERROR]', err);
       if (!res.headersSent) {

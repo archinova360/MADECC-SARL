@@ -1,8 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Express, Response } from 'express';
 import { pool, getOrInitPool } from '../../db/index.ts';
 import { ensureIntegrationsTables } from '../../db/ensureIntegrationsTables.ts';
 import { requireAdmin, requireStaffOrAdmin, type AuthRequest } from '../../middleware/auth.ts';
 import { getUploadCapabilities } from '../storageService.ts';
+import { packageDirectoryToZip } from '../integrations/zipBuilder.ts';
 import {
   buildCredentialHints,
   computeContentHash,
@@ -20,11 +23,18 @@ import {
   verifyDomainDnsAndSsl,
 } from '../integrations/adapters.ts';
 import {
+  builderSiteToCmsPayload,
   exportBuilderSiteArtifact,
   generatePhpBridgeScript,
   generateWordPressConnectorPlugin,
   renderWordPressGutenbergBlocks,
 } from '../integrations/bridgeGenerators.ts';
+import {
+  createPage,
+  getPageBySlug,
+  publishPage,
+  savePageDraft,
+} from '../services/pageContentService.ts';
 import {
   ADAPTER_CATALOG,
   VALID_ADAPTER_TYPES,
@@ -43,6 +53,11 @@ import {
   type SyncDirection,
   type SyncFrequency,
   type VisualBuilderBlock,
+  type VisualBuilderBlockStyle,
+  type VisualBuilderFooterConfig,
+  type VisualBuilderHeaderConfig,
+  type VisualBuilderNavItem,
+  type VisualBuilderVisibility,
 } from '../integrations/types.ts';
 
 function parsePositiveInt(raw: string): number | null {
@@ -112,6 +127,68 @@ function sanitizeSlug(raw: unknown, fallback = 'untitled-page'): string {
   return cleaned || fallback;
 }
 
+function sanitizeBlockStyle(raw: unknown): VisualBuilderBlockStyle {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const s = raw as Record<string, unknown>;
+  const out: VisualBuilderBlockStyle = {};
+  if (s.paddingY === 'compact' || s.paddingY === 'normal' || s.paddingY === 'spacious') out.paddingY = s.paddingY;
+  if (s.maxWidth === 'narrow' || s.maxWidth === 'standard' || s.maxWidth === 'wide') out.maxWidth = s.maxWidth;
+  if (s.fontScale === 'sm' || s.fontScale === 'base' || s.fontScale === 'lg') out.fontScale = s.fontScale;
+  if (typeof s.backgroundColor === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(s.backgroundColor.trim())) {
+    out.backgroundColor = s.backgroundColor.trim();
+  }
+  if (typeof s.textColor === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(s.textColor.trim())) {
+    out.textColor = s.textColor.trim();
+  }
+  if (s.mobileHidden !== undefined) out.mobileHidden = Boolean(s.mobileHidden);
+  if (s.tabletColumns === 1 || s.tabletColumns === 2 || s.tabletColumns === 3) out.tabletColumns = s.tabletColumns;
+  if (s.desktopColumns === 1 || s.desktopColumns === 2 || s.desktopColumns === 3 || s.desktopColumns === 4) {
+    out.desktopColumns = s.desktopColumns;
+  }
+  return out;
+}
+
+function sanitizeVisibility(raw: unknown): VisualBuilderVisibility {
+  const v = String(raw || '').toUpperCase();
+  if (v === 'PUBLIC' || v === 'PRIVATE') return v;
+  return 'DRAFT';
+}
+
+function sanitizeNavMenu(raw: unknown): VisualBuilderNavItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 12)
+    .map((item: any) => ({
+      label: String(item?.label || '').trim().slice(0, 60),
+      href: String(item?.href || '#').trim().slice(0, 300),
+      openInNewTab: Boolean(item?.openInNewTab),
+    }))
+    .filter((i) => i.label.length > 0);
+}
+
+function sanitizeHeaderConfig(raw: unknown): VisualBuilderHeaderConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const h = raw as Record<string, unknown>;
+  return {
+    sticky: Boolean(h.sticky),
+    ctaLabel: h.ctaLabel ? String(h.ctaLabel).trim().slice(0, 60) : '',
+    ctaUrl: h.ctaUrl ? String(h.ctaUrl).trim().slice(0, 300) : '',
+    showLanguageToggle: Boolean(h.showLanguageToggle),
+  };
+}
+
+function sanitizeFooterConfig(raw: unknown): VisualBuilderFooterConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const f = raw as Record<string, unknown>;
+  return {
+    tagline: f.tagline ? String(f.tagline).trim().slice(0, 240) : '',
+    copyrightText: f.copyrightText ? String(f.copyrightText).trim().slice(0, 240) : '',
+    contactEmail: f.contactEmail ? String(f.contactEmail).trim().slice(0, 120) : '',
+    contactPhone: f.contactPhone ? String(f.contactPhone).trim().slice(0, 60) : '',
+    address: f.address ? String(f.address).trim().slice(0, 200) : '',
+  };
+}
+
 function sanitizeBuilderBlocks(raw: unknown): VisualBuilderBlock[] {
   if (!Array.isArray(raw)) return [];
   const validTypes = new Set([
@@ -139,6 +216,7 @@ function sanitizeBuilderBlocks(raw: unknown): VisualBuilderBlock[] {
     imageUrl: b?.imageUrl ? String(b.imageUrl).slice(0, 1000) : '',
     imageAlt: b?.imageAlt ? String(b.imageAlt).slice(0, 240) : '',
     alignment: b?.alignment === 'center' ? 'center' : 'left',
+    style: sanitizeBlockStyle(b?.style),
     items: Array.isArray(b?.items)
       ? b.items.slice(0, 16).map((it: any) => ({
           title: String(it?.title || '').slice(0, 160),
@@ -420,6 +498,48 @@ export function setupIntegrationsRoutes(app: Express): void {
     res.send(script);
   });
 
+  app.get(`${BASE}/artifacts/wp-theme-zip`, requireAdmin, (_req: AuthRequest, res: Response) => {
+    try {
+      const sourceDir = path.resolve(process.cwd(), 'wordpress', 'madecc-group-theme');
+      const outZip = path.resolve(process.cwd(), 'wordpress', 'packages', 'madecc-group-theme.zip');
+      const buffer = fs.existsSync(sourceDir)
+        ? packageDirectoryToZip(sourceDir, 'madecc-group-theme', outZip).buffer
+        : fs.existsSync(outZip)
+          ? fs.readFileSync(outZip)
+          : null;
+      if (!buffer) {
+        return res.status(404).json({ success: false, error: 'WordPress theme directory not found.' });
+      }
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="madecc-group-theme.zip"');
+      res.setHeader('Content-Length', String(buffer.length));
+      res.send(buffer);
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to package WordPress theme ZIP.' });
+    }
+  });
+
+  app.get(`${BASE}/artifacts/wp-plugin-zip`, requireAdmin, (_req: AuthRequest, res: Response) => {
+    try {
+      const sourceDir = path.resolve(process.cwd(), 'wordpress', 'madecc-core-business-plugin');
+      const outZip = path.resolve(process.cwd(), 'wordpress', 'packages', 'madecc-core-business-plugin.zip');
+      const buffer = fs.existsSync(sourceDir)
+        ? packageDirectoryToZip(sourceDir, 'madecc-core-business-plugin', outZip).buffer
+        : fs.existsSync(outZip)
+          ? fs.readFileSync(outZip)
+          : null;
+      if (!buffer) {
+        return res.status(404).json({ success: false, error: 'WordPress core plugin directory not found.' });
+      }
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="madecc-core-business-plugin.zip"');
+      res.setHeader('Content-Length', String(buffer.length));
+      res.send(buffer);
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to package WordPress core plugin ZIP.' });
+    }
+  });
+
   // 6. Sync Runs & Audit History
   app.get(`${BASE}/runs`, requireStaffOrAdmin, async (_req: AuthRequest, res: Response) => {
     const activePool = await getReadyPool(res);
@@ -665,14 +785,24 @@ export function setupIntegrationsRoutes(app: Express): void {
     const themeTokens = (req.body?.themeTokens && typeof req.body.themeTokens === 'object') ? req.body.themeTokens : {};
     const blocks = sanitizeBuilderBlocks(req.body?.blocks);
     const seo = (req.body?.seo && typeof req.body.seo === 'object') ? req.body.seo : {};
+    const visibility = sanitizeVisibility(req.body?.visibility);
+    const headerConfig = sanitizeHeaderConfig(req.body?.headerConfig);
+    const footerConfig = sanitizeFooterConfig(req.body?.footerConfig);
+    const navigationMenu = sanitizeNavMenu(req.body?.navigationMenu);
+    const responsiveSettings = (req.body?.responsiveSettings && typeof req.body.responsiveSettings === 'object')
+      ? req.body.responsiveSettings
+      : {};
+    const actor = req.dbUser?.email || 'admin';
 
     const activePool = await getReadyPool(res);
     if (!activePool) return;
     try {
       const result = await activePool.query(
         `INSERT INTO external_builder_sites
-          (name, slug, description, target_integration_id, target_platform, theme_tokens_json, blocks_json, seo_json, status, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, 'DRAFT', $9)
+          (name, slug, description, target_integration_id, target_platform, theme_tokens_json, blocks_json, seo_json,
+           visibility, header_config_json, footer_config_json, navigation_menu_json, responsive_settings_json,
+           current_revision, status, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, 1, 'DRAFT', $14)
          RETURNING *`,
         [
           name,
@@ -683,10 +813,40 @@ export function setupIntegrationsRoutes(app: Express): void {
           JSON.stringify(themeTokens),
           JSON.stringify(blocks),
           JSON.stringify(seo),
-          req.dbUser?.email || 'admin',
+          visibility,
+          JSON.stringify(headerConfig),
+          JSON.stringify(footerConfig),
+          JSON.stringify(navigationMenu),
+          JSON.stringify(responsiveSettings),
+          actor,
         ]
       );
-      res.status(201).json({ success: true, site: result.rows[0] });
+      const created = result.rows[0];
+      await activePool.query(
+        `INSERT INTO external_builder_revisions
+          (site_id, revision_number, name, slug, snapshot_json, change_summary, created_by)
+         VALUES ($1, 1, $2, $3, $4::jsonb, 'Initial revision saved', $5)`,
+        [
+          created.id,
+          created.name,
+          created.slug,
+          JSON.stringify({
+            name: created.name,
+            slug: created.slug,
+            description: created.description,
+            visibility,
+            themeTokens,
+            blocks,
+            seo,
+            headerConfig,
+            footerConfig,
+            navigationMenu,
+            responsiveSettings,
+          }),
+          actor,
+        ]
+      );
+      res.status(201).json({ success: true, site: created });
     } catch (err: any) {
       if (err?.code === '23505') {
         return res.status(409).json({ success: false, error: `A builder site with slug "${slug}" already exists.` });
@@ -717,13 +877,25 @@ export function setupIntegrationsRoutes(app: Express): void {
       const themeTokens = req.body?.themeTokens && typeof req.body.themeTokens === 'object' ? req.body.themeTokens : cur.theme_tokens_json;
       const blocks = req.body?.blocks !== undefined ? sanitizeBuilderBlocks(req.body.blocks) : cur.blocks_json;
       const seo = req.body?.seo && typeof req.body.seo === 'object' ? req.body.seo : cur.seo_json;
+      const visibility = req.body?.visibility !== undefined ? sanitizeVisibility(req.body.visibility) : (cur.visibility || 'DRAFT');
+      const headerConfig = req.body?.headerConfig !== undefined ? sanitizeHeaderConfig(req.body.headerConfig) : (cur.header_config_json || {});
+      const footerConfig = req.body?.footerConfig !== undefined ? sanitizeFooterConfig(req.body.footerConfig) : (cur.footer_config_json || {});
+      const navigationMenu = req.body?.navigationMenu !== undefined ? sanitizeNavMenu(req.body.navigationMenu) : (cur.navigation_menu_json || []);
+      const responsiveSettings = req.body?.responsiveSettings && typeof req.body.responsiveSettings === 'object'
+        ? req.body.responsiveSettings
+        : (cur.responsive_settings_json || {});
+      const nextRevision = Number(cur.current_revision || 1) + 1;
+      const changeSummary = String(req.body?.changeSummary || `Saved revision #${nextRevision}`).slice(0, 240);
+      const actor = req.dbUser?.email || 'admin';
 
       const updated = await activePool.query(
         `UPDATE external_builder_sites
          SET name = $1, slug = $2, description = $3, target_integration_id = $4, target_platform = $5,
              theme_tokens_json = $6::jsonb, blocks_json = $7::jsonb, seo_json = $8::jsonb,
-             updated_by = $9, updated_at = now()
-         WHERE id = $10
+             visibility = $9, header_config_json = $10::jsonb, footer_config_json = $11::jsonb,
+             navigation_menu_json = $12::jsonb, responsive_settings_json = $13::jsonb,
+             current_revision = $14, updated_by = $15, updated_at = now()
+         WHERE id = $16
          RETURNING *`,
         [
           name || cur.name,
@@ -734,11 +906,44 @@ export function setupIntegrationsRoutes(app: Express): void {
           JSON.stringify(themeTokens),
           JSON.stringify(blocks),
           JSON.stringify(seo),
-          req.dbUser?.email || 'admin',
+          visibility,
+          JSON.stringify(headerConfig),
+          JSON.stringify(footerConfig),
+          JSON.stringify(navigationMenu),
+          JSON.stringify(responsiveSettings),
+          nextRevision,
+          actor,
           id,
         ]
       );
-      res.json({ success: true, site: updated.rows[0] });
+      const savedSite = updated.rows[0];
+      await activePool.query(
+        `INSERT INTO external_builder_revisions
+          (site_id, revision_number, name, slug, snapshot_json, change_summary, created_by)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+        [
+          id,
+          nextRevision,
+          savedSite.name,
+          savedSite.slug,
+          JSON.stringify({
+            name: savedSite.name,
+            slug: savedSite.slug,
+            description: savedSite.description,
+            visibility,
+            themeTokens,
+            blocks,
+            seo,
+            headerConfig,
+            footerConfig,
+            navigationMenu,
+            responsiveSettings,
+          }),
+          changeSummary,
+          actor,
+        ]
+      );
+      res.json({ success: true, site: savedSite });
     } catch (err: any) {
       if (err?.code === '23505') {
         return res.status(409).json({ success: false, error: 'Another builder site already uses that slug.' });
@@ -761,6 +966,238 @@ export function setupIntegrationsRoutes(app: Express): void {
     }
   });
 
+  app.get(`${BASE}/builder-sites/:id/revisions`, requireStaffOrAdmin, async (req: AuthRequest, res: Response) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'Invalid site ID.' });
+    const activePool = await getReadyPool(res);
+    if (!activePool) return;
+    try {
+      const revs = await activePool.query(
+        `SELECT * FROM external_builder_revisions WHERE site_id = $1 ORDER BY revision_number DESC, created_at DESC LIMIT 30`,
+        [id]
+      );
+      res.json({ success: true, revisions: revs.rows });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to load site revisions.' });
+    }
+  });
+
+  app.post(`${BASE}/builder-sites/:id/revisions/:revId/restore`, requireAdmin, async (req: AuthRequest, res: Response) => {
+    const id = parsePositiveInt(req.params.id);
+    const revId = parsePositiveInt(req.params.revId);
+    if (!id || !revId) return res.status(400).json({ success: false, error: 'Invalid site or revision ID.' });
+    const activePool = await getReadyPool(res);
+    if (!activePool) return;
+    try {
+      const [siteRes, revRes] = await Promise.all([
+        activePool.query('SELECT * FROM external_builder_sites WHERE id = $1', [id]),
+        activePool.query('SELECT * FROM external_builder_revisions WHERE id = $1 AND site_id = $2', [revId, id]),
+      ]);
+      if (siteRes.rows.length === 0 || revRes.rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Site or revision not found.' });
+      }
+      const cur = siteRes.rows[0];
+      const rev = revRes.rows[0];
+      const snap = (rev.snapshot_json && typeof rev.snapshot_json === 'object') ? rev.snapshot_json : {};
+      const nextRev = Number(cur.current_revision || 1) + 1;
+      const actor = req.dbUser?.email || 'admin';
+
+      const blocks = sanitizeBuilderBlocks(snap.blocks ?? cur.blocks_json);
+      const themeTokens = snap.themeTokens || cur.theme_tokens_json || {};
+      const seo = snap.seo || cur.seo_json || {};
+      const visibility = sanitizeVisibility(snap.visibility ?? cur.visibility);
+      const headerConfig = sanitizeHeaderConfig(snap.headerConfig ?? cur.header_config_json);
+      const footerConfig = sanitizeFooterConfig(snap.footerConfig ?? cur.footer_config_json);
+      const navigationMenu = sanitizeNavMenu(snap.navigationMenu ?? cur.navigation_menu_json);
+      const responsiveSettings = snap.responsiveSettings || cur.responsive_settings_json || {};
+
+      const restored = await activePool.query(
+        `UPDATE external_builder_sites
+         SET name = $1, description = $2, theme_tokens_json = $3::jsonb, blocks_json = $4::jsonb,
+             seo_json = $5::jsonb, visibility = $6, header_config_json = $7::jsonb,
+             footer_config_json = $8::jsonb, navigation_menu_json = $9::jsonb,
+             responsive_settings_json = $10::jsonb, current_revision = $11, updated_by = $12, updated_at = now()
+         WHERE id = $13
+         RETURNING *`,
+        [
+          String(snap.name || cur.name).slice(0, 140),
+          String(snap.description ?? cur.description ?? '').slice(0, 500),
+          JSON.stringify(themeTokens),
+          JSON.stringify(blocks),
+          JSON.stringify(seo),
+          visibility,
+          JSON.stringify(headerConfig),
+          JSON.stringify(footerConfig),
+          JSON.stringify(navigationMenu),
+          JSON.stringify(responsiveSettings),
+          nextRev,
+          actor,
+          id,
+        ]
+      );
+
+      await activePool.query(
+        `INSERT INTO external_builder_revisions
+          (site_id, revision_number, name, slug, snapshot_json, change_summary, created_by)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+        [
+          id,
+          nextRev,
+          restored.rows[0].name,
+          restored.rows[0].slug,
+          JSON.stringify(snap),
+          `Rolled back to revision #${rev.revision_number}`,
+          actor,
+        ]
+      );
+
+      res.json({ success: true, site: restored.rows[0], restoredFromRevision: rev.revision_number });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to restore builder revision.' });
+    }
+  });
+
+  app.get(`${BASE}/builder-components`, requireStaffOrAdmin, async (_req: AuthRequest, res: Response) => {
+    const activePool = await getReadyPool(res);
+    if (!activePool) return;
+    try {
+      const result = await activePool.query(
+        `SELECT * FROM external_builder_components ORDER BY is_system DESC, updated_at DESC`
+      );
+      res.json({ success: true, components: result.rows });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to load reusable components.' });
+    }
+  });
+
+  app.post(`${BASE}/builder-components`, requireAdmin, async (req: AuthRequest, res: Response) => {
+    const name = String(req.body?.name || '').trim().slice(0, 120);
+    if (!name) return res.status(400).json({ success: false, error: 'Component name is required.' });
+    const sanitizedBlocks = sanitizeBuilderBlocks(req.body?.block ? [req.body.block] : []);
+    if (sanitizedBlocks.length === 0) {
+      return res.status(400).json({ success: false, error: 'Valid block payload is required.' });
+    }
+    const block = sanitizedBlocks[0];
+    const category = String(req.body?.category || block.type || 'section').trim().slice(0, 40);
+    const description = String(req.body?.description || '').trim().slice(0, 280);
+    const activePool = await getReadyPool(res);
+    if (!activePool) return;
+    try {
+      const inserted = await activePool.query(
+        `INSERT INTO external_builder_components (name, category, description, block_json, is_system, created_by)
+         VALUES ($1, $2, $3, $4::jsonb, false, $5)
+         RETURNING *`,
+        [name, category, description, JSON.stringify(block), req.dbUser?.email || 'admin']
+      );
+      res.status(201).json({ success: true, component: inserted.rows[0] });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to save reusable component.' });
+    }
+  });
+
+  app.delete(`${BASE}/builder-components/:compId`, requireAdmin, async (req: AuthRequest, res: Response) => {
+    const compId = parsePositiveInt(req.params.compId);
+    if (!compId) return res.status(400).json({ success: false, error: 'Invalid component ID.' });
+    const activePool = await getReadyPool(res);
+    if (!activePool) return;
+    try {
+      const del = await activePool.query(
+        `DELETE FROM external_builder_components WHERE id = $1 AND is_system = false RETURNING id`,
+        [compId]
+      );
+      if (del.rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Custom component not found (system templates cannot be deleted).' });
+      }
+      res.json({ success: true, deletedId: compId });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to delete component.' });
+    }
+  });
+
+  app.post(`${BASE}/builder-sites/:id/publish-internal`, requireAdmin, async (req: AuthRequest, res: Response) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'Invalid site ID.' });
+    const targetSlug = sanitizeSlug(req.body?.slug || '', '');
+    const mode: 'draft' | 'publish' = req.body?.mode === 'draft' ? 'draft' : 'publish';
+    const activePool = await getReadyPool(res);
+    if (!activePool) return;
+
+    try {
+      const siteRes = await activePool.query('SELECT * FROM external_builder_sites WHERE id = $1', [id]);
+      if (siteRes.rows.length === 0) return res.status(404).json({ success: false, error: 'Builder site not found.' });
+      const s = siteRes.rows[0];
+      const cmsSlug = targetSlug || sanitizeSlug(s.published_internal_slug || s.slug, `builder-${id}`);
+      if (!cmsSlug || cmsSlug === 'manage') {
+        return res.status(400).json({ success: false, error: 'Invalid internal CMS page slug.' });
+      }
+
+      const cmsPayload = builderSiteToCmsPayload({
+        name: s.name,
+        slug: cmsSlug,
+        description: s.description,
+        blocks: Array.isArray(s.blocks_json) ? s.blocks_json : [],
+        seo: s.seo_json || {},
+      });
+
+      const actor = req.dbUser?.name || req.dbUser?.email || 'Admin';
+      const actorEmail = req.dbUser?.email || 'admin';
+      const existingCms = await getPageBySlug(cmsSlug, { mode: 'draft', autoSeedTemplate: false });
+
+      if (!existingCms) {
+        await createPage({ slug: cmsSlug, ...cmsPayload }, actor);
+      }
+
+      if (mode === 'publish') {
+        const published = await publishPage(
+          cmsSlug,
+          {
+            ...cmsPayload,
+            changeSummary: `Published from Virtual Builder Studio (${s.name} rev #${s.current_revision || 1})`,
+          },
+          actor,
+          actorEmail
+        );
+        const upd = await activePool.query(
+          `UPDATE external_builder_sites
+           SET status = 'PUBLISHED', visibility = 'PUBLIC', published_internal_slug = $1,
+               last_published_at = now(), last_remote_url = $2, updated_at = now()
+           WHERE id = $3
+           RETURNING *`,
+          [cmsSlug, `/${cmsSlug}`, id]
+        );
+        return res.json({
+          success: true,
+          message: `Published live to internal MADECC CMS page /${cmsSlug} (v${published.version}).`,
+          cmsSlug,
+          version: published.version,
+          site: upd.rows[0],
+        });
+      } else {
+        await savePageDraft(
+          cmsSlug,
+          { ...cmsPayload, changeSummary: `Saved draft from Virtual Builder Studio (${s.name})` },
+          actor,
+          actorEmail
+        );
+        const upd = await activePool.query(
+          `UPDATE external_builder_sites
+           SET published_internal_slug = $1, updated_at = now()
+           WHERE id = $2
+           RETURNING *`,
+          [cmsSlug, id]
+        );
+        return res.json({
+          success: true,
+          message: `Saved draft to internal MADECC CMS page /${cmsSlug}.`,
+          cmsSlug,
+          site: upd.rows[0],
+        });
+      }
+    } catch (err: any) {
+      res.status(err?.status || 500).json({ success: false, error: err?.message || 'Failed to publish to MADECC CMS.' });
+    }
+  });
+
   app.post(`${BASE}/builder-sites/:id/export`, requireStaffOrAdmin, async (req: AuthRequest, res: Response) => {
     const formatRaw = String(req.body?.format || 'html');
     const format = (['html', 'php', 'wordpress_gutenberg', 'sync_package'].includes(formatRaw)
@@ -778,6 +1215,9 @@ export function setupIntegrationsRoutes(app: Express): void {
           themeTokens: s.themeTokens || {},
           blocks: sanitizeBuilderBlocks(s.blocks),
           seo: s.seo || {},
+          headerConfig: sanitizeHeaderConfig(s.headerConfig),
+          footerConfig: sanitizeFooterConfig(s.footerConfig),
+          navigationMenu: sanitizeNavMenu(s.navigationMenu),
         },
         format
       );
@@ -800,6 +1240,9 @@ export function setupIntegrationsRoutes(app: Express): void {
           themeTokens: s.theme_tokens_json || {},
           blocks: Array.isArray(s.blocks_json) ? s.blocks_json : [],
           seo: s.seo_json || {},
+          headerConfig: s.header_config_json || {},
+          footerConfig: s.footer_config_json || {},
+          navigationMenu: Array.isArray(s.navigation_menu_json) ? s.navigation_menu_json : [],
         },
         format
       );

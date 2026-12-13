@@ -3,10 +3,11 @@ import crypto from 'crypto';
 import { db } from '../../db/index.ts';
 import { signedContracts, signedReceipts, exportHistoryLogs, projects, lessonPlans, drawingTakeoffs, companyDocuments, maintenanceSchedules, publicationHistory } from '../../db/schema.ts';
 import { eq, desc, sql } from 'drizzle-orm';
-import { requireStaffOrAdmin } from '../../middleware/auth.ts';
+import { requireStaffOrAdmin, resolveOptionalStaffOrAdmin } from '../../middleware/auth.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
 import { getActiveMaintenanceForPublic } from './cmsPublishingRoutes.ts';
+import { escapeHtml } from '../publishingContract.ts';
 
 let documentTablesChecked = false;
 async function ensureDocumentTablesExist() {
@@ -172,7 +173,7 @@ export function setupDocumentRoutes(app: express.Express) {
   // ==========================================
 
   // 1. Get all saved contracts
-  app.get('/api/contracts/all', async (req, res) => {
+  app.get('/api/contracts/all', requireStaffOrAdmin, async (req, res) => {
     try {
       await ensureDocumentTablesExist();
       const records = await db.select().from(signedContracts).orderBy(desc(signedContracts.signedAt));
@@ -214,13 +215,19 @@ export function setupDocumentRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Missing required contract signing fields.' });
       }
 
-      const generatedToken = verificationToken || `CNT-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      const generatedToken = verificationToken || `CNT-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 
       // Check if contract with this contractNo already exists
       const existing = await db.select().from(signedContracts).where(eq(signedContracts.contractNo, contractNo)).limit(1);
 
       let savedRecord;
       if (existing.length > 0) {
+        const staffActor = await resolveOptionalStaffOrAdmin(req as any);
+        if (!staffActor) {
+          return res.status(409).json({
+            error: 'This contract reference already exists. Only authorized staff or administrators can overwrite an existing signed contract.',
+          });
+        }
         const updated = await db.update(signedContracts)
           .set({
             clientName,
@@ -275,17 +282,18 @@ export function setupDocumentRoutes(app: express.Express) {
       // Dispatch SMTP Email Notification to Admin (kreboya603@gmail.com)
       const adminSubject = `[MADECC GROUP] Contract Certified & Digitally Signed: ${contractNo}`;
       const adminText = `A contract has been certified and digitally signed in the MADECC Compliance System:\n\nContract No: ${contractNo}\nProject: ${contractProject}\nClient: ${clientName}\nEmail: ${clientEmail || 'N/A'}\nContract Value: ${contractValue}\nVerification Token: ${savedRecord.verificationToken}\n\nVerify online: https://madeccgroup.online/?verify=${savedRecord.verificationToken}`;
+      const encodedToken = encodeURIComponent(String(savedRecord.verificationToken || ''));
       const adminHtml = `
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 20px;">Contract Certified &amp; Digitally Signed</h2>
-          <p><strong>Contract No:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${contractNo}</span></p>
-          <p><strong>Project:</strong> ${contractProject}</p>
-          <p><strong>Client Name:</strong> ${clientName}</p>
-          <p><strong>Client Email:</strong> ${clientEmail ? `<a href="mailto:${clientEmail}" style="color: #f59e0b;">${clientEmail}</a>` : 'Not provided'}</p>
-          <p><strong>Contract Value:</strong> <span style="font-weight: bold; color: #16a34a;">${contractValue}</span></p>
-          <p><strong>Verification Token:</strong> <span style="font-family: monospace;">${savedRecord.verificationToken}</span></p>
+          <p><strong>Contract No:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${escapeHtml(contractNo)}</span></p>
+          <p><strong>Project:</strong> ${escapeHtml(contractProject)}</p>
+          <p><strong>Client Name:</strong> ${escapeHtml(clientName)}</p>
+          <p><strong>Client Email:</strong> ${clientEmail ? escapeHtml(clientEmail) : 'Not provided'}</p>
+          <p><strong>Contract Value:</strong> <span style="font-weight: bold; color: #16a34a;">${escapeHtml(contractValue)}</span></p>
+          <p><strong>Verification Token:</strong> <span style="font-family: monospace;">${escapeHtml(savedRecord.verificationToken)}</span></p>
           <div style="margin: 20px 0;">
-            <a href="https://madeccgroup.online/?verify=${savedRecord.verificationToken}" style="background-color: #0f172a; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 13px; display: inline-block;">View Official Seal &amp; Verify &rarr;</a>
+            <a href="https://madeccgroup.online/?verify=${encodedToken}" style="background-color: #0f172a; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 13px; display: inline-block;">View Official Seal &amp; Verify &rarr;</a>
           </div>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP Legal &amp; Compliance Directorate &bull; Cameroon</p>
@@ -305,18 +313,18 @@ export function setupDocumentRoutes(app: express.Express) {
               <h1 style="color: #0f172a; margin: 0 0 4px 0; font-weight: 800; font-size: 24px; letter-spacing: 0.05em;">MADECC GROUP</h1>
               <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Legal &amp; Engineering Contracts Directorate</p>
             </div>
-            <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${clientName}</strong>,</p>
+            <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(clientName)}</strong>,</p>
             <p style="font-size: 14px; line-height: 1.6; margin: 0 0 16px 0; color: #334155;">
-              Your contract for <strong>${contractProject}</strong> has been registered in the MADECC GROUP Digital Compliance Registry.
+              Your contract for <strong>${escapeHtml(contractProject)}</strong> has been registered in the MADECC GROUP Digital Compliance Registry.
             </p>
             <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 18px; margin-bottom: 20px;">
               <p style="margin: 0 0 6px 0; font-size: 13px; color: #64748b;">Contract Reference:</p>
-              <p style="margin: 0 0 12px 0; font-family: monospace; font-size: 18px; font-weight: bold; color: #d97706;">${contractNo}</p>
-              <p style="margin: 0 0 6px 0; font-size: 13px; color: #334155;"><strong>Contract Value:</strong> ${contractValue}</p>
-              <p style="margin: 0; font-size: 13px; color: #334155;"><strong>Security Token:</strong> <span style="font-family: monospace; color: #2563eb;">${savedRecord.verificationToken}</span></p>
+              <p style="margin: 0 0 12px 0; font-family: monospace; font-size: 18px; font-weight: bold; color: #d97706;">${escapeHtml(contractNo)}</p>
+              <p style="margin: 0 0 6px 0; font-size: 13px; color: #334155;"><strong>Contract Value:</strong> ${escapeHtml(contractValue)}</p>
+              <p style="margin: 0; font-size: 13px; color: #334155;"><strong>Security Token:</strong> <span style="font-family: monospace; color: #2563eb;">${escapeHtml(savedRecord.verificationToken)}</span></p>
             </div>
             <div style="text-align: center; margin: 24px 0;">
-              <a href="https://madeccgroup.online/?verify=${savedRecord.verificationToken}" style="background-color: #0f172a; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 14px; display: inline-block;">Access Digital Contract &amp; Verify &rarr;</a>
+              <a href="https://madeccgroup.online/?verify=${encodedToken}" style="background-color: #0f172a; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 14px; display: inline-block;">Access Digital Contract &amp; Verify &rarr;</a>
             </div>
             <p style="font-size: 13px; line-height: 1.6; color: #64748b; margin: 0 0 20px 0;">
               This digital document includes cryptographic QR verification and tamper-evident logging.
@@ -382,12 +390,12 @@ export function setupDocumentRoutes(app: express.Express) {
       const adminHtml = `
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #16a34a; border-bottom: 2px solid #16a34a; padding-bottom: 12px; margin-top: 0; font-size: 20px;">Contract Digitally Countersigned</h2>
-          <p><strong>Contract No:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${current.contractNo}</span></p>
-          <p><strong>Project:</strong> ${current.contractProject}</p>
-          <p><strong>Client:</strong> ${current.clientName}</p>
-          <p><strong>Signed by:</strong> ${typedClientSignature || current.clientName}</p>
+          <p><strong>Contract No:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${escapeHtml(current.contractNo)}</span></p>
+          <p><strong>Project:</strong> ${escapeHtml(current.contractProject)}</p>
+          <p><strong>Client:</strong> ${escapeHtml(current.clientName)}</p>
+          <p><strong>Signed by:</strong> ${escapeHtml(typedClientSignature || current.clientName)}</p>
           <div style="margin: 20px 0;">
-            <a href="https://madeccgroup.online/?verify=${token}" style="background-color: #0f172a; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 13px; display: inline-block;">View Signed Document &rarr;</a>
+            <a href="https://madeccgroup.online/?verify=${encodeURIComponent(token)}" style="background-color: #0f172a; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 13px; display: inline-block;">View Signed Document &rarr;</a>
           </div>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP Legal &bull; Cameroon</p>
@@ -450,7 +458,7 @@ export function setupDocumentRoutes(app: express.Express) {
   // ==========================================
 
   // 7. Get all receipts
-  app.get('/api/receipts/all', async (req, res) => {
+  app.get('/api/receipts/all', requireStaffOrAdmin, async (req, res) => {
     try {
       await ensureDocumentTablesExist();
       const records = await db.select().from(signedReceipts).orderBy(desc(signedReceipts.signedAt));
@@ -462,7 +470,7 @@ export function setupDocumentRoutes(app: express.Express) {
   });
 
   // 8. Sign / Register a receipt
-  app.post('/api/receipts/sign', async (req, res) => {
+  app.post('/api/receipts/sign', requireStaffOrAdmin, async (req, res) => {
     try {
       await ensureDocumentTablesExist();
       const {
@@ -488,7 +496,7 @@ export function setupDocumentRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Missing required receipt fields.' });
       }
 
-      const verificationToken = `REC-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      const verificationToken = `REC-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 
       const existing = await db.select().from(signedReceipts).where(eq(signedReceipts.receiptNo, receiptNo)).limit(1);
 
@@ -608,7 +616,7 @@ export function setupDocumentRoutes(app: express.Express) {
   });
 
   // 12. Email Official Receipt directly to Client via SMTP (kreboya603@gmail.com)
-  app.post('/api/receipts/email', async (req, res) => {
+  app.post('/api/receipts/email', requireStaffOrAdmin, async (req, res) => {
     try {
       const {
         receiptNo,
@@ -629,7 +637,7 @@ export function setupDocumentRoutes(app: express.Express) {
         return res.status(400).json({ error: 'A valid client email address is required to dispatch the receipt.' });
       }
 
-      const verificationUrl = `https://madeccgroup.online/?verify=${verificationToken || ''}`;
+      const verificationUrl = `https://madeccgroup.online/?verify=${encodeURIComponent(String(verificationToken || ''))}`;
       const emailSubject = `Official Payment Receipt: ${receiptNo} - MADECC GROUP S.A.R.L.`;
       const emailText = `Dear ${clientName},\n\nThank you for your payment to MADECC GROUP S.A.R.L. Below are your official receipt details:\n\nReceipt No: ${receiptNo}\nProject: ${receiptProject}\nAmount Paid: ${currency} ${Number(receiptAmount || 0).toLocaleString()}\nRemaining Balance: ${currency} ${Number(remainingBalance || 0).toLocaleString()}\nPayment Method: ${receiptMethod || 'Bank Transfer'}\nMemo: ${receiptMemo || 'Payment for construction services'}\n\nVerify authentic receipt online:\n${verificationUrl}\n\nWarm regards,\nMADECC GROUP Finance & Treasury Directorate`;
 
@@ -640,49 +648,49 @@ export function setupDocumentRoutes(app: express.Express) {
             <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Treasury &bull; Official Digital Payment Receipt</p>
           </div>
 
-          <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${clientName}</strong>,</p>
+          <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(clientName)}</strong>,</p>
           <p style="font-size: 14px; line-height: 1.6; margin: 0 0 20px 0; color: #334155;">
-            Thank you for your payment. We confirm that the transaction for <strong>${receiptProject}</strong> has been successfully credited and certified in our fiscal registry.
+            Thank you for your payment. We confirm that the transaction for <strong>${escapeHtml(receiptProject)}</strong> has been successfully credited and certified in our fiscal registry.
           </p>
 
           <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 22px; margin-bottom: 24px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px;">
               <span style="color: #64748b; font-size: 13px;">Receipt Number:</span>
-              <span style="font-family: monospace; font-weight: bold; color: #d97706; font-size: 15px;">${receiptNo}</span>
+              <span style="font-family: monospace; font-weight: bold; color: #d97706; font-size: 15px;">${escapeHtml(receiptNo)}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
               <span style="color: #64748b; font-size: 13px;">Project Description:</span>
-              <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${receiptProject}</span>
+              <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(receiptProject)}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
               <span style="color: #64748b; font-size: 13px;">Payment Method:</span>
-              <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${receiptMethod || 'Direct Transfer'}</span>
+              <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(receiptMethod || 'Direct Transfer')}</span>
             </div>
             ${invoiceTotalAmount ? `
               <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
                 <span style="color: #64748b; font-size: 13px;">Invoice Total:</span>
-                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${currency} ${Number(invoiceTotalAmount).toLocaleString()}</span>
+                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(currency)} ${Number(invoiceTotalAmount).toLocaleString()}</span>
               </div>
             ` : ''}
             <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
               <span style="color: #64748b; font-size: 13px;">Amount Paid (This Receipt):</span>
-              <span style="font-size: 18px; font-weight: 800; color: #16a34a;">${currency} ${Number(receiptAmount || 0).toLocaleString()}</span>
+              <span style="font-size: 18px; font-weight: 800; color: #16a34a;">${escapeHtml(currency)} ${Number(receiptAmount || 0).toLocaleString()}</span>
             </div>
             ${remainingBalance ? `
               <div style="display: flex; justify-content: space-between; margin-bottom: 12px; border-top: 1px dashed #cbd5e1; padding-top: 10px;">
                 <span style="color: #64748b; font-size: 13px;">Remaining Balance:</span>
-                <span style="font-weight: 600; color: #dc2626; font-size: 13px;">${currency} ${Number(remainingBalance).toLocaleString()}</span>
+                <span style="font-weight: 600; color: #dc2626; font-size: 13px;">${escapeHtml(currency)} ${Number(remainingBalance).toLocaleString()}</span>
               </div>
             ` : ''}
             ${receiptMemo ? `
               <div style="margin-top: 14px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 13px; color: #475569;">
-                <strong>Transaction Memo:</strong> ${receiptMemo}
+                <strong>Transaction Memo:</strong> ${escapeHtml(receiptMemo)}
               </div>
             ` : ''}
           </div>
 
           <div style="text-align: center; margin: 28px 0;">
-            <a href="${verificationUrl}" style="display: inline-block; background-color: #0f172a; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 24px; border-radius: 8px; border: 1px solid #d97706;">
+            <a href="${escapeHtml(verificationUrl)}" style="display: inline-block; background-color: #0f172a; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 24px; border-radius: 8px; border: 1px solid #d97706;">
               Verify Digital Receipt &amp; Barcode &rarr;
             </a>
           </div>
@@ -864,14 +872,14 @@ export function setupDocumentRoutes(app: express.Express) {
       const alertHtml = `
         <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 24px; border: 2px solid #f59e0b; border-radius: 12px; background-color: #ffffff; color: #0f172a;">
           <h2 style="color: #d97706; margin-top: 0;">Payment Submitted — Awaiting Admin Confirmation (OK)</h2>
-          <p>A client has completed a <strong>${pendingRecord.amount.toLocaleString()} ${pendingRecord.currency}</strong> payment and is waiting for your confirmation in the Admin Dashboard before download links unlock:</p>
+          <p>A client has completed a <strong>${pendingRecord.amount.toLocaleString()} ${escapeHtml(pendingRecord.currency)}</strong> payment and is waiting for your confirmation in the Admin Dashboard before download links unlock:</p>
           <ul style="line-height: 1.7; font-size: 14px;">
-            <li><strong>Receipt / Document Ref:</strong> ${receiptNo}</li>
-            <li><strong>Amount Paid:</strong> ${pendingRecord.amount.toLocaleString()} ${pendingRecord.currency}</li>
-            <li><strong>Payment Method:</strong> ${pendingRecord.paymentMethod}</li>
-            <li><strong>Transaction ID:</strong> ${pendingRecord.transactionId}</li>
-            <li><strong>Client / Payer:</strong> ${pendingRecord.payerName} (${pendingRecord.payerPhone})</li>
-            <li><strong>Project:</strong> ${pendingRecord.projectName}</li>
+            <li><strong>Receipt / Document Ref:</strong> ${escapeHtml(receiptNo)}</li>
+            <li><strong>Amount Paid:</strong> ${pendingRecord.amount.toLocaleString()} ${escapeHtml(pendingRecord.currency)}</li>
+            <li><strong>Payment Method:</strong> ${escapeHtml(pendingRecord.paymentMethod)}</li>
+            <li><strong>Transaction ID:</strong> ${escapeHtml(pendingRecord.transactionId)}</li>
+            <li><strong>Client / Payer:</strong> ${escapeHtml(pendingRecord.payerName)} (${escapeHtml(pendingRecord.payerPhone)})</li>
+            <li><strong>Project:</strong> ${escapeHtml(pendingRecord.projectName)}</li>
           </ul>
           <p style="font-size: 13px; color: #475569;">Log in to the <strong>Admin Dashboard</strong> and click <strong>Confirm &amp; OK</strong> to dispatch the confirmation and unlock the client's receipt and document download links.</p>
         </div>
@@ -964,29 +972,29 @@ export function setupDocumentRoutes(app: express.Express) {
         <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 28px; border: 2px solid #10b981; border-radius: 14px; background-color: #ffffff; color: #0f172a;">
           <div style="background-color: #0f172a; padding: 18px 24px; border-radius: 10px; margin-bottom: 20px; border-bottom: 3px solid #10b981;">
             <h2 style="color: #10b981; margin: 0; font-size: 18px; text-transform: uppercase;">✓ Admin Confirmation (OK) — Downloads Unlocked</h2>
-            <p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 12px; font-family: monospace;">Dispatched to SMTP User: ${ADMIN_SMTP_USER}</p>
+            <p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 12px; font-family: monospace;">Dispatched to SMTP User: ${escapeHtml(ADMIN_SMTP_USER)}</p>
           </div>
           <p style="font-size: 14px; line-height: 1.6; color: #334155;">
-            You have confirmed and pressed <strong>OK</strong> in the MADECC Admin Dashboard for receipt/document <strong>${receiptNo}</strong>. All receipt PDF, Word (.docx), BOQ, and document download links are now active and unlocked for the client.
+            You have confirmed and pressed <strong>OK</strong> in the MADECC Admin Dashboard for receipt/document <strong>${escapeHtml(receiptNo)}</strong>. All receipt PDF, Word (.docx), BOQ, and document download links are now active and unlocked for the client.
           </p>
           <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px; margin: 18px 0; font-size: 13px; line-height: 1.8;">
-            <div><strong>Receipt / Document No:</strong> <span style="font-family: monospace; color: #d97706; font-weight: bold;">${receiptNo}</span></div>
-            <div><strong>Confirmed Amount:</strong> <span style="color: #16a34a; font-weight: 800;">${confirmedRecord.amount.toLocaleString()} ${confirmedRecord.currency}</span></div>
-            <div><strong>Payment Channel:</strong> ${confirmedRecord.paymentMethod || 'Mobile Money'}</div>
-            <div><strong>Transaction Reference:</strong> <span style="font-family: monospace;">${confirmedRecord.transactionId}</span></div>
-            <div><strong>Client / Payer:</strong> ${confirmedRecord.payerName} (${confirmedRecord.payerPhone || 'N/A'})</div>
-            <div><strong>Project:</strong> ${confirmedRecord.projectName}</div>
-            <div><strong>Confirmed By:</strong> <span style="font-family: monospace;">${confirmedBy}</span></div>
+            <div><strong>Receipt / Document No:</strong> <span style="font-family: monospace; color: #d97706; font-weight: bold;">${escapeHtml(receiptNo)}</span></div>
+            <div><strong>Confirmed Amount:</strong> <span style="color: #16a34a; font-weight: 800;">${confirmedRecord.amount.toLocaleString()} ${escapeHtml(confirmedRecord.currency)}</span></div>
+            <div><strong>Payment Channel:</strong> ${escapeHtml(confirmedRecord.paymentMethod || 'Mobile Money')}</div>
+            <div><strong>Transaction Reference:</strong> <span style="font-family: monospace;">${escapeHtml(confirmedRecord.transactionId)}</span></div>
+            <div><strong>Client / Payer:</strong> ${escapeHtml(confirmedRecord.payerName)} (${escapeHtml(confirmedRecord.payerPhone || 'N/A')})</div>
+            <div><strong>Project:</strong> ${escapeHtml(confirmedRecord.projectName)}</div>
+            <div><strong>Confirmed By:</strong> <span style="font-family: monospace;">${escapeHtml(confirmedBy)}</span></div>
             <div><strong>Download Links Status:</strong> <span style="color: #16a34a; font-weight: bold;">UNLOCKED &amp; ACTIVE</span></div>
           </div>
           <div style="text-align: center; margin: 24px 0;">
-            <a href="${verifyAndDownloadUrl}" style="background-color: #10b981; color: #0f172a; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 800; font-size: 13px; display: inline-block;">
+            <a href="${escapeHtml(verifyAndDownloadUrl)}" style="background-color: #10b981; color: #0f172a; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 800; font-size: 13px; display: inline-block;">
               Access Unlocked Receipt &amp; Download Links &rarr;
             </a>
           </div>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 11px; color: #64748b; text-align: center; margin: 0;">
-            MADECC GROUP S.A.R.L. &bull; Official SMTP Dispatch to ${ADMIN_SMTP_USER}
+            MADECC GROUP S.A.R.L. &bull; Official SMTP Dispatch to ${escapeHtml(ADMIN_SMTP_USER)}
           </p>
         </div>
       `;
@@ -1132,15 +1140,15 @@ export function setupDocumentRoutes(app: express.Express) {
               ${nextEnabled ? '⚙️ Non-Intrusive Maintenance Mode Activated' : '✓ Scheduled Maintenance Completed'}
             </h2>
             <p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 12px; font-family: monospace;">
-              Triggered in Admin Dashboard &bull; Dispatched via SMTP User: ${ADMIN_SMTP_USER}
+              Triggered in Admin Dashboard &bull; Dispatched via SMTP User: ${escapeHtml(ADMIN_SMTP_USER)}
             </p>
           </div>
-          <p style="font-size: 14px; line-height: 1.6; color: #334155;">${resolvedMessage}</p>
+          <p style="font-size: 14px; line-height: 1.6; color: #334155;">${escapeHtml(resolvedMessage)}</p>
           <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px; margin: 18px 0; font-size: 13px; line-height: 1.8;">
-            <div><strong>Current Status:</strong> <span style="color: ${nextEnabled ? '#d97706' : '#16a34a'}; font-weight: bold;">${statusLabel}</span></div>
-            <div><strong>Estimated Completion:</strong> ${resolvedEst}</div>
-            <div><strong>Scope:</strong> ${resolvedScope}</div>
-            <div><strong>Authorized SMTP User:</strong> <span style="font-family: monospace;">${ADMIN_SMTP_USER}</span></div>
+            <div><strong>Current Status:</strong> <span style="color: ${nextEnabled ? '#d97706' : '#16a34a'}; font-weight: bold;">${escapeHtml(statusLabel)}</span></div>
+            <div><strong>Estimated Completion:</strong> ${escapeHtml(resolvedEst)}</div>
+            <div><strong>Scope:</strong> ${escapeHtml(resolvedScope)}</div>
+            <div><strong>Authorized SMTP User:</strong> <span style="font-family: monospace;">${escapeHtml(ADMIN_SMTP_USER)}</span></div>
           </div>
         </div>
       `;
@@ -1271,10 +1279,10 @@ export function setupDocumentRoutes(app: express.Express) {
         <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #f59e0b; border-radius: 12px; background-color: #ffffff; color: #0f172a;">
           <h3 style="color: #d97706; margin-top: 0;">✓ You're Subscribed to Live Maintenance Updates</h3>
           <p style="font-size: 14px; color: #334155; line-height: 1.6;">
-            Hello <strong>${subRecord.name}</strong>, thank you for visiting <strong>MADECC GROUP</strong>. While our team completes background maintenance (<em>${activeMaint.estimatedCompletion}</em>), all website pages and calculators remain open for your convenience.
+            Hello <strong>${escapeHtml(subRecord.name)}</strong>, thank you for visiting <strong>MADECC GROUP</strong>. While our team completes background maintenance (<em>${escapeHtml(activeMaint.estimatedCompletion)}</em>), all website pages and calculators remain open for your convenience.
           </p>
           <p style="font-size: 12px; color: #64748b;">
-            Dispatched via Official Admin SMTP: <strong>${ADMIN_SMTP_USER}</strong> &bull; WhatsApp: +237 671 063 511
+            Dispatched via Official Admin SMTP: <strong>${escapeHtml(ADMIN_SMTP_USER)}</strong> &bull; WhatsApp: +237 671 063 511
           </p>
         </div>
       `;

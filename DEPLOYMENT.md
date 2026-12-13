@@ -30,6 +30,7 @@ Always confirm the codebase compiles cleanly before pushing:
 
 ```powershell
 npm run lint
+npm test
 npm run build
 ```
 
@@ -150,3 +151,18 @@ To host reliably on InfinityFree or PHP-only cPanel plans:
 2. **Build Static Frontend Bundle:** Compile `dist/` with `VITE_API_BASE_URL` or use the generated static sync / PHP bridge (`src/server/integrations/bridgeGenerators.ts` -> `madecc-php-bridge.php`) for static page synchronization.
 3. **Upload `dist/` Contents to `htdocs/`:** Upload the compiled `dist/` files plus an Apache `.htaccess` rule rewriting non-file frontend routes to `/index.html`.
 4. **Add Origin to CORS:** Ensure the InfinityFree/PHP domain is listed in `ALLOWED_ORIGIN` / `PUBLIC_APP_URL` on the backend host so credentialed API requests succeed cleanly.
+
+---
+
+## Part 7: WordPress Theme & Core Business Plugin Deployment
+
+Installable WordPress packages are generated cleanly in `/wordpress/packages/` and can also be downloaded directly from **MADECC Admin -> Platform Integrations -> Virtual Builder Studio**:
+
+1. **Install Theme (`madecc-group-theme.zip`):**
+   - In WordPress Admin -> **Appearance -> Themes -> Add New -> Upload Theme**, upload `madecc-group-theme.zip` and click **Activate**.
+   - Configure colors, typography, and bilingual (EN/FR) labels under **Appearance -> Customize**, and assign navigation menus under **Appearance -> Menus**.
+2. **Install Core Plugin (`madecc-core-business-plugin.zip`):**
+   - In WordPress Admin -> **Plugins -> Add New -> Upload Plugin**, upload `madecc-core-business-plugin.zip` (requires PHP 7.4+) and click **Activate**.
+   - Open **MADECC Platform -> Connection Settings** in WordPress Admin, enter your MADECC central API base URL (`https://madeccgroup.online`) and shared HMAC-SHA256 secret generated in **MADECC Admin -> Platform Integrations**.
+   - Use `[madecc_projects]`, `[madecc_budget_calculator]`, `[madecc_client_portal]`, `[madecc_quote_request]`, `[madecc_contract_verify]`, or `[madecc_builder_page]` shortcodes (or Gutenberg blocks) on WordPress pages.
+

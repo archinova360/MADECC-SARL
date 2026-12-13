@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { desc, eq, and, isNull, isNotNull, ilike, or } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
+import { escapeHtml } from '../publishingContract.ts';
 import {
   users,
   siteSettings,
@@ -439,19 +440,19 @@ export function setupCorporateRoutes(app: express.Express) {
         `[MADECC Enquiry ${refCode}] ${enquiryType} — ${fullName}`,
         `New Investor/Partnership Enquiry (${refCode})\nCategory: ${enquiryType}\nName: ${fullName}\nOrganization: ${created.organization || 'N/A'}\nEmail: ${email}\nPhone: ${created.phone || 'N/A'}\nCountry: ${created.country}\nBudget/Commitment Intent: ${created.proposedBudget || 'Not specified'} ${created.currency}\n\nMessage:\n${message}`,
         buildBrandedHtmlTemplate({
-          title: `New Corporate & Investment Enquiry (${refCode})`,
-          badge: enquiryType,
-          leadParagraph: `A new ${enquiryType} enquiry was submitted through the MADECC Group portal.`,
+          title: `New Corporate & Investment Enquiry (${escapeHtml(refCode)})`,
+          badge: escapeHtml(enquiryType),
+          leadParagraph: `A new ${escapeHtml(enquiryType)} enquiry was submitted through the MADECC Group portal.`,
           sectionsHtml: `
             <table style="width:100%; border-collapse:collapse; font-size:13px;">
-              <tr><td style="padding:6px 0; color:#64748b;">Reference:</td><td style="padding:6px 0; font-weight:700;">${refCode}</td></tr>
-              <tr><td style="padding:6px 0; color:#64748b;">Category:</td><td style="padding:6px 0; font-weight:700;">${enquiryType}</td></tr>
-              <tr><td style="padding:6px 0; color:#64748b;">Enquirer:</td><td style="padding:6px 0;">${fullName} (${created.organization || 'Individual'})</td></tr>
-              <tr><td style="padding:6px 0; color:#64748b;">Contact:</td><td style="padding:6px 0;">${email} | ${created.phone || 'No phone'}</td></tr>
-              <tr><td style="padding:6px 0; color:#64748b;">Country:</td><td style="padding:6px 0;">${created.country}</td></tr>
-              <tr><td style="padding:6px 0; color:#64748b;">Proposed Scale:</td><td style="padding:6px 0;">${created.proposedBudget || 'Not specified'} ${created.currency}</td></tr>
+              <tr><td style="padding:6px 0; color:#64748b;">Reference:</td><td style="padding:6px 0; font-weight:700;">${escapeHtml(refCode)}</td></tr>
+              <tr><td style="padding:6px 0; color:#64748b;">Category:</td><td style="padding:6px 0; font-weight:700;">${escapeHtml(enquiryType)}</td></tr>
+              <tr><td style="padding:6px 0; color:#64748b;">Enquirer:</td><td style="padding:6px 0;">${escapeHtml(fullName)} (${escapeHtml(created.organization || 'Individual')})</td></tr>
+              <tr><td style="padding:6px 0; color:#64748b;">Contact:</td><td style="padding:6px 0;">${escapeHtml(email)} | ${escapeHtml(created.phone || 'No phone')}</td></tr>
+              <tr><td style="padding:6px 0; color:#64748b;">Country:</td><td style="padding:6px 0;">${escapeHtml(created.country)}</td></tr>
+              <tr><td style="padding:6px 0; color:#64748b;">Proposed Scale:</td><td style="padding:6px 0;">${escapeHtml(created.proposedBudget || 'Not specified')} ${escapeHtml(created.currency)}</td></tr>
             </table>
-            <div style="margin-top:16px; padding:12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:13px; white-space:pre-wrap;">${message}</div>
+            <div style="margin-top:16px; padding:12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:13px; white-space:pre-wrap;">${escapeHtml(message)}</div>
           `,
         }),
         { replyTo: email }
@@ -462,11 +463,11 @@ export function setupCorporateRoutes(app: express.Express) {
         `MADECC Group Enquiry Confirmation (${refCode})`,
         `Dear ${fullName},\n\nThank you for your ${enquiryType} enquiry with MADECC Group.\nReference: ${refCode}\n\nNote: Proposed developments and partnerships are reviewed strictly subject to formal feasibility, legal registration, and regulatory requirements where applicable.\n\nFounder & Executive Desk\nMADECC Group`,
         buildBrandedHtmlTemplate({
-          title: `Enquiry Received — ${refCode}`,
+          title: `Enquiry Received — ${escapeHtml(refCode)}`,
           badge: 'MADECC Group Corporate Desk',
-          recipientName: fullName,
-          leadParagraph: `Thank you for reaching out regarding <strong>${enquiryType}</strong>. Your enquiry has been recorded in our corporate portal for review.`,
-          sectionsHtml: `<p style="font-size:13px; color:#334155;"><strong>Reference:</strong> ${refCode}<br/><strong>Notice:</strong> All projects and partnership discussions remain subject to formal feasibility, due diligence, and applicable statutory authorizations.</p>`,
+          recipientName: escapeHtml(fullName),
+          leadParagraph: `Thank you for reaching out regarding <strong>${escapeHtml(enquiryType)}</strong>. Your enquiry has been recorded in our corporate portal for review.`,
+          sectionsHtml: `<p style="font-size:13px; color:#334155;"><strong>Reference:</strong> ${escapeHtml(refCode)}<br/><strong>Notice:</strong> All projects and partnership discussions remain subject to formal feasibility, due diligence, and applicable statutory authorizations.</p>`,
         })
       ).catch((e) => console.warn('[ENQUIRY_CLIENT_MAIL_WARN]', e?.message || e));
 

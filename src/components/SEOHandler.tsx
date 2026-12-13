@@ -270,6 +270,7 @@ export default function SEOHandler({ currentTab, selectedProjectId, currentTenan
     const normalizedTab = (currentTab || 'home').toLowerCase();
     const PRIVATE_TABS = new Set([
       'admin',
+      'madecc-group-terminal',
       'super-admin',
       'client-portal',
       'login',
@@ -280,6 +281,7 @@ export default function SEOHandler({ currentTab, selectedProjectId, currentTenan
     const isPrivateTab =
       PRIVATE_TABS.has(normalizedTab) ||
       normalizedTab.startsWith('admin/') ||
+      normalizedTab.startsWith('madecc-group-terminal/') ||
       normalizedTab.startsWith('portal/') ||
       normalizedTab.startsWith('client/');
 

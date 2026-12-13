@@ -564,7 +564,25 @@ function AppContent({
             <ClientPortal onNavigateToTab={handleNavigateWithState} />
           </Suspense>
         );
+      case 'MADECC-GROUP-TERMINAL':
+        return (
+          <Admin 
+            dbUser={dbUser} 
+            setDbUser={setDbUser} 
+            setCurrentTab={setCurrentTab} 
+            setVerificationToken={setVerificationToken}
+          />
+        );
       case 'admin':
+        if (!isAuthorizedTerminalUser) {
+          return (
+            <Home
+              setCurrentTab={setCurrentTab}
+              setSelectedProjectId={setSelectedProjectId}
+              currentTenant={currentTenant}
+            />
+          );
+        }
         return (
           <Admin 
             dbUser={dbUser} 
@@ -586,9 +604,16 @@ function AppContent({
   };
 
   const isAdminOrStaff = Boolean(dbUser && (dbUser.role === 'admin' || dbUser.role === 'staff'));
+  const isAuthorizedTerminalUser = Boolean(
+    dbUser &&
+      (dbUser.role === 'admin' ||
+        dbUser.role === 'staff' ||
+        dbUser.role === 'social_media_reviewer')
+  );
   const isRouteUnpublished =
     currentTab !== 'home' &&
     currentTab !== 'admin' &&
+    currentTab !== 'MADECC-GROUP-TERMINAL' &&
     currentTab !== 'super-admin' &&
     currentTab !== 'verify' &&
     isSlugHidden(currentTab);
@@ -666,7 +691,7 @@ function AppContent({
 
       {/* Main Content View with transition wrapper */}
       <main id="main-content" className="flex-grow">
-        {loadingAuth && currentTab === 'admin' ? (
+        {loadingAuth && (currentTab === 'admin' || currentTab === 'MADECC-GROUP-TERMINAL') ? (
           <div className="flex flex-col items-center justify-center min-h-[60vh] gap-3">
             <div className={`w-10 h-10 border-4 rounded-full animate-spin ${theme === 'light' ? 'border-slate-300 border-t-amber-500' : 'border-slate-800 border-t-amber-500'}`} />
             <span className={`text-xs font-mono uppercase tracking-widest ${theme === 'light' ? 'text-slate-400' : 'text-slate-500'}`}>Verifying secure profile...</span>
@@ -927,6 +952,14 @@ function getTabFromPath(pathname: string, searchStr: string): string {
   if (path.includes('sitemap') || path.includes('site-map') || params.get('tab') === 'sitemap') return 'sitemap';
   if (path.includes('sustainability') || params.get('tab') === 'sustainability') return 'sustainability';
   if (path.includes('developers') || path.includes('api-platform')) return 'developers';
+  if (
+    path === '/madecc-group-terminal' ||
+    path.startsWith('/madecc-group-terminal/') ||
+    params.get('tab')?.toLowerCase() === 'madecc-group-terminal'
+  ) {
+    return 'MADECC-GROUP-TERMINAL';
+  }
+  if (path === '/login' || path.startsWith('/login/')) return 'home';
   if (path.includes('admin')) return 'admin';
   const cleanSlug = path.replace(/^\/+|\/+$/g, '');
   if (cleanSlug && /^[a-z0-9-]+$/.test(cleanSlug)) return cleanSlug;
@@ -1114,6 +1147,19 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  // Hide /admin completely from unauthenticated visitors; HQ access is exclusively via /MADECC-GROUP-TERMINAL
+  useEffect(() => {
+    const isAuthorized = Boolean(
+      dbUser &&
+        (dbUser.role === 'admin' ||
+          dbUser.role === 'staff' ||
+          dbUser.role === 'social_media_reviewer')
+    );
+    if (!loadingAuth && currentTab === 'admin' && !isAuthorized) {
+      setCurrentTab('home');
+    }
+  }, [loadingAuth, currentTab, dbUser]);
 
   // Scroll to top of page whenever tab transitions occur & sync URL path cleanly
   useEffect(() => {

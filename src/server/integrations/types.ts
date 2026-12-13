@@ -302,6 +302,40 @@ export interface ConnectionTestOutcome {
   details?: Record<string, any>;
 }
 
+export type VisualBuilderVisibility = 'DRAFT' | 'PUBLIC' | 'PRIVATE';
+
+export interface VisualBuilderBlockStyle {
+  paddingY?: 'compact' | 'normal' | 'spacious';
+  maxWidth?: 'narrow' | 'standard' | 'wide';
+  fontScale?: 'sm' | 'base' | 'lg';
+  backgroundColor?: string;
+  textColor?: string;
+  mobileHidden?: boolean;
+  tabletColumns?: 1 | 2 | 3;
+  desktopColumns?: 1 | 2 | 3 | 4;
+}
+
+export interface VisualBuilderNavItem {
+  label: string;
+  href: string;
+  openInNewTab?: boolean;
+}
+
+export interface VisualBuilderHeaderConfig {
+  sticky?: boolean;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  showLanguageToggle?: boolean;
+}
+
+export interface VisualBuilderFooterConfig {
+  tagline?: string;
+  copyrightText?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  address?: string;
+}
+
 export interface VisualBuilderBlock {
   id: string;
   type:
@@ -325,6 +359,7 @@ export interface VisualBuilderBlock {
   imageUrl?: string;
   imageAlt?: string;
   alignment?: 'left' | 'center';
+  style?: VisualBuilderBlockStyle;
   items?: Array<{
     title: string;
     value?: string;

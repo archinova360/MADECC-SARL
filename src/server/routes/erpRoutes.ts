@@ -172,7 +172,7 @@ export function setupErpRoutes(app: express.Express) {
 
   // 1. MASTER COST LIBRARY & SUPPLIER CATALOGUES (GET registered above)
 
-  app.post('/api/cost-library', requireAuth, async (req: any, res) => {
+  app.post('/api/cost-library', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { itemCode, category, name, unit, basePriceXaf, doualaPrice, yaoundePrice, garouaPrice, supplierName, brand, specifications } = req.body;
       const created = await db.insert(costLibraryItems).values({
@@ -635,7 +635,7 @@ export function setupErpRoutes(app: express.Express) {
   }
 
   // 1. GET ALL PROVISIONED STAFF KEYS & CREDENTIALS
-  app.get('/api/staff/access-keys', requireAuth, async (req: any, res) => {
+  app.get('/api/staff/access-keys', requireStaffOrAdmin, async (req: any, res) => {
     try {
       await ensureDefaultStaffSeeded();
       const keys = await db.select().from(staffAccessKeys).orderBy(desc(staffAccessKeys.createdAt));
@@ -646,14 +646,14 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 2. ADMIN PROVISION NEW EMPLOYEE ACCOUNT & GENERATE LOGIN KEY
-  app.post('/api/staff/access-keys', requireAuth, async (req: any, res) => {
+  app.post('/api/staff/access-keys', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { fullName, email, username, department, position, assignedProjects, assignedPermissions, tempPassword, expiryDays } = req.body;
       
       const count = await db.select({ count: sql<number>`count(*)` }).from(staffAccessKeys);
       const empNum = `EMP-2026-${String(Number(count[0]?.count || 0) + 1).padStart(3, '0')}`;
       const lKey = generateLoginKey(department);
-      const pass = tempPassword || `Mdcc2026#${Math.floor(1000 + Math.random() * 9000)}`;
+      const pass = tempPassword || `Mdcc2026#${crypto.randomInt(1000, 10000)}`;
 
       const expiryDate = new Date();
       expiryDate.setDate(expiryDate.getDate() + (expiryDays || 7));
@@ -714,14 +714,14 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 3. ADMIN RE-GENERATE ACCESS KEY FOR EMPLOYEE
-  app.post('/api/staff/access-keys/:id/regenerate', requireAuth, async (req: any, res) => {
+  app.post('/api/staff/access-keys/:id/regenerate', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
       const existing = await db.select().from(staffAccessKeys).where(eq(staffAccessKeys.id, id));
       if (!existing[0]) return res.status(404).json({ error: 'Staff access record not found' });
 
       const newKey = generateLoginKey(existing[0].department);
-      const newPass = `Mdcc2026#${Math.floor(1000 + Math.random() * 9000)}`;
+      const newPass = `Mdcc2026#${crypto.randomInt(1000, 10000)}`;
       const expiryDate = new Date();
       expiryDate.setDate(expiryDate.getDate() + 7);
 
@@ -751,7 +751,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 4. ADMIN UPDATE STAFF STATUS (SUSPEND, ACTIVATE, REVOKE, DISABLE, TERMINATE)
-  app.put('/api/staff/access-keys/:id/status', requireAuth, async (req: any, res) => {
+  app.put('/api/staff/access-keys/:id/status', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
       const { status, newTempPassword, assignedPermissions, assignedProjects } = req.body;
@@ -897,7 +897,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 6. GET EMPLOYEE HR PROFILES
-  app.get('/api/staff/profiles', requireAuth, async (req: any, res) => {
+  app.get('/api/staff/profiles', requireStaffOrAdmin, async (req: any, res) => {
     try {
       await ensureDefaultStaffSeeded();
       const profiles = await db.select().from(employeeProfiles).orderBy(desc(employeeProfiles.createdAt));
@@ -908,7 +908,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 7. UPDATE EMPLOYEE HR PROFILE
-  app.post('/api/staff/profiles', requireAuth, async (req: any, res) => {
+  app.post('/api/staff/profiles', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { employeeNumber, email, fullName, gender, dob, phone, address, emergencyContact, department, position, reportingManager, salaryXaf, allowancesXaf, bankDetails, skills, certifications, engineeringRegistration, status } = req.body;
 
@@ -963,7 +963,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 8. GET & SAVE RBAC ROLES AND PERMISSIONS
-  app.get('/api/staff/roles', requireAuth, async (req: any, res) => {
+  app.get('/api/staff/roles', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const roles = await db.select().from(staffRoles).orderBy(staffRoles.roleName);
       res.json(roles);
@@ -972,7 +972,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/staff/roles', requireAuth, async (req: any, res) => {
+  app.post('/api/staff/roles', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { roleName, description, department, permissions } = req.body;
       const created = await db.insert(staffRoles).values({
@@ -992,7 +992,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 9. GET & POST NOTIFICATIONS
-  app.get('/api/staff/notifications', requireAuth, async (req: any, res) => {
+  app.get('/api/staff/notifications', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const empNum = req.query.employeeNumber || 'ALL';
       const notifs = await db.select().from(staffNotifications)
@@ -1005,7 +1005,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/staff/notifications', requireAuth, async (req: any, res) => {
+  app.post('/api/staff/notifications', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { employeeNumber, title, message, category, actionUrl } = req.body;
       const created = await db.insert(staffNotifications).values({
@@ -1023,7 +1023,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 10. GET LOGIN & SECURITY AUDIT HISTORY
-  app.get('/api/staff/login-history', requireAuth, async (req: any, res) => {
+  app.get('/api/staff/login-history', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const history = await db.select().from(staffLoginHistory).orderBy(desc(staffLoginHistory.createdAt)).limit(100);
       res.json(history);
@@ -1033,7 +1033,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 11. IMMUTABLE STAFF SECURITY AUDIT LOGS
-  app.get('/api/staff/audit-logs', requireAuth, async (req: any, res) => {
+  app.get('/api/staff/audit-logs', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const logs = await db.select().from(staffAuditLogs).orderBy(desc(staffAuditLogs.createdAt)).limit(150);
       res.json(logs);
@@ -1043,7 +1043,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 12. STAFF PERFORMANCE REVIEWS & RECOGNITION
-  app.get('/api/staff/performance', requireAuth, async (req: any, res) => {
+  app.get('/api/staff/performance', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const perf = await db.select().from(staffPerformanceReviews).orderBy(desc(staffPerformanceReviews.createdAt));
       res.json(perf);
@@ -1052,7 +1052,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/staff/performance', requireAuth, async (req: any, res) => {
+  app.post('/api/staff/performance', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { employeeNumber, reviewPeriod, kpiScore, qualityRating, safetyRating, completedTasksCount, comments } = req.body;
       const created = await db.insert(staffPerformanceReviews).values({
@@ -1072,7 +1072,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 13. STAFF TRAINING & CERTIFICATIONS
-  app.get('/api/staff/training', requireAuth, async (req: any, res) => {
+  app.get('/api/staff/training', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const recs = await db.select().from(staffTrainingRecords).orderBy(desc(staffTrainingRecords.createdAt));
       res.json(recs);
@@ -1081,7 +1081,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/staff/training', requireAuth, async (req: any, res) => {
+  app.post('/api/staff/training', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { employeeNumber, courseTitle, institution, completionDate, expiryDate, certificateUrl, status } = req.body;
       const created = await db.insert(staffTrainingRecords).values({
@@ -1100,7 +1100,7 @@ export function setupErpRoutes(app: express.Express) {
   });
 
   // 14. STAFF ANNOUNCEMENTS & NOTICES
-  app.get('/api/staff/announcements', async (req, res) => {
+  app.get('/api/staff/announcements', requireStaffOrAdmin, async (req, res) => {
     try {
       const news = await db.select().from(staffAnnouncements).orderBy(desc(staffAnnouncements.createdAt));
       res.json(news);
@@ -1109,7 +1109,7 @@ export function setupErpRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/staff/announcements', requireAuth, async (req: any, res) => {
+  app.post('/api/staff/announcements', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const { title, content, department, priority } = req.body;
       const created = await db.insert(staffAnnouncements).values({
@@ -1415,69 +1415,52 @@ User Engineering Query: ${prompt}`
         }
       }
 
-      // Smart Civil Engineering Fallback Response Generator
-      let fallbackReply = `### MADECC AI Construction Co-Pilot Analysis
+      // Parametric formulaic fallback derived dynamically from actual projectContext
+      const pName = projectContext?.projectName || 'Selected Project';
+      const pLocation = projectContext?.location || 'Cameroon (Location Not Specified)';
+      const rawBudget = Number(projectContext?.contractSum || projectContext?.budget || 0);
+      const floors = Math.max(1, Number(projectContext?.numberOfFloors || 1));
+      const areaM2 = Number(projectContext?.grossFloorAreaM2 || 0) || floors * 180;
+      const derivedBudget = rawBudget > 0 ? rawBudget : areaM2 * 245000;
+      const progressPct = Math.max(0, Math.min(100, Number(projectContext?.progressPercentage ?? 0)));
 
-`;
-      const pName = projectContext?.projectName || 'Active Construction Project';
-      
+      let fallbackReply = `### AI Offline Indicative Formula (GEMINI_API_KEY not configured)\n\n`;
       if (prompt.toLowerCase().includes('estimate') || prompt.toLowerCase().includes('boq')) {
-        fallbackReply += `**Project:** ${pName}
-`;
-        fallbackReply += `**Estimated Total Cost:** ~485,000,000 XAF
-
-`;
-        fallbackReply += `**Cost Breakdown Summary:**
-`;
-        fallbackReply += `- **Substructure & Earthworks (SEC-A):** 18,500,000 XAF
-`;
-        fallbackReply += `- **Superstructure Frame & Slabs (SEC-B):** 165,000,000 XAF
-`;
-        fallbackReply += `- **Masonry & Plastering (SEC-C):** 45,000,000 XAF
-`;
-        fallbackReply += `- **MEP & Finishing Works (SEC-D):** 82,000,000 XAF
-`;
-        fallbackReply += `- **Overheads & Taxes (19.25% VAT):** 174,500,000 XAF
-`;
+        const subCost = Math.round(derivedBudget * 0.14);
+        const superCost = Math.round(derivedBudget * 0.36);
+        const masonryCost = Math.round(derivedBudget * 0.16);
+        const mepCost = Math.round(derivedBudget * 0.18);
+        const vatAndPrelims = Math.max(0, Math.round(derivedBudget - subCost - superCost - masonryCost - mepCost));
+        fallbackReply += `**Project:** ${pName} (${pLocation})\n`;
+        fallbackReply += `**Parametric Budget Reference:** ${derivedBudget.toLocaleString()} XAF (${rawBudget > 0 ? 'From Project Record' : `Indicative ${areaM2} m² @ 245,000 XAF/m²`})\n\n`;
+        fallbackReply += `**Formulaic Breakdown:**\n`;
+        fallbackReply += `- **Substructure & Earthworks (14%):** ${subCost.toLocaleString()} XAF\n`;
+        fallbackReply += `- **Superstructure Frame & Slabs (36%):** ${superCost.toLocaleString()} XAF\n`;
+        fallbackReply += `- **Masonry & Plastering (16%):** ${masonryCost.toLocaleString()} XAF\n`;
+        fallbackReply += `- **MEP & Finishing Works (18%):** ${mepCost.toLocaleString()} XAF\n`;
+        fallbackReply += `- **Preliminaries, Contingencies & Fiscal Provision (16%):** ${vatAndPrelims.toLocaleString()} XAF\n`;
       } else if (prompt.toLowerCase().includes('beam') || prompt.toLowerCase().includes('footing') || prompt.toLowerCase().includes('structural')) {
-        fallbackReply += `**Eurocode EN 1992-1-1 Structural Design Check:**
-`;
-        fallbackReply += `- **Design Ultimate Bending Moment (MEd):** 124.85 kNm
-`;
-        fallbackReply += `- **Design Shear Force (VEd):** 90.80 kN
-`;
-        fallbackReply += `- **Required Tension Reinforcement (As,req):** 685 mm2
-`;
-        fallbackReply += `- **Recommended Rebar Provision:** 4 High Yield T16 bars (804 mm2 provided) with R8 links @ 150mm c/c.
-`;
-        fallbackReply += `- **Compliance Status:** **PASS (EN 1992-1-1 Section 6.1)**
-`;
+        fallbackReply += `**Eurocode EN 1992-1-1 Preliminary Parametric Reference (${pName}):**\n`;
+        fallbackReply += `- **Floors Assumed:** ${floors} level(s)\n`;
+        fallbackReply += `- **Minimum Concrete Grade:** C25/30 (Cameroon OPC CEM II 42.5)\n`;
+        fallbackReply += `- **Reinforcement Steel Grade:** FeE500 (fy = 500 MPa), cover >= 35 mm foundations / 25 mm superstructure\n`;
+        fallbackReply += `- **Required Verification:** Perform full load-combination & soil-bearing check with project structural engineer.\n`;
       } else if (prompt.toLowerCase().includes('schedule') || prompt.toLowerCase().includes('gantt') || prompt.toLowerCase().includes('cpm')) {
-        fallbackReply += `**Construction Programme & CPM Schedule Analysis:**
-`;
-        fallbackReply += `- **Total Planned Duration:** 180 Days (6 Months)
-`;
-        fallbackReply += `- **Critical Path Sequence:** ACT-101 (Mobilization) -> ACT-102 (Excavation) -> ACT-103 (Footings) -> ACT-105 (First Floor Slab) -> ACT-107 (Roofing)
-`;
-        fallbackReply += `- **Current Completion Progress:** 42% Complete (On Schedule, SPI = 1.02)
-`;
+        const plannedMonths = Math.max(4, Math.min(24, 3 + floors * 2));
+        fallbackReply += `**Programme Indicative Estimate (${pName}):**\n`;
+        fallbackReply += `- **Parametric Baseline Duration:** ${plannedMonths * 30} Days (${plannedMonths} Months for ${floors} floor(s))\n`;
+        fallbackReply += `- **Recorded Progress:** ${progressPct}% complete\n`;
+        fallbackReply += `- **Key Milestones:** Mobilization -> Excavation & Footings -> Frame & Slabs -> Masonry/MEP -> Handover.\n`;
       } else {
-        fallbackReply += `Engineering analysis processed for **${pName}**.
-
-`;
-        fallbackReply += `- **BOQ Total:** 485,000,000 XAF (42% spent to date)
-`;
-        fallbackReply += `- **Site Location:** Douala Grid B2 / Kribi Ocean Estates
-`;
-        fallbackReply += `- **Eurocode Verification:** EN 1990 / EN 1991 / EN 1992 Compliant
-`;
+        fallbackReply += `Parametric summary generated for **${pName}** (${pLocation}).\n\n`;
+        fallbackReply += `- **Reference Contract Sum:** ${derivedBudget.toLocaleString()} XAF\n`;
+        fallbackReply += `- **Storeys / Assumed Area:** ${floors} floor(s) / ${areaM2} m²\n`;
+        fallbackReply += `- **Recorded Completion:** ${progressPct}%\n`;
       }
 
-      fallbackReply += `
+      fallbackReply += `\n\n> *Note: Live AI analysis is offline. Figures above are formulaic parametric estimates derived from supplied project context; final verification remains with qualified ONIGC-registered engineers.*`;
 
-> *Note: AI-generated engineering outputs are design assistance drafts. Final structural safety verification and approval remain with qualified licensed engineers (ONIGC registered).*`;
-
-      res.json({ reply: fallbackReply });
+      res.json({ reply: fallbackReply, provider: 'parametric_offline_formula' });
     } catch (error: any) {
       console.error('Error in CI Assistant:', error);
       res.status(500).json({ error: error.message });

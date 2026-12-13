@@ -57,6 +57,7 @@ const CANONICAL_ORIGIN = resolveSafePublicOrigin();
 
 export const PRIVATE_ROUTE_PREFIXES = [
   '/admin',
+  '/madecc-group-terminal',
   '/api',
   '/login',
   '/register',

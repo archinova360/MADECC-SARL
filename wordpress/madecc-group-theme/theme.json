@@ -1,0 +1,56 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/theme.json",
+  "version": 2,
+  "settings": {
+    "appearanceTools": true,
+    "layout": {
+      "contentSize": "1120px",
+      "wideSize": "1320px"
+    },
+    "color": {
+      "defaultPalette": false,
+      "palette": [
+        { "slug": "obsidian", "color": "#101010", "name": "Architectural Obsidian" },
+        { "slug": "charcoal", "color": "#191919", "name": "Structural Charcoal" },
+        { "slug": "gold", "color": "#C9A24A", "name": "MADECC Brass Gold" },
+        { "slug": "gold-light", "color": "#E3C579", "name": "Warm Champagne Gold" },
+        { "slug": "ivory", "color": "#F7F5EF", "name": "Engineering Ivory" },
+        { "slug": "slate-muted", "color": "#B3B0A8", "name": "Muted Stone" }
+      ]
+    },
+    "typography": {
+      "fontFamilies": [
+        {
+          "fontFamily": "\"Inter\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif",
+          "slug": "sans",
+          "name": "System Architectural Sans"
+        },
+        {
+          "fontFamily": "\"JetBrains Mono\", ui-monospace, SFMono-Regular, Menlo, monospace",
+          "slug": "mono",
+          "name": "Engineering Mono"
+        }
+      ]
+    }
+  },
+  "styles": {
+    "color": {
+      "background": "#101010",
+      "text": "#F7F5EF"
+    },
+    "elements": {
+      "link": {
+        "color": { "text": "#C9A24A" }
+      },
+      "button": {
+        "color": {
+          "background": "#C9A24A",
+          "text": "#101010"
+        },
+        "border": {
+          "radius": "6px"
+        }
+      }
+    }
+  }
+}

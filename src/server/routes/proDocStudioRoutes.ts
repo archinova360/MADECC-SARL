@@ -10,6 +10,7 @@ import { requireAuth, requireStaffOrAdmin, requireAdmin, AuthRequest } from '../
 import { logAudit } from '../../lib/audit.ts';
 import { getCloudinary, getWritableUploadDir } from '../storageService.ts';
 import { sendEmail, buildBrandedHtmlTemplate } from '../mailService.ts';
+import { escapeHtml } from '../publishingContract.ts';
 
 const ALLOWED_STATUSES = ['DRAFT', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED', 'ARCHIVED'] as const;
 const ALLOWED_VISIBILITIES = ['PRIVATE', 'INTERNAL', 'PUBLIC'] as const;
@@ -1469,15 +1470,15 @@ export function setupProDocStudioRoutes(app: express.Express) {
         const subject = `Secure Document Shared: ${doc.title} (${doc.document_number})`;
         const text = `Hello ${b.recipientName || 'Partner'},\n\n${actor} has shared a document with you from MADECC GROUP Document Studio.\n\nDocument: ${doc.title} (${doc.document_number})\nAccess Mode: ${accessType}\n${expiresAt ? `Expires: ${expiresAt.toISOString()}\n` : ''}\nSecure Link: ${shareUrl}\n\n${doc.is_confidential ? 'CONFIDENTIAL: Do not forward this private link to unauthorized parties.' : ''}`;
         const html = buildBrandedHtmlTemplate({
-          title: `Document Shared: ${doc.title}`,
+          title: `Document Shared: ${escapeHtml(doc.title)}`,
           badge: 'MADECC GROUP · SECURE DOCUMENT STUDIO',
-          recipientName: b.recipientName || 'Partner',
-          leadParagraph: `${actor} has granted you <strong>${accessType === 'EDIT' ? 'Collaborator Edit' : 'View & Download'}</strong> access to a corporate document.`,
+          recipientName: escapeHtml(b.recipientName || 'Partner'),
+          leadParagraph: `${escapeHtml(actor)} has granted you <strong>${accessType === 'EDIT' ? 'Collaborator Edit' : 'View &amp; Download'}</strong> access to a corporate document.`,
           sectionsHtml: `
             <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:16px;font-size:13px;line-height:1.6;">
-              <div><strong>Reference:</strong> ${doc.document_number}</div>
-              <div><strong>Access Level:</strong> ${accessType}</div>
-              ${expiresAt ? `<div><strong>Link Expires:</strong> ${expiresAt.toISOString()}</div>` : ''}
+              <div><strong>Reference:</strong> ${escapeHtml(doc.document_number)}</div>
+              <div><strong>Access Level:</strong> ${escapeHtml(accessType)}</div>
+              ${expiresAt ? `<div><strong>Link Expires:</strong> ${escapeHtml(expiresAt.toISOString())}</div>` : ''}
               ${doc.is_confidential ? '<div style="color:#b45309;margin-top:8px;"><strong>CONFIDENTIAL NOTICE:</strong> Private tokenized access. Do not distribute without authorization.</div>' : ''}
             </div>
           `,

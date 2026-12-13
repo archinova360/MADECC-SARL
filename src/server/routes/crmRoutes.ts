@@ -2,10 +2,12 @@ import express from 'express';
 import { db } from '../../db/index.ts';
 import { appointments, contactMessages, newsletterSubscribers, dataDeletionRequests, auditLogs } from '../../db/schema.ts';
 import { eq, desc, and, sql, or } from 'drizzle-orm';
+import crypto from 'crypto';
 import { requireAuth, requireAdmin, requireStaffOrAdmin } from '../../middleware/auth.ts';
 import { sendNotificationEmail, sendEmail } from '../mailService.js';
 import { generateAIResponse } from '../geminiService.js';
 import { logAudit } from '../../lib/audit.ts';
+import { escapeHtml } from '../publishingContract.ts';
 
   // --- RATE LIMITER FOR CONTACT FORM ---
   const ipSubmissions = new Map<string, number[]>();
@@ -59,13 +61,13 @@ export function setupCrmRoutes(app: express.Express) {
       const emailHtml = `
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 22px;">Consultation Request Received</h2>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Client Name:</strong> ${clientName}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Client Email:</strong> <a href="mailto:${clientEmail}" style="color: #f59e0b; text-decoration: none;">${clientEmail}</a></p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Requested Service:</strong> ${serviceName}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Proposed Date:</strong> ${new Date(appointmentDate).toLocaleString()}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Client Name:</strong> ${escapeHtml(clientName)}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Client Email:</strong> <a href="mailto:${encodeURIComponent(String(clientEmail))}" style="color: #f59e0b; text-decoration: none;">${escapeHtml(clientEmail)}</a></p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Requested Service:</strong> ${escapeHtml(serviceName)}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Proposed Date:</strong> ${escapeHtml(new Date(appointmentDate).toLocaleString())}</p>
           <div style="background-color: #f8fafc; border-left: 4px solid #f59e0b; padding: 15px; border-radius: 4px; margin: 20px 0;">
             <p style="margin: 0; font-size: 14px; font-weight: bold; color: #475569; margin-bottom: 5px;">Client Notes:</p>
-            <p style="margin: 0; line-height: 1.6; color: #334155;">${notes || 'No special notes provided'}</p>
+            <p style="margin: 0; line-height: 1.6; color: #334155;">${escapeHtml(notes || 'No special notes provided')}</p>
           </div>
           <p style="font-size: 14px; color: #475569; margin-top: 20px;">Please access the MADECC administrative dashboard to confirm or reschedule this appointment.</p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 25px 0;" />
@@ -83,15 +85,15 @@ export function setupCrmRoutes(app: express.Express) {
             <h2 style="color: #d97706; margin: 0 0 4px 0; font-weight: 800; font-size: 26px; letter-spacing: -0.025em;">MADECC GROUP</h2>
             <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Consultation Booking Desk</p>
           </div>
-          <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${clientName}</strong>,</p>
-          <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">Thank you for scheduling a consultation with MADECC GROUP. We have successfully received your booking request for <strong>${serviceName}</strong> on <strong>${new Date(appointmentDate).toLocaleString()}</strong>.</p>
+          <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(clientName)}</strong>,</p>
+          <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">Thank you for scheduling a consultation with MADECC GROUP. We have successfully received your booking request for <strong>${escapeHtml(serviceName)}</strong> on <strong>${escapeHtml(new Date(appointmentDate).toLocaleString())}</strong>.</p>
           <p style="font-size: 15px; line-height: 1.6; margin: 0 0 20px 0;">Our local booking desk is currently reviewing your requested slot. A senior MADECC representative will contact you within 24 hours to confirm your appointment and provide details on how to join the consultation.</p>
           <div style="background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; margin-bottom: 24px;">
             <p style="margin: 0 0 8px 0; font-weight: bold; font-size: 14px; color: #475569;">Booking Summary:</p>
             <ul style="margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.6; color: #0f172a;">
-              <li><strong>Requested Service:</strong> ${serviceName}</li>
-              <li><strong>Requested Date/Time:</strong> ${new Date(appointmentDate).toLocaleString()}</li>
-              <li><strong>Notes:</strong> ${notes || 'None'}</li>
+              <li><strong>Requested Service:</strong> ${escapeHtml(serviceName)}</li>
+              <li><strong>Requested Date/Time:</strong> ${escapeHtml(new Date(appointmentDate).toLocaleString())}</li>
+              <li><strong>Notes:</strong> ${escapeHtml(notes || 'None')}</li>
             </ul>
           </div>
           <p style="font-size: 14px; line-height: 1.6; color: #475569; margin: 0 0 24px 0;">If you have any urgent changes or questions, please reach out to us at <a href="mailto:kreboya603@gmail.com" style="color: #d97706; text-decoration: none; font-weight: 600;">kreboya603@gmail.com</a>.</p>
@@ -213,15 +215,15 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
                 <h2 style="color: #d97706; margin: 0 0 4px 0; font-weight: 800; font-size: 26px;">MADECC GROUP</h2>
                 <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Consultation Booking Desk</p>
               </div>
-              <h3 style="color: ${statusColor}; font-size: 20px; margin-top: 0; font-weight: 700;">${statusTitle}</h3>
-              <p style="font-size: 15px; line-height: 1.6; margin: 16px 0;">Dear <strong>${clientName}</strong>,</p>
-              <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">${statusText}</p>
+              <h3 style="color: ${statusColor}; font-size: 20px; margin-top: 0; font-weight: 700;">${escapeHtml(statusTitle)}</h3>
+              <p style="font-size: 15px; line-height: 1.6; margin: 16px 0;">Dear <strong>${escapeHtml(clientName)}</strong>,</p>
+              <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">${escapeHtml(statusText)}</p>
               <div style="background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; margin-bottom: 24px;">
                 <p style="margin: 0 0 8px 0; font-weight: bold; font-size: 14px; color: #475569;">Session Details:</p>
                 <ul style="margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.6; color: #0f172a;">
-                  <li><strong>Service:</strong> ${serviceName}</li>
-                  <li><strong>Date/Time:</strong> ${apptDate.toLocaleString()}</li>
-                  <li><strong>Current Status:</strong> <span style="color: ${statusColor}; font-weight: bold; text-transform: uppercase;">${status}</span></li>
+                  <li><strong>Service:</strong> ${escapeHtml(serviceName)}</li>
+                  <li><strong>Date/Time:</strong> ${escapeHtml(apptDate.toLocaleString())}</li>
+                  <li><strong>Current Status:</strong> <span style="color: ${statusColor}; font-weight: bold; text-transform: uppercase;">${escapeHtml(status)}</span></li>
                 </ul>
               </div>
               <p style="font-size: 14px; line-height: 1.6; color: #475569; margin: 0 0 24px 0;">If you need to make changes or have questions, please reach out to us at <a href="mailto:kreboya603@gmail.com" style="color: #d97706; text-decoration: none; font-weight: 600;">kreboya603@gmail.com</a>.</p>
@@ -277,12 +279,12 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
       const emailHtml = `
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 22px;">New Inquiry Received</h2>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>From:</strong> ${name}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Sender Email:</strong> <a href="mailto:${email}" style="color: #f59e0b; text-decoration: none;">${email}</a></p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Subject:</strong> ${subject}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>From:</strong> ${escapeHtml(name)}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Sender Email:</strong> <a href="mailto:${encodeURIComponent(String(email))}" style="color: #f59e0b; text-decoration: none;">${escapeHtml(email)}</a></p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Subject:</strong> ${escapeHtml(subject)}</p>
           <div style="background-color: #f8fafc; border-left: 4px solid #f59e0b; padding: 15px; border-radius: 4px; margin: 20px 0;">
             <p style="margin: 0; font-size: 14px; font-weight: bold; color: #475569; margin-bottom: 5px;">Message Details:</p>
-            <p style="margin: 0; line-height: 1.6; color: #334155; white-space: pre-wrap;">${message}</p>
+            <p style="margin: 0; line-height: 1.6; color: #334155; white-space: pre-wrap;">${escapeHtml(message)}</p>
           </div>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 25px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP Portal Notifications &bull; Cameroon</p>
@@ -299,12 +301,12 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
             <h2 style="color: #d97706; margin: 0 0 4px 0; font-weight: 800; font-size: 26px; letter-spacing: -0.025em;">MADECC GROUP</h2>
             <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Client Relations Desk</p>
           </div>
-          <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${name}</strong>,</p>
-          <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">Thank you for reaching out to MADECC GROUP. We have successfully received your inquiry regarding <strong>"${subject}"</strong>.</p>
+          <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(name)}</strong>,</p>
+          <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">Thank you for reaching out to MADECC GROUP. We have successfully received your inquiry regarding <strong>"${escapeHtml(subject)}"</strong>.</p>
           <p style="font-size: 15px; line-height: 1.6; margin: 0 0 20px 0;">Our local client support team and resident engineers are currently reviewing your request. A designated MADECC GROUP representative will get in touch with you within 24 hours to address your questions and discuss any engineering or project requirements you may have.</p>
           <div style="background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; margin-bottom: 24px;">
             <p style="margin: 0 0 8px 0; font-weight: bold; font-size: 14px; color: #475569;">Your Message Details:</p>
-            <p style="margin: 0; font-size: 14px; line-height: 1.6; color: #0f172a; white-space: pre-wrap;">${message}</p>
+            <p style="margin: 0; font-size: 14px; line-height: 1.6; color: #0f172a; white-space: pre-wrap;">${escapeHtml(message)}</p>
           </div>
           <p style="font-size: 14px; line-height: 1.6; color: #475569; margin: 0 0 24px 0;">We look forward to partnering with you on your next sustainable infrastructure endeavor.</p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
@@ -401,7 +403,7 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
           <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
             <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 22px;">Subscription Updated</h2>
             <p style="font-size: 15px; margin: 8px 0;">The following email address has re-subscribed to the newsletter:</p>
-            <p style="font-size: 16px; margin: 15px 0; font-weight: bold;"><a href="mailto:${email}" style="color: #f59e0b; text-decoration: none;">${email}</a></p>
+            <p style="font-size: 16px; margin: 15px 0; font-weight: bold;"><a href="mailto:${encodeURIComponent(String(email))}" style="color: #f59e0b; text-decoration: none;">${escapeHtml(email)}</a></p>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 25px 0;" />
             <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP Portal Notifications &bull; Cameroon</p>
           </div>
@@ -421,7 +423,7 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 22px;">New Newsletter Subscriber</h2>
           <p style="font-size: 15px; margin: 8px 0;">A new user has signed up to receive newsletter updates:</p>
-          <p style="font-size: 16px; margin: 15px 0; font-weight: bold;"><a href="mailto:${email}" style="color: #f59e0b; text-decoration: none;">${email}</a></p>
+          <p style="font-size: 16px; margin: 15px 0; font-weight: bold;"><a href="mailto:${encodeURIComponent(String(email))}" style="color: #f59e0b; text-decoration: none;">${escapeHtml(email)}</a></p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 25px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">MADECC GROUP Portal Notifications &bull; Cameroon</p>
         </div>
@@ -538,7 +540,7 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
       const cleanPhone = phone ? phone.trim() : null;
 
       // Unique tracking reference e.g. MADECC-DEL-2026-X8F4K2
-      const trackingCode = `MADECC-DEL-${new Date().getFullYear()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      const trackingCode = `MADECC-DEL-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
       // Check if newsletter deletion requested, immediately perform automated unsubscribe
       let autoNotes = '';
@@ -577,14 +579,14 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
           <div style="background-color: #dc2626; color: #ffffff; padding: 12px 18px; border-radius: 8px; font-weight: bold; font-size: 16px; margin-bottom: 20px; display: flex; align-items: center;">
             [LEGAL] Formal Data Deletion &amp; Privacy Request
           </div>
-          <p style="font-size: 14px; margin: 6px 0;"><strong>Tracking Reference:</strong> <span style="font-family: monospace; font-weight: bold; color: #b91c1c; font-size: 16px;">${trackingCode}</span></p>
-          <p style="font-size: 14px; margin: 6px 0;"><strong>Applicant Name:</strong> ${cleanName}</p>
-          <p style="font-size: 14px; margin: 6px 0;"><strong>Registered Email:</strong> <a href="mailto:${cleanEmail}" style="color: #2563eb;">${cleanEmail}</a></p>
-          <p style="font-size: 14px; margin: 6px 0;"><strong>Phone:</strong> ${cleanPhone || 'Not provided'}</p>
-          <p style="font-size: 14px; margin: 6px 0;"><strong>Request Scope:</strong> <span style="background: #f1f5f9; padding: 3px 8px; border-radius: 4px; font-weight: 600; text-transform: uppercase;">${requestType}</span></p>
+          <p style="font-size: 14px; margin: 6px 0;"><strong>Tracking Reference:</strong> <span style="font-family: monospace; font-weight: bold; color: #b91c1c; font-size: 16px;">${escapeHtml(trackingCode)}</span></p>
+          <p style="font-size: 14px; margin: 6px 0;"><strong>Applicant Name:</strong> ${escapeHtml(cleanName)}</p>
+          <p style="font-size: 14px; margin: 6px 0;"><strong>Registered Email:</strong> <a href="mailto:${encodeURIComponent(cleanEmail)}" style="color: #2563eb;">${escapeHtml(cleanEmail)}</a></p>
+          <p style="font-size: 14px; margin: 6px 0;"><strong>Phone:</strong> ${escapeHtml(cleanPhone || 'Not provided')}</p>
+          <p style="font-size: 14px; margin: 6px 0;"><strong>Request Scope:</strong> <span style="background: #f1f5f9; padding: 3px 8px; border-radius: 4px; font-weight: 600; text-transform: uppercase;">${escapeHtml(requestType)}</span></p>
           <div style="background-color: #f8fafc; border-left: 4px solid #dc2626; padding: 12px 15px; border-radius: 4px; margin: 16px 0;">
             <p style="margin: 0; font-size: 13px; font-weight: bold; color: #475569; margin-bottom: 4px;">User Notes / Scope of Records:</p>
-            <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #334155;">${details || 'Full purge of account credentials, project inquiries, cookies, and contact history.'}</p>
+            <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #334155;">${escapeHtml(details || 'Full purge of account credentials, project inquiries, cookies, and contact history.')}</p>
           </div>
           <p style="font-size: 13px; color: #64748b;">This request was registered in the database and must be fulfilled within standard statutory timeframes (24 to 72 hours).</p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
@@ -605,14 +607,14 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
             <h2 style="color: #d97706; margin: 0; font-size: 22px;">MADECC GROUP S.A.</h2>
             <p style="font-size: 12px; color: #64748b; margin: 4px 0 0 0; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600;">Data Protection &amp; Privacy Desk</p>
           </div>
-          <p style="font-size: 15px; line-height: 1.5;">Dear <strong>${cleanName}</strong>,</p>
+          <p style="font-size: 15px; line-height: 1.5;">Dear <strong>${escapeHtml(cleanName)}</strong>,</p>
           <p style="font-size: 14px; line-height: 1.6; color: #334155;">
             We confirm receipt of your formal request to delete or anonymize your personal data held across MADECC GROUP's servers, databases, and connected advertising identifiers in compliance with Google AdSense, Meta Platform policies, and applicable data privacy regulations.
           </p>
           <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 20px 0;">
             <p style="margin: 0 0 8px 0; font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em;">Your Tracking Reference:</p>
-            <p style="margin: 0 0 12px 0; font-size: 20px; font-family: monospace; font-weight: 800; color: #2563eb;">${trackingCode}</p>
-            <p style="margin: 0 0 4px 0; font-size: 13px; color: #475569;"><strong>Scope:</strong> ${requestType === 'all' ? 'Complete Account & Inquiries Removal' : requestType}</p>
+            <p style="margin: 0 0 12px 0; font-size: 20px; font-family: monospace; font-weight: 800; color: #2563eb;">${escapeHtml(trackingCode)}</p>
+            <p style="margin: 0 0 4px 0; font-size: 13px; color: #475569;"><strong>Scope:</strong> ${escapeHtml(requestType === 'all' ? 'Complete Account & Inquiries Removal' : requestType)}</p>
             <p style="margin: 0 0 4px 0; font-size: 13px; color: #475569;"><strong>Status:</strong> <span style="color: #d97706; font-weight: bold;">Processing (Pending Verification)</span></p>
             <p style="margin: 0; font-size: 13px; color: #475569;"><strong>Target Completion:</strong> Within 24 - 48 Business Hours</p>
           </div>
@@ -620,7 +622,7 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
             You can verify the status of your request at any time using our online tracking portal:
           </p>
           <div style="text-align: center; margin: 24px 0;">
-            <a href="https://madeccgroup.online/data-deletion?tracking=${trackingCode}" style="background-color: #0f172a; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 14px; display: inline-block;">Check Live Deletion Status &rarr;</a>
+            <a href="https://madeccgroup.online/data-deletion?tracking=${encodeURIComponent(trackingCode)}" style="background-color: #0f172a; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 14px; display: inline-block;">Check Live Deletion Status &rarr;</a>
           </div>
           <p style="font-size: 12px; color: #64748b; line-height: 1.5;">
             If you have questions or did not authorize this request, please immediately contact our Legal &amp; Compliance team at <a href="mailto:kreboya603@gmail.com" style="color: #d97706; font-weight: 600;">kreboya603@gmail.com</a>.

@@ -1,6 +1,9 @@
 import { computeContentHash } from './cryptoHelper.ts';
 import type {
   VisualBuilderBlock,
+  VisualBuilderFooterConfig,
+  VisualBuilderHeaderConfig,
+  VisualBuilderNavItem,
   VisualBuilderSeo,
   VisualBuilderThemeTokens,
 } from './types.ts';
@@ -773,8 +776,38 @@ add_action('rest_api_init', static function () {
 `;
 }
 
+function getBlockInlineStyle(block: VisualBuilderBlock): string {
+  const s = block.style;
+  if (!s) return '';
+  const parts: string[] = [];
+  if (s.backgroundColor) {
+    const bg = sanitizeHexColor(s.backgroundColor, '');
+    if (bg) parts.push(`background:${bg}`);
+  }
+  if (s.textColor) {
+    const fg = sanitizeHexColor(s.textColor, '');
+    if (fg) parts.push(`color:${fg}`);
+  }
+  if (s.paddingY === 'compact') parts.push('padding-top:32px;padding-bottom:32px');
+  else if (s.paddingY === 'spacious') parts.push('padding-top:96px;padding-bottom:96px');
+  if (s.fontScale === 'sm') parts.push('font-size:0.92rem');
+  else if (s.fontScale === 'lg') parts.push('font-size:1.1rem');
+  return parts.length > 0 ? ` style="${escapeHtml(parts.join(';'))}"` : '';
+}
+
+function getBlockClasses(block: VisualBuilderBlock, base = 'mdcc-section'): string {
+  const classes = [base];
+  if (block.alignment === 'center') classes.push('is-centered');
+  if (block.style?.mobileHidden) classes.push('mdcc-hide-mobile');
+  if (block.style?.maxWidth === 'narrow') classes.push('mdcc-width-narrow');
+  else if (block.style?.maxWidth === 'wide') classes.push('mdcc-width-wide');
+  return classes.join(' ');
+}
+
 function renderBlockHtml(block: VisualBuilderBlock): string {
   const alignClass = block.alignment === 'center' ? ' is-centered' : '';
+  const sectionClass = getBlockClasses(block);
+  const inlineStyle = getBlockInlineStyle(block);
   const eyebrow = block.eyebrow ? `<p class="mdcc-eyebrow">${escapeHtml(block.eyebrow)}</p>` : '';
   const heading = escapeHtml(block.heading || '');
   const subheading = block.subheading ? `<p class="mdcc-lead">${escapeHtml(block.subheading)}</p>` : '';
@@ -798,10 +831,12 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
     ? `<figure class="mdcc-media"><img src="${escapeHtml(safeImg)}" alt="${escapeHtml(block.imageAlt || block.heading || '')}" loading="lazy" /></figure>`
     : '';
   const items = Array.isArray(block.items) ? block.items : [];
+  const customCols = block.style?.desktopColumns;
+  const gridColsClass = customCols === 1 ? 'mdcc-grid-1' : customCols === 2 ? 'mdcc-grid-2' : customCols === 4 ? 'mdcc-grid-4' : 'mdcc-grid-3';
 
   switch (block.type) {
     case 'hero':
-      return `<section class="mdcc-section mdcc-hero${alignClass}">
+      return `<section class="${getBlockClasses(block, 'mdcc-section mdcc-hero')}"${inlineStyle}>
   <div class="mdcc-container">
     ${eyebrow}
     <h1 class="mdcc-h1">${heading}</h1>
@@ -813,11 +848,11 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
 </section>`;
 
     case 'metrics':
-      return `<section class="mdcc-section mdcc-metrics">
+      return `<section class="${getBlockClasses(block, 'mdcc-section mdcc-metrics')}"${inlineStyle}>
   <div class="mdcc-container">
     ${eyebrow}
     ${heading ? `<h2 class="mdcc-h2">${heading}</h2>` : ''}
-    <div class="mdcc-grid mdcc-grid-4">
+    <div class="mdcc-grid ${customCols ? gridColsClass : 'mdcc-grid-4'}">
       ${items
         .map(
           (it) => `<div class="mdcc-stat">
@@ -832,12 +867,12 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
 </section>`;
 
     case 'features':
-      return `<section class="mdcc-section">
+      return `<section class="${sectionClass}"${inlineStyle}>
   <div class="mdcc-container${alignClass}">
     ${eyebrow}
     <h2 class="mdcc-h2">${heading}</h2>
     ${subheading}
-    <div class="mdcc-grid mdcc-grid-3">
+    <div class="mdcc-grid ${gridColsClass}">
       ${items
         .map(
           (it) => `<article class="mdcc-card">
@@ -851,7 +886,7 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
 </section>`;
 
     case 'split_media':
-      return `<section class="mdcc-section">
+      return `<section class="${sectionClass}"${inlineStyle}>
   <div class="mdcc-container mdcc-split">
     <div>
       ${eyebrow}
@@ -865,12 +900,12 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
 </section>`;
 
     case 'pricing':
-      return `<section class="mdcc-section">
+      return `<section class="${sectionClass}"${inlineStyle}>
   <div class="mdcc-container${alignClass}">
     ${eyebrow}
     <h2 class="mdcc-h2">${heading}</h2>
     ${subheading}
-    <div class="mdcc-grid mdcc-grid-3">
+    <div class="mdcc-grid ${gridColsClass}">
       ${items
         .map(
           (it) => `<article class="mdcc-card${it.highlight ? ' is-featured' : ''}">
@@ -885,7 +920,7 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
 </section>`;
 
     case 'faq':
-      return `<section class="mdcc-section">
+      return `<section class="${sectionClass}"${inlineStyle}>
   <div class="mdcc-container mdcc-narrow">
     ${eyebrow}
     <h2 class="mdcc-h2">${heading}</h2>
@@ -904,7 +939,7 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
 </section>`;
 
     case 'cta':
-      return `<section class="mdcc-section mdcc-cta${alignClass}">
+      return `<section class="${getBlockClasses(block, 'mdcc-section mdcc-cta')}"${inlineStyle}>
   <div class="mdcc-container mdcc-cta-box">
     ${eyebrow}
     <h2 class="mdcc-h2">${heading}</h2>
@@ -915,7 +950,7 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
 </section>`;
 
     case 'contact':
-      return `<section class="mdcc-section" id="contact">
+      return `<section class="${sectionClass}" id="contact"${inlineStyle}>
   <div class="mdcc-container mdcc-narrow">
     ${eyebrow}
     <h2 class="mdcc-h2">${heading}</h2>
@@ -937,7 +972,7 @@ function renderBlockHtml(block: VisualBuilderBlock): string {
 
     case 'editorial':
     default:
-      return `<section class="mdcc-section">
+      return `<section class="${sectionClass}"${inlineStyle}>
   <div class="mdcc-container mdcc-narrow${alignClass}">
     ${eyebrow}
     <h2 class="mdcc-h2">${heading}</h2>
@@ -991,6 +1026,9 @@ export function exportBuilderSiteArtifact(
     themeTokens: Partial<VisualBuilderThemeTokens>;
     blocks: VisualBuilderBlock[];
     seo: Partial<VisualBuilderSeo>;
+    headerConfig?: Partial<VisualBuilderHeaderConfig>;
+    footerConfig?: Partial<VisualBuilderFooterConfig>;
+    navigationMenu?: VisualBuilderNavItem[];
   },
   format: 'html' | 'php' | 'wordpress_gutenberg' | 'sync_package'
 ): {
@@ -1018,6 +1056,25 @@ export function exportBuilderSiteArtifact(
     ? `\n  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />`
     : '';
 
+  const navItems = Array.isArray(site.navigationMenu) ? site.navigationMenu.slice(0, 12) : [];
+  const navHtml = navItems.length > 0
+    ? `<nav class="mdcc-nav" aria-label="Primary">${navItems
+        .map((n) => `<a href="${escapeHtml(sanitizeHrefUrl(n.href, '#'))}"${n.openInNewTab ? ' target="_blank" rel="noopener noreferrer"' : ''}>${escapeHtml(n.label)}</a>`)
+        .join('')}</nav>`
+    : '';
+  const headerCtaHtml = site.headerConfig?.ctaLabel
+    ? `<a class="mdcc-btn mdcc-btn-primary mdcc-btn-sm" href="${escapeHtml(sanitizeHrefUrl(site.headerConfig.ctaUrl, '#contact'))}">${escapeHtml(site.headerConfig.ctaLabel)}</a>`
+    : '';
+  const stickyHeaderClass = site.headerConfig?.sticky ? ' mdcc-header-sticky' : '';
+  const footerTagline = site.footerConfig?.tagline ? `<p class="mdcc-muted">${escapeHtml(site.footerConfig.tagline)}</p>` : '';
+  const footerCopyright = site.footerConfig?.copyrightText
+    ? escapeHtml(site.footerConfig.copyrightText)
+    : `&copy; ${new Date().getFullYear()} ${brandName}. Published via MADECC Visual Site Builder.`;
+  const footerContactBits = [site.footerConfig?.contactEmail, site.footerConfig?.contactPhone, site.footerConfig?.address]
+    .filter(Boolean)
+    .map((x) => `<span>${escapeHtml(x)}</span>`)
+    .join(' &middot; ');
+
   const blocks = Array.isArray(site.blocks) ? site.blocks : [];
   const bodyHtml = blocks.map(renderBlockHtml).join('\n');
 
@@ -1042,10 +1099,18 @@ export function exportBuilderSiteArtifact(
     *, *::before, *::after { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; -webkit-font-smoothing: antialiased; }
     img { max-width: 100%; height: auto; display: block; border-radius: var(--radius); }
-    .mdcc-header { border-bottom: 1px solid var(--border); padding: 18px 0; background: var(--surface); }
-    .mdcc-footer { border-top: 1px solid var(--border); padding: 28px 0; color: var(--muted); font-size: 0.875rem; }
+    .mdcc-header { border-bottom: 1px solid var(--border); padding: 16px 0; background: var(--surface); }
+    .mdcc-header-sticky { position: sticky; top: 0; z-index: 40; backdrop-filter: blur(8px); }
+    .mdcc-header-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+    .mdcc-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
+    .mdcc-nav a { color: var(--text); text-decoration: none; font-size: 0.9rem; font-weight: 500; opacity: 0.9; }
+    .mdcc-nav a:hover { color: var(--accent); opacity: 1; }
+    .mdcc-footer { border-top: 1px solid var(--border); padding: 32px 0; color: var(--muted); font-size: 0.875rem; }
+    .mdcc-footer-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: center; }
     .mdcc-container { width: min(1120px, 92%); margin: 0 auto; }
     .mdcc-narrow { width: min(760px, 92%); }
+    .mdcc-width-narrow .mdcc-container { width: min(760px, 92%); }
+    .mdcc-width-wide .mdcc-container { width: min(1320px, 94%); }
     .mdcc-brand { font-weight: 700; font-size: 1.05rem; letter-spacing: -0.01em; color: var(--text); text-decoration: none; }
     .mdcc-section { padding: 64px 0; border-bottom: 1px solid var(--border); }
     .mdcc-hero { padding: 88px 0; }
@@ -1061,10 +1126,12 @@ export function exportBuilderSiteArtifact(
     .mdcc-muted { color: var(--muted); font-size: 0.95rem; margin: 0; }
     .mdcc-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
     .mdcc-btn { display: inline-flex; align-items: center; padding: 11px 22px; border-radius: var(--radius); font-weight: 600; font-size: 0.95rem; text-decoration: none; border: 1px solid transparent; transition: opacity 0.15s ease; }
+    .mdcc-btn-sm { padding: 8px 16px; font-size: 0.85rem; }
     .mdcc-btn:hover { opacity: 0.9; }
     .mdcc-btn-primary { background: var(--accent); color: var(--accent-ink); }
     .mdcc-btn-ghost { background: transparent; border-color: var(--border); color: var(--text); }
     .mdcc-grid { display: grid; gap: 20px; margin-top: 28px; }
+    .mdcc-grid-1 { grid-template-columns: 1fr; }
     .mdcc-grid-2 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
     .mdcc-grid-3 { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
     .mdcc-grid-4 { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
@@ -1082,20 +1149,31 @@ export function exportBuilderSiteArtifact(
     .mdcc-faq-item p { margin-top: 10px; }
     .mdcc-media { margin: 28px 0 0; }
     .mdcc-media-placeholder { min-height: 240px; border-radius: var(--radius); border: 1px dashed var(--border); background: var(--surface); }
+    @media (max-width: 768px) {
+      .mdcc-section { padding: 42px 0; }
+      .mdcc-hero { padding: 56px 0; }
+      .mdcc-hide-mobile { display: none !important; }
+    }
   </style>
 </head>
 <body>
-  <header class="mdcc-header">
-    <div class="mdcc-container">
+  <header class="mdcc-header${stickyHeaderClass}">
+    <div class="mdcc-container mdcc-header-row">
       <a class="mdcc-brand" href="/">${brandName}</a>
+      ${navHtml}
+      ${headerCtaHtml}
     </div>
   </header>
   <main>
 ${bodyHtml}
   </main>
   <footer class="mdcc-footer">
-    <div class="mdcc-container">
-      &copy; ${new Date().getFullYear()} ${brandName}. Published via MADECC Visual Site Builder.
+    <div class="mdcc-container mdcc-footer-row">
+      <div>
+        <div>${footerCopyright}</div>
+        ${footerTagline}
+      </div>
+      ${footerContactBits ? `<div>${footerContactBits}</div>` : ''}
     </div>
   </footer>
 </body>
@@ -1173,6 +1251,9 @@ ${fullHtml}`;
           excerpt: site.seo?.metaDescription || site.description || '',
           seo: site.seo,
           theme_tokens: site.themeTokens,
+          header_config: site.headerConfig || {},
+          footer_config: site.footerConfig || {},
+          navigation_menu: site.navigationMenu || [],
           blocks,
           html_content: fullHtml,
           gutenberg_content: renderWordPressGutenbergBlocks(blocks),
@@ -1189,5 +1270,102 @@ ${fullHtml}`;
     content: syncPkg,
     contentHash: computeContentHash(syncPkg),
     byteLength: Buffer.byteLength(syncPkg, 'utf8'),
+  };
+}
+
+/**
+ * Converts a Visual Builder site into structured MADECC CMS page payload
+ * compatible with pageContentService.ts (page_contents table).
+ */
+export function builderSiteToCmsPayload(site: {
+  name: string;
+  slug: string;
+  description?: string;
+  blocks: VisualBuilderBlock[];
+  seo: Partial<VisualBuilderSeo>;
+}) {
+  const blocks = Array.isArray(site.blocks) ? site.blocks : [];
+  const heroBlock = blocks.find((b) => b.type === 'hero');
+  const heroConfig = {
+    eyebrow: heroBlock?.eyebrow || 'MADECC GROUP',
+    title: heroBlock?.heading || site.name,
+    subtitle: heroBlock?.subheading || site.description || '',
+    description: heroBlock?.body || '',
+    showHero: Boolean(heroBlock),
+    showVideo: false,
+    mediaType: 'image' as const,
+    imageUrl: sanitizeImageUrl(heroBlock?.imageUrl) || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1600&q=80',
+    imageAlt: heroBlock?.imageAlt || site.name,
+    videoSettings: {
+      autoplay: false,
+      muted: true,
+      loop: false,
+      playsInline: true,
+      disableOnMobile: true,
+      overlayOpacity: 65,
+    },
+    primaryCta: {
+      text: heroBlock?.ctaLabel || 'Request a Free Quote',
+      link: sanitizeHrefUrl(heroBlock?.ctaUrl, '/contact'),
+      visible: Boolean(heroBlock?.ctaLabel),
+    },
+    secondaryCta: {
+      text: heroBlock?.secondaryCtaLabel || 'Explore Projects',
+      link: sanitizeHrefUrl(heroBlock?.secondaryCtaUrl, '/projects'),
+      visible: Boolean(heroBlock?.secondaryCtaLabel),
+    },
+    tertiaryCta: { text: '', link: '/contact', visible: false },
+    trustBadges: [],
+  };
+
+  const typeMap: Record<string, string> = {
+    editorial: 'rich_text',
+    features: 'services',
+    metrics: 'stats',
+    split_media: 'media_showcase',
+    cta: 'cta',
+    pricing: 'services',
+    faq: 'faq',
+    contact: 'custom',
+  };
+
+  const sections = blocks
+    .filter((b) => b !== heroBlock)
+    .map((block, index) => ({
+      id: block.id || `builder-sec-${index + 1}`,
+      type: typeMap[block.type] || 'custom',
+      title: block.heading || site.name,
+      subtitle: block.subheading || block.eyebrow || '',
+      content: block.body || '',
+      mediaUrl: sanitizeImageUrl(block.imageUrl) || null,
+      mediaType: block.imageUrl ? ('image' as const) : undefined,
+      imageAlt: block.imageAlt || block.heading || '',
+      layout: block.type === 'split_media' ? ('split' as const) : ('grid' as const),
+      enabled: true,
+      displayOrder: index + 1,
+      ctaText: block.ctaLabel || undefined,
+      ctaLink: block.ctaUrl ? sanitizeHrefUrl(block.ctaUrl, '#') : undefined,
+      data: {
+        builderBlockType: block.type,
+        alignment: block.alignment || 'left',
+        style: block.style || {},
+        items: Array.isArray(block.items) ? block.items : [],
+      },
+    }));
+
+  const seo = {
+    seoTitle: site.seo?.metaTitle || `${site.name} | MADECC GROUP`,
+    metaDescription: site.seo?.metaDescription || site.description || '',
+    canonicalUrl: site.seo?.canonicalUrl || '',
+    robotsIndex: true,
+    robotsFollow: true,
+  };
+
+  return {
+    title: site.name,
+    pageGroup: 'builder',
+    heroConfig,
+    sections,
+    seo,
   };
 }

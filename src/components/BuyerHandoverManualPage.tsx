@@ -287,14 +287,6 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                     <span>Pay {MANUAL_DOWNLOAD_FEE_XAF} XAF to Unlock PDF</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => onNavigateToTab('admin')}
-                  className={`px-4 py-3 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer ${subSurface}`}
-                >
-                  <Wrench className="w-4 h-4 text-emerald-400" />
-                  <span>Open Admin Handover Hub</span>
-                </button>
               </div>
             </div>
 

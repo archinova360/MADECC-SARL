@@ -9,7 +9,9 @@ import { eq, desc, and, sql } from 'drizzle-orm';
 import { requireAuth, requireAdmin, requireStaffOrAdmin } from '../../middleware/auth.ts';
 import { logAudit } from '../../lib/audit.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
+import crypto from 'crypto';
 import { getGeminiClient } from '../geminiService.ts';
+import { escapeHtml } from '../publishingContract.ts';
 
 let calculatorTablesChecked = false;
 async function ensureCalculatorTables(): Promise<boolean> {
@@ -482,14 +484,14 @@ export function setupCalculatorRoutes(app: express.Express) {
       const emailHtml = `
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0;">New Project Estimate Lead</h2>
-          <p><strong>Estimate Ref:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${estimateReference}</span></p>
-          <p><strong>Client Name:</strong> ${clientName}</p>
-          <p><strong>Client Phone:</strong> ${clientPhone || 'Not provided'}</p>
-          <p><strong>Client Email:</strong> ${clientEmail || 'Not provided'}</p>
-          <p><strong>Preferred Contact:</strong> ${preferredContactMethod}</p>
-          <p><strong>Project:</strong> ${record.projectType} &bull; ${record.totalFloorAreaM2} m2 in ${record.location}</p>
+          <p><strong>Estimate Ref:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${escapeHtml(estimateReference)}</span></p>
+          <p><strong>Client Name:</strong> ${escapeHtml(clientName)}</p>
+          <p><strong>Client Phone:</strong> ${escapeHtml(clientPhone || 'Not provided')}</p>
+          <p><strong>Client Email:</strong> ${escapeHtml(clientEmail || 'Not provided')}</p>
+          <p><strong>Preferred Contact:</strong> ${escapeHtml(preferredContactMethod)}</p>
+          <p><strong>Project:</strong> ${escapeHtml(record.projectType)} &bull; ${escapeHtml(record.totalFloorAreaM2)} m2 in ${escapeHtml(record.location)}</p>
           <p><strong>Calculated Budget:</strong> <span style="font-weight: bold; color: #16a34a; font-size: 18px;">XAF ${Number(record.estimatedBudgetExpected).toLocaleString()}</span></p>
-          <p><strong>Project Timeline:</strong> ${projectTimeline || 'Not specified'}</p>
+          <p><strong>Project Timeline:</strong> ${escapeHtml(projectTimeline || 'Not specified')}</p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 12px; color: #64748b;">MADECC GROUP Client Acquisition Portal &bull; Central Cameroon Division</p>
         </div>
@@ -509,30 +511,30 @@ export function setupCalculatorRoutes(app: express.Express) {
               <h1 style="color: #0f172a; margin: 0 0 4px 0; font-weight: 800; font-size: 24px; letter-spacing: 0.05em;">MADECC GROUP</h1>
               <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Construction Estimation &amp; Engineering Directorate</p>
             </div>
-            <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${clientName}</strong>,</p>
+            <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(clientName)}</strong>,</p>
             <p style="font-size: 14px; line-height: 1.6; margin: 0 0 16px 0; color: #334155;">
               Thank you for using our Interactive Project Budget Calculator. Here is your preliminary civil engineering cost evaluation:
             </p>
             <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; margin-bottom: 20px;">
               <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
                 <span style="color: #64748b; font-size: 13px;">Estimate Reference:</span>
-                <span style="font-family: monospace; font-weight: bold; color: #d97706; font-size: 14px;">${estimateReference}</span>
+                <span style="font-family: monospace; font-weight: bold; color: #d97706; font-size: 14px;">${escapeHtml(estimateReference)}</span>
               </div>
               <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
                 <span style="color: #64748b; font-size: 13px;">Project Typology:</span>
-                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${record.projectType}</span>
+                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(record.projectType)}</span>
               </div>
               <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
                 <span style="color: #64748b; font-size: 13px;">Total Floor Area:</span>
-                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${record.totalFloorAreaM2} m&sup2;</span>
+                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(record.totalFloorAreaM2)} m&sup2;</span>
               </div>
               <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
                 <span style="color: #64748b; font-size: 13px;">Regional Site:</span>
-                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${record.location}</span>
+                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(record.location)}</span>
               </div>
               <div style="display: flex; justify-content: space-between; margin-bottom: 16px;">
                 <span style="color: #64748b; font-size: 13px;">Finishing Standard:</span>
-                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${record.constructionStandard}</span>
+                <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(record.constructionStandard)}</span>
               </div>
               <div style="border-top: 1px solid #e2e8f0; padding-top: 14px; text-align: right;">
                 <span style="font-size: 12px; color: #64748b; display: block; margin-bottom: 4px;">Estimated Construction Investment:</span>
@@ -540,7 +542,7 @@ export function setupCalculatorRoutes(app: express.Express) {
               </div>
             </div>
             <p style="font-size: 13px; line-height: 1.6; color: #475569; margin: 0 0 20px 0;">
-              Our senior quantity surveyor will review your parameters and follow up with you via <strong>${preferredContactMethod}</strong>.
+              Our senior quantity surveyor will review your parameters and follow up with you via <strong>${escapeHtml(preferredContactMethod)}</strong>.
             </p>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
             <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
@@ -1100,7 +1102,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   };
 
   // 1. Get all BOQs with search & status filters
-  app.get('/api/boqs', async (req, res) => {
+  app.get('/api/boqs', requireStaffOrAdmin, async (req, res) => {
     try {
       await ensureBoqDatabaseSchema();
       const { status, search, projectId, clientId } = req.query;
@@ -1143,7 +1145,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   });
 
   // 2. Get single BOQ with complete nested sections, items, revisions, and audit logs
-  app.get('/api/boqs/:id', async (req, res) => {
+  app.get('/api/boqs/:id', requireStaffOrAdmin, async (req, res) => {
     try {
       await ensureBoqDatabaseSchema();
       const id = parseInt(req.params.id);
@@ -1162,7 +1164,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   });
 
   // 3. Create BOQ
-  app.post('/api/boqs', requireAuth, async (req: any, res) => {
+  app.post('/api/boqs', requireStaffOrAdmin, async (req: any, res) => {
     try {
       await ensureBoqDatabaseSchema();
       const {
@@ -2175,7 +2177,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   // ==========================================
 
   // 1. Get all labour calculations
-  app.get('/api/labour/calculations', async (req, res) => {
+  app.get('/api/labour/calculations', requireStaffOrAdmin, async (req, res) => {
     try {
       const calcs = await db.select().from(labourCalculations).orderBy(desc(labourCalculations.updatedAt));
       res.json(calcs);
@@ -2186,7 +2188,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   });
 
   // 2. Create new labour calculation
-  app.post('/api/labour/calculations', async (req, res) => {
+  app.post('/api/labour/calculations', requireStaffOrAdmin, async (req, res) => {
     try {
       const payload = req.body;
       const inserted = await db.insert(labourCalculations).values({
@@ -2232,7 +2234,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   });
 
   // 3. Update existing labour calculation
-  app.put('/api/labour/calculations/:id', async (req, res) => {
+  app.put('/api/labour/calculations/:id', requireStaffOrAdmin, async (req, res) => {
     try {
       const calcId = parseInt(req.params.id);
       const payload = req.body;
@@ -2282,7 +2284,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   });
 
   // 4. Delete labour calculation
-  app.delete('/api/labour/calculations/:id', async (req, res) => {
+  app.delete('/api/labour/calculations/:id', requireStaffOrAdmin, async (req, res) => {
     try {
       const calcId = parseInt(req.params.id);
       await db.delete(labourCalculations).where(eq(labourCalculations.id, calcId));
@@ -2293,7 +2295,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   });
 
   // 5. Send Official Labour Quotation via SMTP using kreboya603@gmail.com
-  app.post('/api/labour/send-email', async (req, res) => {
+  app.post('/api/labour/send-email', requireStaffOrAdmin, async (req, res) => {
     try {
       const {
         quotationRef,
@@ -2323,7 +2325,7 @@ export function setupCalculatorRoutes(app: express.Express) {
             <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Official Construction Labour Quotation</p>
           </div>
           
-          <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${clientName}</strong>,</p>
+          <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(clientName)}</strong>,</p>
           <p style="font-size: 14px; line-height: 1.6; margin: 0 0 18px 0; color: #334155;">
             Thank you for partnering with <strong>MADECC GROUP S.A.R.L.</strong> Below are the certified financial specifics for your project's labour requirements:
           </p>
@@ -2331,24 +2333,24 @@ export function setupCalculatorRoutes(app: express.Express) {
           <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 22px; margin-bottom: 24px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px;">
               <span style="color: #64748b; font-size: 13px;">Quotation Reference:</span>
-              <span style="font-family: monospace; font-weight: bold; color: #d97706; font-size: 14px;">${quotationRef}</span>
+              <span style="font-family: monospace; font-weight: bold; color: #d97706; font-size: 14px;">${escapeHtml(quotationRef)}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
               <span style="color: #64748b; font-size: 13px;">Project Name:</span>
-              <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${projectName}</span>
+              <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(projectName)}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
               <span style="color: #64748b; font-size: 13px;">Prepared By:</span>
-              <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${preparedBy || 'Resident Engineer'}</span>
+              <span style="font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(preparedBy || 'Resident Engineer')}</span>
             </div>
             ${notes ? `
               <div style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed #cbd5e1; font-size: 13px; color: #475569;">
-                <strong>Special Terms &amp; Notes:</strong> ${notes}
+                <strong>Special Terms &amp; Notes:</strong> ${escapeHtml(notes)}
               </div>
             ` : ''}
             <div style="margin-top: 18px; padding-top: 14px; border-top: 2px solid #e2e8f0; text-align: right;">
               <span style="font-size: 12px; color: #64748b; display: block; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.05em;">Certified Grand Total:</span>
-              <span style="font-size: 24px; font-weight: 800; color: #16a34a;">${currency} ${formattedTotal}</span>
+              <span style="font-size: 24px; font-weight: 800; color: #16a34a;">${escapeHtml(currency)} ${escapeHtml(formattedTotal)}</span>
             </div>
           </div>
 
@@ -2391,7 +2393,7 @@ export function setupCalculatorRoutes(app: express.Express) {
   // ==========================================
   // --- STRUCTURAL CALCULATOR ENDPOINTS ---
   // ==========================================
-  app.get('/api/structural/projects', async (req, res) => {
+  app.get('/api/structural/projects', requireStaffOrAdmin, async (req, res) => {
     try {
       const records = await db.select().from(structuralProjects).orderBy(desc(structuralProjects.createdAt));
       res.json(records);
@@ -2401,7 +2403,7 @@ export function setupCalculatorRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/structural/projects', async (req, res) => {
+  app.post('/api/structural/projects', requireStaffOrAdmin, async (req, res) => {
     try {
       const {
         projectCode, projectName, clientName, clientEmail, location,
@@ -2436,7 +2438,7 @@ export function setupCalculatorRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/structural/projects/:id', async (req, res) => {
+  app.put('/api/structural/projects/:id', requireStaffOrAdmin, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
       const data = req.body;
@@ -2455,7 +2457,7 @@ export function setupCalculatorRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/structural/projects/:id', async (req, res) => {
+  app.delete('/api/structural/projects/:id', requireStaffOrAdmin, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
       const deleted = await db.delete(structuralProjects).where(eq(structuralProjects.id, id)).returning();
@@ -2465,7 +2467,7 @@ export function setupCalculatorRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/structural/analyze-plan', async (req, res) => {
+  app.post('/api/structural/analyze-plan', requireStaffOrAdmin, async (req, res) => {
     try {
       const { drawingUrl, drawingData, drawingName = 'Architectural_Plan.pdf', projectStoreys = 1 } = req.body;
       const storeys = Math.max(1, parseInt(projectStoreys) || 1);
@@ -2588,7 +2590,7 @@ Return valid JSON only.`;
   // ==========================================
   // --- DRAWING TAKEOFFS & PIPELINE ENDPOINTS ---
   // ==========================================
-  app.get('/api/drawings/takeoffs', async (req, res) => {
+  app.get('/api/drawings/takeoffs', requireStaffOrAdmin, async (req, res) => {
     try {
       const list = await db.select().from(drawingTakeoffs).orderBy(desc(drawingTakeoffs.createdAt));
       res.json(list);
@@ -2598,7 +2600,7 @@ Return valid JSON only.`;
     }
   });
 
-  app.post('/api/drawings/takeoffs', async (req, res) => {
+  app.post('/api/drawings/takeoffs', requireStaffOrAdmin, async (req, res) => {
     try {
       const data = req.body;
       const inserted = await db.insert(drawingTakeoffs).values({
@@ -2633,7 +2635,7 @@ Return valid JSON only.`;
     }
   });
 
-  app.put('/api/drawings/takeoffs/:id', async (req, res) => {
+  app.put('/api/drawings/takeoffs/:id', requireStaffOrAdmin, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
       const data = req.body;
@@ -2652,7 +2654,7 @@ Return valid JSON only.`;
     }
   });
 
-  app.delete('/api/drawings/takeoffs/:id', async (req, res) => {
+  app.delete('/api/drawings/takeoffs/:id', requireStaffOrAdmin, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
       const deleted = await db.delete(drawingTakeoffs).where(eq(drawingTakeoffs.id, id)).returning();
@@ -2662,7 +2664,7 @@ Return valid JSON only.`;
     }
   });
 
-  app.post('/api/drawings/process-pipeline', async (req, res) => {
+  app.post('/api/drawings/process-pipeline', requireStaffOrAdmin, async (req, res) => {
     try {
       const {
         drawingName = 'Structural_Drawing.pdf',
@@ -2674,7 +2676,7 @@ Return valid JSON only.`;
       } = req.body;
 
       const storeys = Math.max(1, parseInt(projectStoreys) || 2);
-      const takeoffRef = `TKF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const takeoffRef = `TKF-${new Date().getFullYear()}-${crypto.randomInt(1000, 10000)}`;
 
       // 12-Stage Pipeline Execution Simulation
       const pipelineLogs = [

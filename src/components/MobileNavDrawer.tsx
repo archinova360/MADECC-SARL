@@ -9,7 +9,7 @@ import {
   Calculator, 
   FileText, 
   Sparkles, 
-  Key, 
+  Key,
   Building2, 
   HelpCircle, 
   Phone, 
@@ -51,7 +51,6 @@ export interface MobileNavDrawerProps {
   onOpenSuperAdmin?: () => void;
   dbUser: User | null;
   handleLogout: () => void;
-  openLoginModal: () => void;
   openFollowModal: () => void;
   handleDownloadNavigationGuide: () => void;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
@@ -74,7 +73,6 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
   onOpenSuperAdmin,
   dbUser,
   handleLogout,
-  openLoginModal,
   openFollowModal,
   handleDownloadNavigationGuide,
   triggerRef,
@@ -626,11 +624,11 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
               </div>
             </div>
 
-            {/* Drawer Footer: Account / Authentication Section */}
-            <div className={`p-4 border-t shrink-0 ${
-              theme === 'light' ? 'bg-slate-50 border-slate-200' : 'bg-slate-900 border-slate-800'
-            }`}>
-              {dbUser ? (
+            {/* Drawer Footer: Authenticated Account Controls (HQ Login hidden from public site) */}
+            {dbUser && (
+              <div className={`p-4 border-t shrink-0 ${
+                theme === 'light' ? 'bg-slate-50 border-slate-200' : 'bg-slate-900 border-slate-800'
+              }`}>
                 <div className="space-y-3">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-amber-500 flex items-center justify-center font-bold text-slate-950 text-sm shadow-md shrink-0">
@@ -657,20 +655,8 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
                     <span>{t('nav_logout')}</span>
                   </button>
                 </div>
-              ) : (
-                <button
-                  onClick={() => {
-                    onClose();
-                    openLoginModal();
-                  }}
-                  className="w-full min-h-[48px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-4 py-3 rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-colors text-sm select-none active:scale-[0.98]"
-                  id="mobile-drawer-login-btn"
-                >
-                  <Key className="w-4 h-4" />
-                  <span>{t('nav_login')} / HQ Access</span>
-                </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
   );

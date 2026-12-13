@@ -1,0 +1,4 @@
+.mdcc-admin-wrap { max-width: 1180px; }
+.mdcc-admin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 20px; margin-top: 16px; }
+.mdcc-admin-card { background: #fff; border: 1px solid #dcdcde; border-left: 4px solid #C9A24A; border-radius: 4px; padding: 20px; }
+.mdcc-admin-card h2 { margin-top: 0; }

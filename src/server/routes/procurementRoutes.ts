@@ -5,9 +5,18 @@ import {
   tenderCategories, tenders, tenderSubmissions, cmsActivityLogs 
 } from '../../db/schema.ts';
 import { eq, desc, and, sql, or } from 'drizzle-orm';
+import crypto from 'crypto';
 import { requireAuth, requireAdmin, requireStaffOrAdmin } from '../../middleware/auth.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { logAudit } from '../../lib/audit.ts';
+import { escapeHtml } from '../publishingContract.ts';
+
+function safeMailHref(rawUrl: unknown, fallback = '#'): string {
+  const u = String(rawUrl || '').trim();
+  if (!u) return fallback;
+  if (/^https?:\/\//i.test(u) || u.startsWith('/uploads/')) return u;
+  return fallback;
+}
 
   async function ensureTenderDefaults() {
     const existing = await db.select().from(tenders);
@@ -132,7 +141,7 @@ export function setupProcurementRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Company Name, Email and Phone are required' });
       }
 
-      const appNum = `MADECC-SUP-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      const appNum = `MADECC-SUP-2026-${crypto.randomInt(1000, 10000)}`;
 
       const inserted = await db.insert(supplierApplications).values({
         applicationNumber: appNum,
@@ -164,14 +173,14 @@ export function setupProcurementRoutes(app: express.Express) {
       const adminHtml = `
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 22px;">New Supplier Registration</h2>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Application Reference:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${appNum}</span></p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Company:</strong> ${data.companyName}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Category:</strong> ${data.supplierCategory || 'General Building Materials'}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Products / Supplies:</strong> ${data.products || 'Construction Materials'}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Contact Person:</strong> ${data.contactPerson} (${data.position || 'General Manager'})</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Email:</strong> <a href="mailto:${data.email}" style="color: #f59e0b;">${data.email}</a></p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Phone:</strong> ${data.phone}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Location:</strong> ${data.city || 'Douala'}, ${data.region || 'Littoral'}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Application Reference:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${escapeHtml(appNum)}</span></p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Company:</strong> ${escapeHtml(data.companyName)}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Category:</strong> ${escapeHtml(data.supplierCategory || 'General Building Materials')}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Products / Supplies:</strong> ${escapeHtml(data.products || 'Construction Materials')}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Contact Person:</strong> ${escapeHtml(data.contactPerson)} (${escapeHtml(data.position || 'General Manager')})</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Email:</strong> <a href="mailto:${encodeURIComponent(String(data.email))}" style="color: #f59e0b;">${escapeHtml(data.email)}</a></p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Phone:</strong> ${escapeHtml(data.phone)}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Location:</strong> ${escapeHtml(data.city || 'Douala')}, ${escapeHtml(data.region || 'Littoral')}</p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 12px; color: #64748b;">MADECC GROUP Procurement &amp; Supply Chain Management Division</p>
         </div>
@@ -189,14 +198,14 @@ export function setupProcurementRoutes(app: express.Express) {
             <h1 style="color: #0f172a; margin: 0 0 4px 0; font-weight: 800; font-size: 24px; letter-spacing: 0.05em;">MADECC GROUP</h1>
             <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Procurement &amp; Supply Chain Directorate</p>
           </div>
-          <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${data.contactPerson || data.companyName}</strong>,</p>
+          <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(data.contactPerson || data.companyName)}</strong>,</p>
           <p style="font-size: 14px; line-height: 1.6; margin: 0 0 16px 0; color: #334155;">
-            Thank you for registering <strong>${data.companyName}</strong> in the MADECC GROUP Vendor &amp; Supplier Directory. We have successfully received your prequalification dossier.
+            Thank you for registering <strong>${escapeHtml(data.companyName)}</strong> in the MADECC GROUP Vendor &amp; Supplier Directory. We have successfully received your prequalification dossier.
           </p>
           <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 18px; margin-bottom: 20px;">
             <p style="margin: 0 0 6px 0; font-size: 13px; color: #64748b;">Dossier Reference Number:</p>
-            <p style="margin: 0 0 12px 0; font-family: monospace; font-size: 18px; font-weight: bold; color: #d97706;">${appNum}</p>
-            <p style="margin: 0; font-size: 13px; color: #334155;"><strong>Category:</strong> ${data.supplierCategory || 'General'}</p>
+            <p style="margin: 0 0 12px 0; font-family: monospace; font-size: 18px; font-weight: bold; color: #d97706;">${escapeHtml(appNum)}</p>
+            <p style="margin: 0; font-size: 13px; color: #334155;"><strong>Category:</strong> ${escapeHtml(data.supplierCategory || 'General')}</p>
             <p style="margin: 4px 0 0 0; font-size: 13px; color: #334155;"><strong>Status:</strong> Under Review by Prequalification Committee</p>
           </div>
           <p style="font-size: 13px; line-height: 1.6; color: #475569; margin: 0 0 20px 0;">
@@ -226,7 +235,7 @@ export function setupProcurementRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Company Name, Email and Phone are required' });
       }
 
-      const appNum = `MADECC-SUB-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      const appNum = `MADECC-SUB-2026-${crypto.randomInt(1000, 10000)}`;
 
       const inserted = await db.insert(subcontractorApplications).values({
         applicationNumber: appNum,
@@ -255,14 +264,14 @@ export function setupProcurementRoutes(app: express.Express) {
       const adminHtml = `
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; padding: 25px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
           <h2 style="color: #f59e0b; border-bottom: 2px solid #f59e0b; padding-bottom: 12px; margin-top: 0; font-size: 22px;">New Subcontractor Registration</h2>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Application Reference:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${appNum}</span></p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Company:</strong> ${data.companyName}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Trade / Specialty:</strong> ${data.trade || 'General Civil Works'}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Workforce Size:</strong> ${data.workforceSize || 5} workers</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Contact Person:</strong> ${data.contactPerson} (${data.position || 'Director'})</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Email:</strong> <a href="mailto:${data.email}" style="color: #f59e0b;">${data.email}</a></p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Phone:</strong> ${data.phone}</p>
-          <p style="font-size: 15px; margin: 8px 0;"><strong>Location:</strong> ${data.city || 'Douala'}, ${data.region || 'Littoral'}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Application Reference:</strong> <span style="font-family: monospace; font-weight: bold; color: #d97706;">${escapeHtml(appNum)}</span></p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Company:</strong> ${escapeHtml(data.companyName)}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Trade / Specialty:</strong> ${escapeHtml(data.trade || 'General Civil Works')}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Workforce Size:</strong> ${escapeHtml(data.workforceSize || 5)} workers</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Contact Person:</strong> ${escapeHtml(data.contactPerson)} (${escapeHtml(data.position || 'Director')})</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Email:</strong> <a href="mailto:${encodeURIComponent(String(data.email))}" style="color: #f59e0b;">${escapeHtml(data.email)}</a></p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Phone:</strong> ${escapeHtml(data.phone)}</p>
+          <p style="font-size: 15px; margin: 8px 0;"><strong>Location:</strong> ${escapeHtml(data.city || 'Douala')}, ${escapeHtml(data.region || 'Littoral')}</p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 12px; color: #64748b;">MADECC GROUP Project Subcontracting &amp; Engineering Operations</p>
         </div>
@@ -280,14 +289,14 @@ export function setupProcurementRoutes(app: express.Express) {
             <h1 style="color: #0f172a; margin: 0 0 4px 0; font-weight: 800; font-size: 24px; letter-spacing: 0.05em;">MADECC GROUP</h1>
             <p style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.15em; margin: 0; font-weight: 700;">Subcontracting &amp; Works Directorate</p>
           </div>
-          <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${data.contactPerson || data.companyName}</strong>,</p>
+          <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(data.contactPerson || data.companyName)}</strong>,</p>
           <p style="font-size: 14px; line-height: 1.6; margin: 0 0 16px 0; color: #334155;">
-            Thank you for registering <strong>${data.companyName}</strong> as a qualified subcontractor for MADECC GROUP projects. We have successfully received your trade profile and qualification dossier.
+            Thank you for registering <strong>${escapeHtml(data.companyName)}</strong> as a qualified subcontractor for MADECC GROUP projects. We have successfully received your trade profile and qualification dossier.
           </p>
           <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 18px; margin-bottom: 20px;">
             <p style="margin: 0 0 6px 0; font-size: 13px; color: #64748b;">Registration Reference Code:</p>
-            <p style="margin: 0 0 12px 0; font-family: monospace; font-size: 18px; font-weight: bold; color: #d97706;">${appNum}</p>
-            <p style="margin: 0; font-size: 13px; color: #334155;"><strong>Specialty Trade:</strong> ${data.trade || 'General Civil Works'}</p>
+            <p style="margin: 0 0 12px 0; font-family: monospace; font-size: 18px; font-weight: bold; color: #d97706;">${escapeHtml(appNum)}</p>
+            <p style="margin: 0; font-size: 13px; color: #334155;"><strong>Specialty Trade:</strong> ${escapeHtml(data.trade || 'General Civil Works')}</p>
             <p style="margin: 4px 0 0 0; font-size: 13px; color: #334155;"><strong>Status:</strong> Dossier Logged for Works Assignment</p>
           </div>
           <p style="font-size: 13px; line-height: 1.6; color: #475569; margin: 0 0 20px 0;">
@@ -303,6 +312,8 @@ export function setupProcurementRoutes(app: express.Express) {
       sendEmail(data.email.trim(), subSubject, subText, subHtml).catch(err => {
         console.error('Failed to send subcontractor confirmation email:', err);
       });
+
+      res.json({ success: true, applicationNumber: inserted[0].applicationNumber, subcontractor: inserted[0] });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
@@ -459,11 +470,11 @@ export function setupProcurementRoutes(app: express.Express) {
                 <p style="color: #cbd5e1; margin: 4px 0 0 0; font-size: 13px;">Procurement & Contracts Committee</p>
               </div>
               <div style="padding: 24px; background: #ffffff;">
-                <p>Dear <strong>${eoi.contactPerson || eoi.companyName}</strong>,</p>
-                <p>We are writing to provide an update regarding your Expression of Interest (Ref: <strong>${eoi.submissionNumber}</strong>) for tender <strong>${eoi.tenderReference}</strong>.</p>
+                <p>Dear <strong>${escapeHtml(eoi.contactPerson || eoi.companyName)}</strong>,</p>
+                <p>We are writing to provide an update regarding your Expression of Interest (Ref: <strong>${escapeHtml(eoi.submissionNumber)}</strong>) for tender <strong>${escapeHtml(eoi.tenderReference)}</strong>.</p>
                 <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 16px; margin: 16px 0;">
-                  <p style="margin: 0 0 8px 0;"><strong>Status:</strong> <span style="display: inline-block; padding: 4px 10px; background: #e0f2fe; color: #0369a1; border-radius: 4px; font-weight: bold;">${statusText}</span></p>
-                  ${reviewNotes ? `<p style="margin: 0;"><strong>Committee Remarks:</strong> ${reviewNotes}</p>` : ''}
+                  <p style="margin: 0 0 8px 0;"><strong>Status:</strong> <span style="display: inline-block; padding: 4px 10px; background: #e0f2fe; color: #0369a1; border-radius: 4px; font-weight: bold;">${escapeHtml(statusText)}</span></p>
+                  ${reviewNotes ? `<p style="margin: 0;"><strong>Committee Remarks:</strong> ${escapeHtml(reviewNotes)}</p>` : ''}
                 </div>
                 <p>If you have any questions or require further details, please reach out to our procurement office at <a href="mailto:procurement@madeccgroup.com" style="color: #d97706;">procurement@madeccgroup.com</a> or call +237 683 316 486.</p>
                 <p style="margin-top: 24px;">Sincerely,<br><strong>MADECC GROUP Procurement Board</strong><br>Yaounde & Douala, Cameroon</p>
@@ -511,7 +522,7 @@ export function setupProcurementRoutes(app: express.Express) {
 
       const tenderRef = tenderInfo?.tenderNumber || data.tenderReference || `TND-${tenderId}`;
       const tenderTitle = tenderInfo?.title || 'Subcontract Supply & Erection of Structural Steel Framing for Commercial Complex';
-      const eoiNum = `EOI-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      const eoiNum = `EOI-2026-${crypto.randomInt(1000, 10000)}`;
 
       const inserted = await db.insert(tenderSubmissions).values({
         submissionNumber: eoiNum,
@@ -549,10 +560,10 @@ export function setupProcurementRoutes(app: express.Express) {
       // Build document links HTML for emails
       const docsListHtml = (data.supportingDocuments && data.supportingDocuments.length > 0)
         ? data.supportingDocuments.map((doc: any, i: number) => {
-            const title = doc.title || doc.fileName || `Technical Dossier File ${i + 1}`;
-            const url = doc.fileUrl || doc.url || '#';
-            const size = doc.fileSize ? ` -- ${(doc.fileSize / 1024).toFixed(1)} KB` : '';
-            return `<li style="margin-bottom: 8px;"><a href="${url}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline; font-weight: 600;">[INBOX] ${title}</a> <span style="color: #64748b; font-size: 12px;">(${doc.fileType || 'Document'}${size})</span></li>`;
+            const title = escapeHtml(doc.title || doc.fileName || `Technical Dossier File ${i + 1}`);
+            const url = escapeHtml(safeMailHref(doc.fileUrl || doc.url, '#'));
+            const size = doc.fileSize ? ` -- ${(Number(doc.fileSize) / 1024).toFixed(1)} KB` : '';
+            return `<li style="margin-bottom: 8px;"><a href="${url}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline; font-weight: 600;">[INBOX] ${title}</a> <span style="color: #64748b; font-size: 12px;">(${escapeHtml(doc.fileType || 'Document')}${escapeHtml(size)})</span></li>`;
           }).join('')
         : '<li>No separate digital file attachments provided.</li>';
 
@@ -589,41 +600,41 @@ Notification sent to: kreboya603@gmail.com, madeccco5@gmail.com
           </div>
           <div style="padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-top: none;">
             <div style="background: #f8fafc; border-left: 4px solid #d97706; padding: 12px 16px; margin-bottom: 20px; border-radius: 0 6px 6px 0;">
-              <p style="margin: 0; font-size: 14px; font-weight: bold; color: #0f172a;">Tender Reference: ${tenderRef}</p>
-              <p style="margin: 4px 0 0 0; font-size: 13px; color: #475569;">${tenderTitle}</p>
+              <p style="margin: 0; font-size: 14px; font-weight: bold; color: #0f172a;">Tender Reference: ${escapeHtml(tenderRef)}</p>
+              <p style="margin: 4px 0 0 0; font-size: 13px; color: #475569;">${escapeHtml(tenderTitle)}</p>
             </div>
 
             <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 14px;">
               <tr style="border-bottom: 1px solid #f1f5f9;">
                 <td style="padding: 8px 0; font-weight: bold; width: 35%; color: #64748b;">EOI Reference:</td>
-                <td style="padding: 8px 0; font-weight: bold; color: #d97706; font-family: monospace; font-size: 15px;">${eoiNum}</td>
+                <td style="padding: 8px 0; font-weight: bold; color: #d97706; font-family: monospace; font-size: 15px;">${escapeHtml(eoiNum)}</td>
               </tr>
               <tr style="border-bottom: 1px solid #f1f5f9;">
                 <td style="padding: 8px 0; font-weight: bold; color: #64748b;">Company Name:</td>
-                <td style="padding: 8px 0; color: #0f172a; font-weight: 600;">${data.companyName}</td>
+                <td style="padding: 8px 0; color: #0f172a; font-weight: 600;">${escapeHtml(data.companyName)}</td>
               </tr>
               <tr style="border-bottom: 1px solid #f1f5f9;">
                 <td style="padding: 8px 0; font-weight: bold; color: #64748b;">Contact Person:</td>
-                <td style="padding: 8px 0; color: #0f172a;">${data.contactPerson || 'N/A'}</td>
+                <td style="padding: 8px 0; color: #0f172a;">${escapeHtml(data.contactPerson || 'N/A')}</td>
               </tr>
               <tr style="border-bottom: 1px solid #f1f5f9;">
                 <td style="padding: 8px 0; font-weight: bold; color: #64748b;">Official Email:</td>
-                <td style="padding: 8px 0;"><a href="mailto:${data.email}" style="color: #2563eb; text-decoration: none; font-weight: 600;">${data.email}</a></td>
+                <td style="padding: 8px 0;"><a href="mailto:${encodeURIComponent(String(data.email))}" style="color: #2563eb; text-decoration: none; font-weight: 600;">${escapeHtml(data.email)}</a></td>
               </tr>
               <tr style="border-bottom: 1px solid #f1f5f9;">
                 <td style="padding: 8px 0; font-weight: bold; color: #64748b;">Phone / WhatsApp:</td>
-                <td style="padding: 8px 0; color: #0f172a; font-weight: 600;">${data.phone}</td>
+                <td style="padding: 8px 0; color: #0f172a; font-weight: 600;">${escapeHtml(data.phone)}</td>
               </tr>
               <tr style="border-bottom: 1px solid #f1f5f9;">
                 <td style="padding: 8px 0; font-weight: bold; color: #64748b;">Submission Timestamp:</td>
-                <td style="padding: 8px 0; color: #64748b;">${new Date().toLocaleString()} (WAT)</td>
+                <td style="padding: 8px 0; color: #64748b;">${escapeHtml(new Date().toLocaleString())} (WAT)</td>
               </tr>
             </table>
 
             <div style="margin-bottom: 20px;">
               <h4 style="margin: 0 0 8px 0; color: #0f172a; font-size: 14px;">Technical Capacity &amp; Execution Statement:</h4>
               <div style="background: #f8fafc; padding: 14px 16px; border-radius: 6px; font-size: 13px; color: #334155; white-space: pre-wrap; border: 1px solid #e2e8f0; line-height: 1.6;">
-                ${data.expressionOfInterest || 'No statement provided.'}
+                ${escapeHtml(data.expressionOfInterest || 'No statement provided.')}
               </div>
             </div>
 
@@ -680,30 +691,30 @@ Phone: +237 683 316 486
             <p style="color: #cbd5e1; margin: 4px 0 0 0; font-size: 13px;">Official Procurement & Tendering Department</p>
           </div>
           <div style="padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-top: none;">
-            <p style="font-size: 15px; margin-top: 0;">Dear <strong>${data.contactPerson || data.companyName}</strong>,</p>
+            <p style="font-size: 15px; margin-top: 0;">Dear <strong>${escapeHtml(data.contactPerson || data.companyName)}</strong>,</p>
             <p>Thank you for submitting your formal Expression of Interest (EOI) to partner with MADECC GROUP.</p>
             
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 16px; margin: 20px 0;">
               <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
                 <tr>
                   <td style="padding: 6px 0; font-weight: bold; color: #64748b; width: 40%;">Submission Code:</td>
-                  <td style="padding: 6px 0; font-weight: bold; color: #d97706;">${eoiNum}</td>
+                  <td style="padding: 6px 0; font-weight: bold; color: #d97706;">${escapeHtml(eoiNum)}</td>
                 </tr>
                 <tr>
                   <td style="padding: 6px 0; font-weight: bold; color: #64748b;">Tender Reference:</td>
-                  <td style="padding: 6px 0; font-weight: 600; color: #0f172a;">${tenderRef}</td>
+                  <td style="padding: 6px 0; font-weight: 600; color: #0f172a;">${escapeHtml(tenderRef)}</td>
                 </tr>
                 <tr>
                   <td style="padding: 6px 0; font-weight: bold; color: #64748b;">Project Title:</td>
-                  <td style="padding: 6px 0; color: #0f172a;">${tenderTitle}</td>
+                  <td style="padding: 6px 0; color: #0f172a;">${escapeHtml(tenderTitle)}</td>
                 </tr>
                 <tr>
                   <td style="padding: 6px 0; font-weight: bold; color: #64748b;">Registered Enterprise:</td>
-                  <td style="padding: 6px 0; color: #0f172a;">${data.companyName}</td>
+                  <td style="padding: 6px 0; color: #0f172a;">${escapeHtml(data.companyName)}</td>
                 </tr>
                 <tr>
                   <td style="padding: 6px 0; font-weight: bold; color: #64748b;">Receipt Timestamp:</td>
-                  <td style="padding: 6px 0; color: #0f172a;">${new Date().toLocaleString()}</td>
+                  <td style="padding: 6px 0; color: #0f172a;">${escapeHtml(new Date().toLocaleString())}</td>
                 </tr>
               </table>
             </div>

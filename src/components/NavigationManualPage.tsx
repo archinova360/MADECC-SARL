@@ -409,14 +409,6 @@ export const NavigationManualPage: React.FC<NavigationManualPageProps> = ({ onNa
                   Cleanly grouped navigation with zero duplicate links, live sidebar search filtering, and Cmd/Ctrl+K quick jump.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigateToTab('admin')}
-                className="px-4 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-500 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span>Open Admin Portal</span>
-              </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

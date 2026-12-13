@@ -213,6 +213,7 @@ export async function getApp(): Promise<express.Express> {
   const PRIVATE_NOINDEX_PREFIXES = [
     '/api',
     '/admin',
+    '/madecc-group-terminal',
     '/super-admin',
     '/login',
     '/register',

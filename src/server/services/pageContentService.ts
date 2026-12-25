@@ -15,9 +15,9 @@ import { ALL_PUBLIC_PAGE_TEMPLATES } from '../cmsDefaultPages.ts';
 import { sanitizeCmsPagePayload, sanitizeRichHtml } from '../cmsSanitizer.ts';
 import {
   hasActiveDatabase,
-  isRetryableSchemaOrConnError,
   normalizeJsonField,
   parseOptionalTimestamp,
+  withSchemaSelfHeal,
 } from '../publishingContract.ts';
 import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
 import { and, desc, eq, gte, isNull, lte, or } from 'drizzle-orm';
@@ -64,12 +64,27 @@ export interface PageWorkflowOptions {
 let lastScheduleSweepAt = 0;
 let lastCorePagesEnsuredAt = 0;
 
+async function safeCmsActivityLog(entry: {
+  module: string;
+  action: string;
+  recordId: string;
+  recordTitle: string;
+  performedBy: string;
+  details: string;
+}): Promise<void> {
+  try {
+    await db.insert(cmsActivityLogs).values(entry);
+  } catch (err: any) {
+    console.warn('[CMS_ACTIVITY_LOG_WARN]', err?.message || err);
+  }
+}
+
 /**
  * Executes a Neon PostgreSQL operation on `page_contents` / CMS tables with automatic
- * schema verification and a single self-heal retry if a transient connection or
+ * schema verification and server-side self-healing retries if a transient connection or
  * missing-table/column error (42P01 / 42703) occurs.
  */
-export async function withPageSchemaRetry<T>(op: () => Promise<T>): Promise<T> {
+export async function withPageSchemaRetry<T>(op: () => T): Promise<Awaited<T>> {
   if (!hasActiveDatabase()) {
     throw new PageContentServiceError(
       'DATABASE_URL is not configured in this environment. Connect Neon PostgreSQL to manage CMS pages.',
@@ -78,20 +93,7 @@ export async function withPageSchemaRetry<T>(op: () => Promise<T>): Promise<T> {
     );
   }
 
-  await ensureCmsTables();
-
-  try {
-    return await op();
-  } catch (err: any) {
-    const check = isRetryableSchemaOrConnError(err);
-    if (!check.retryable) {
-      throw err;
-    }
-    if (check.isSchemaError) {
-      await ensureCmsTables(true);
-    }
-    return await op();
-  }
+  return withSchemaSelfHeal(op, (force) => ensureCmsTables(force));
 }
 
 function resolvePayloadFromInput(input: PagePayloadInput, existingRow?: any): {
@@ -708,16 +710,16 @@ export async function savePageDraft(slug: string, input: PagePayloadInput, actor
         record = inserted[0];
       }
 
-      await tx.insert(cmsActivityLogs).values({
-        module: 'PAGE_BUILDER',
-        action: 'DRAFT_SAVE',
-        recordId: String(record.id),
-        recordTitle: `Page: ${record.title} (${cleanSlug})`,
-        performedBy: actorEmail || actor,
-        details: `Saved draft for page ${cleanSlug}`,
-      });
-
       return record;
+    });
+
+    await safeCmsActivityLog({
+      module: 'PAGE_BUILDER',
+      action: 'DRAFT_SAVE',
+      recordId: String(pageRecord.id),
+      recordTitle: `Page: ${pageRecord.title} (${cleanSlug})`,
+      performedBy: actorEmail || actor,
+      details: `Saved draft for page ${cleanSlug}`,
     });
 
     await recordPublishingOperation({
@@ -803,16 +805,16 @@ export async function publishPage(slug: string, input: PagePayloadInput, actor: 
         details: summary,
       });
 
-      await tx.insert(cmsActivityLogs).values({
-        module: 'PAGE_BUILDER',
-        action: 'PUBLISH',
-        recordId: String(currentPage.id),
-        recordTitle: `Page: ${finalTitle} (${cleanSlug}) v${newVersion}`,
-        performedBy: actorEmail || actor,
-        details: `Published live version ${newVersion} with ${publishPayload.sections.length} sections`,
-      });
-
       return updated[0];
+    });
+
+    await safeCmsActivityLog({
+      module: 'PAGE_BUILDER',
+      action: 'PUBLISH',
+      recordId: String(currentPage.id),
+      recordTitle: `Page: ${finalTitle} (${cleanSlug}) v${newVersion}`,
+      performedBy: actorEmail || actor,
+      details: `Published live version ${newVersion} with ${publishPayload.sections.length} sections`,
     });
 
     await recordPublishingOperation({
@@ -1024,16 +1026,16 @@ export async function transitionPageWorkflow(
           details: summary,
         });
 
-        await tx.insert(cmsActivityLogs).values({
-          module: 'PUBLISHING_CENTRE',
-          action: action.toUpperCase(),
-          recordId: String(page.id),
-          recordTitle: `${page.title} (/${cleanSlug}) v${nextVersion}`,
-          performedBy: actorEmail || actor,
-          details: summary,
-        });
-
         return upd[0];
+      });
+
+      await safeCmsActivityLog({
+        module: 'PUBLISHING_CENTRE',
+        action: action.toUpperCase(),
+        recordId: String(page.id),
+        recordTitle: `${page.title} (/${cleanSlug}) v${nextVersion}`,
+        performedBy: actorEmail || actor,
+        details: summary,
       });
 
       await recordPublishingOperation({
@@ -1071,16 +1073,16 @@ export async function transitionPageWorkflow(
           performedBy: actor,
         });
 
-        await tx.insert(cmsActivityLogs).values({
-          module: 'PAGE_BUILDER',
-          action: 'UNPUBLISH',
-          recordId: String(page.id),
-          recordTitle: `Page: ${page.title} (${cleanSlug})`,
-          performedBy: actorEmail || actor,
-          details: `Unpublished page ${cleanSlug}`,
-        });
-
         return upd[0];
+      });
+
+      await safeCmsActivityLog({
+        module: 'PAGE_BUILDER',
+        action: 'UNPUBLISH',
+        recordId: String(page.id),
+        recordTitle: `Page: ${page.title} (${cleanSlug})`,
+        performedBy: actorEmail || actor,
+        details: `Unpublished page ${cleanSlug}`,
       });
 
       await recordPublishingOperation({
@@ -1210,16 +1212,16 @@ export async function restorePageRevision(slug: string, revisionId: number, acto
         details: `Restored v${rev[0].version} snapshot (#${revisionId}) into active draft`,
       });
 
-      await tx.insert(cmsActivityLogs).values({
-        module: 'PAGE_BUILDER',
-        action: 'RESTORE_REVISION',
-        recordId: String(revisionId),
-        recordTitle: `Page: ${cleanSlug} restored to revision #${revisionId} (v${rev[0].version})`,
-        performedBy: actorEmail || actor,
-        details: `Restored snapshot from ${new Date(rev[0].createdAt).toISOString()} into draft`,
-      });
-
       return updated[0];
+    });
+
+    await safeCmsActivityLog({
+      module: 'PAGE_BUILDER',
+      action: 'RESTORE_REVISION',
+      recordId: String(revisionId),
+      recordTitle: `Page: ${cleanSlug} restored to revision #${revisionId} (v${rev[0].version})`,
+      performedBy: actorEmail || actor,
+      details: `Restored snapshot from ${new Date(rev[0].createdAt).toISOString()} into draft`,
     });
 
     return { page: updatedPage, restoredRevision: rev[0] };

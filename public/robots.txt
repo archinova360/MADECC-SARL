@@ -1,9 +1,14 @@
+User-agent: Mediapartners-Google
+Allow: /
+Allow: /ads.txt
+
 User-agent: Googlebot
 Allow: /
 Allow: /ads.txt
 Allow: /llms.txt
 Allow: /ai-catalog.json
 Disallow: /admin
+Disallow: /madecc-group-terminal
 Disallow: /api/
 Disallow: /login
 Disallow: /register
@@ -17,6 +22,7 @@ Allow: /
 Allow: /llms.txt
 Allow: /ai-catalog.json
 Disallow: /admin
+Disallow: /madecc-group-terminal
 Disallow: /api/
 Disallow: /login
 Disallow: /register
@@ -31,6 +37,7 @@ Allow: /ads.txt
 Allow: /llms.txt
 Allow: /ai-catalog.json
 Disallow: /admin
+Disallow: /madecc-group-terminal
 Disallow: /api/
 Disallow: /login
 Disallow: /register

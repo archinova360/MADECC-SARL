@@ -15,9 +15,31 @@ if (typeof document !== 'undefined') {
   }
 }
 
-// Defer PWA service worker registration so initial render & LCP are unobstructed
+// Defer PWA service worker registration so initial render & LCP are unobstructed,
+// and actively poll for newly deployed versions so live users see updates quickly.
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  const scheduleSw = () => registerSW({ immediate: true });
+  let reloadingForSwUpdate = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadingForSwUpdate) return;
+    reloadingForSwUpdate = true;
+    window.location.reload();
+  });
+
+  const scheduleSw = () => {
+    registerSW({
+      immediate: true,
+      onRegisteredSW(_swUrl, registration) {
+        if (!registration) return;
+        const checkUpdate = () => {
+          if (document.visibilityState === 'visible') {
+            registration.update().catch(() => {});
+          }
+        };
+        document.addEventListener('visibilitychange', checkUpdate);
+        window.setInterval(checkUpdate, 30 * 60 * 1000);
+      },
+    });
+  };
   const triggerDeferredSw = () => {
     const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number };
     if (typeof win.requestIdleCallback === 'function') {

@@ -268,6 +268,9 @@ export function isServerlessRuntime(): boolean {
   return (
     process.env.NETLIFY === 'true' ||
     process.env.NETLIFY === '1' ||
+    process.env.VERCEL === '1' ||
+    process.env.VERCEL === 'true' ||
+    Boolean(process.env.VERCEL_ENV) ||
     process.env.AWS_LAMBDA_FUNCTION_NAME !== undefined ||
     process.env.LAMBDA_TASK_ROOT !== undefined ||
     process.env.FUNCTIONS_SIGNATURE !== undefined
@@ -349,8 +352,43 @@ export function isCloudinaryConfigured(): boolean {
   return Boolean(cloudName && apiKey && apiSecret);
 }
 
+export function getSupabaseCredentials() {
+  const placeholderValues = new Set([
+    'your_supabase_url',
+    'https://your-project.supabase.co',
+    'your_supabase_service_role_key',
+    'your_service_role_key',
+  ]);
+  let url = (
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  ).trim();
+  let serviceRoleKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
+    ''
+  ).trim();
+  const bucket = (process.env.SUPABASE_BUCKET || 'madecc-assets').trim() || 'madecc-assets';
+
+  if (placeholderValues.has(url.toLowerCase())) url = '';
+  if (placeholderValues.has(serviceRoleKey.toLowerCase())) serviceRoleKey = '';
+
+  if (url && serviceRoleKey) {
+    process.env.SUPABASE_URL = url;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = serviceRoleKey;
+  }
+
+  return { url, serviceRoleKey, bucket };
+}
+
+// Normalize Supabase env var aliases immediately on module evaluation
+getSupabaseCredentials();
+
 export function isSupabaseConfigured(): boolean {
-  return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const { url, serviceRoleKey } = getSupabaseCredentials();
+  return Boolean(url && serviceRoleKey);
 }
 
 export interface ProviderUploadCapabilities {
@@ -956,7 +994,12 @@ export function isSafeProjectPublicAssetUrl(rawUrl: string | null | undefined): 
   if (!SAFE_PROJECT_PUBLIC_ASSET_EXTS.has(ext)) return false;
 
   // Allow any asset under known project public subpaths OR an existing file verified inside public/
-  if (rel.startsWith('images/') || rel.startsWith('assets/') || rel.startsWith('screenshots/')) {
+  if (
+    rel.startsWith('images/') ||
+    rel.startsWith('assets/') ||
+    rel.startsWith('videos/') ||
+    rel.startsWith('screenshots/')
+  ) {
     return true;
   }
   const publicRoot = path.resolve(process.cwd(), 'public');

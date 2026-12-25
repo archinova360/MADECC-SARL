@@ -99,11 +99,14 @@ export interface NewsletterSubscriber {
 
 export interface Service {
   id: number;
+  slug?: string | null;
   name: string;
   description: string;
   icon: string;
   priceRange: string | null;
   details: string | null;
+  coverImage?: string | null;
+  gallery?: string[] | null;
 }
 
 export interface GalleryItem {

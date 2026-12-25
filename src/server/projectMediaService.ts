@@ -107,6 +107,7 @@ function getScanRoots(): Array<{ rootDir: string; urlPrefix: string; folderLabel
 
   return [
     { rootDir: path.join(publicDir, 'images'), urlPrefix: '/images', folderLabel: 'public/images', recursive: true },
+    { rootDir: path.join(publicDir, 'videos'), urlPrefix: '/videos', folderLabel: 'public/videos', recursive: true },
     { rootDir: path.join(publicDir, 'assets'), urlPrefix: '/assets', folderLabel: 'public/assets', recursive: true },
     { rootDir: path.join(publicDir, 'screenshots'), urlPrefix: '/screenshots', folderLabel: 'public/screenshots', recursive: true },
     { rootDir: publicDir, urlPrefix: '', folderLabel: 'public', recursive: false },
@@ -154,7 +155,7 @@ function walkScanRoot(
       if (!fullPath.startsWith(rootDir + path.sep) && fullPath !== rootDir) continue;
 
       if (ent.isDirectory()) {
-        // Non-recursive root (public/) skips subfolders because images/, assets/, screenshots/ have dedicated recursive passes
+        // Non-recursive root (public/) skips subfolders because images/, videos/, assets/, screenshots/ have dedicated recursive passes
         if (!recursive) continue;
         scanDir(fullPath, [...relSegments, ent.name]);
         continue;

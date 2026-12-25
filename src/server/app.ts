@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import cookieParser from 'cookie-parser';
+import { getDatabaseConnectionString } from '../db/index.ts';
 import { seedDatabase } from '../db/seed.ts';
 import { ensureReviewerCredentialsTable } from '../lib/reviewerAuth.ts';
 import { ensureAuthSessionsTable } from '../lib/sessionService.ts';
@@ -20,10 +21,13 @@ import { ensurePublishingTables } from '../db/ensurePublishingTables.ts';
 import { ensureApiPlatformTables } from '../db/ensureApiPlatformTables.ts';
 import { ensureSustainabilityTables } from '../db/ensureSustainabilityTables.ts';
 import { ensureMediaStorageTables } from '../db/ensureMediaStorageTables.ts';
+import { ensureWebsiteDevelopmentServices } from '../db/ensureWebServices.ts';
 import { mapPostgresError } from './publishingContract.ts';
 import { generateCsrfToken, validateCsrfToken } from './csrfService.ts';
 import { buildCorsHeadersForOrigin } from './corsOrigins.ts';
 import { createSecurityGateMiddleware } from './securityMonitorService.ts';
+import { syncRootMediaToDatabase } from './rootMediaSyncService.ts';
+import { isCloudinaryConfigured, isSupabaseConfigured } from './storageService.ts';
 
 import { setupAuthRoutes } from './routes/authRoutes.ts';
 import { setupGeminiRoutes } from './routes/geminiRoutes.ts';
@@ -60,21 +64,27 @@ let isDatabaseSeeded = false;
 let schemaInitPromise: Promise<void> | null = null;
 
 async function initializeAppSchemas(): Promise<void> {
-  const isNetlify = Boolean(
+  const isServerless = Boolean(
     process.env.NETLIFY === 'true' ||
       process.env.NETLIFY === '1' ||
+      process.env.VERCEL === '1' ||
+      process.env.VERCEL === 'true' ||
+      Boolean(process.env.VERCEL_ENV) ||
       process.env.AWS_LAMBDA_FUNCTION_NAME !== undefined ||
       process.env.LAMBDA_TASK_ROOT !== undefined
   );
 
   // Critical auth, security, site-settings & CMS page_contents tables required immediately by cold-start routes
+  let criticalSettled = false;
   const criticalEnsures = Promise.allSettled([
     ensureSecurityMonitoringTables(),
     ensureAuthSessionsTable(),
     ensureAuthorizedLoginEmailsTable(),
     ensureSiteSettingsTable(),
     ensureCmsTables(),
-  ]);
+  ]).finally(() => {
+    criticalSettled = true;
+  });
 
   const secondaryEnsures = () =>
     Promise.allSettled([
@@ -89,18 +99,27 @@ async function initializeAppSchemas(): Promise<void> {
       ensureApiPlatformTables(),
       ensureSustainabilityTables(),
       ensureMediaStorageTables(),
+      ensureWebsiteDevelopmentServices(),
     ]);
 
-  if (isNetlify) {
+  if (isServerless) {
     // Wait up to 4.5s for critical schema verification so cold-start CMS/auth routes never race ahead
     await Promise.race([
       criticalEnsures,
       new Promise<void>((resolve) => setTimeout(resolve, 4500)),
     ]);
-    void secondaryEnsures().catch((e: any) =>
-      console.warn('[NETLIFY_SCHEMA_ASYNC]', e?.message || e)
-    );
-    isDatabaseSeeded = true;
+    void secondaryEnsures()
+      .then(() =>
+        syncRootMediaToDatabase({ triggeredBy: 'Serverless Cold-Start Sync' }).catch((e: any) =>
+          console.warn('[SERVERLESS_ROOT_MEDIA_SYNC]', e?.message || e)
+        )
+      )
+      .catch((e: any) =>
+        console.warn('[SERVERLESS_SCHEMA_ASYNC]', e?.message || e)
+      );
+    if (criticalSettled) {
+      isDatabaseSeeded = true;
+    }
     return;
   }
 
@@ -111,6 +130,9 @@ async function initializeAppSchemas(): Promise<void> {
   } catch (seedErr) {
     console.error('[SEED_INITIALIZATION_ERROR] Failed to run database seeding:', seedErr);
   }
+  await syncRootMediaToDatabase({ triggeredBy: 'App Startup Sync' }).catch((syncErr) =>
+    console.warn('[APP_STARTUP_ROOT_MEDIA_SYNC]', syncErr?.message || syncErr)
+  );
   isDatabaseSeeded = true;
 }
 
@@ -162,7 +184,7 @@ export async function getApp(): Promise<express.Express> {
     const extraOriginClause = extraStorageOrigins.length > 0 ? ` ${extraStorageOrigins.join(' ')}` : '';
     res.setHeader(
       'Content-Security-Policy',
-      `frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.ai.studio; base-uri 'self'; object-src 'none'; media-src 'self' data: blob: https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://madeccgroup.online https://*.madeccgroup.online https://*.madecccloud.com https://vjs.zencdn.net https://cdn.jsdelivr.net https://assets.mixkit.co${extraOriginClause}; connect-src 'self' ws: wss: https://api.cloudinary.com https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.google-analytics.com https://rdap.org${extraOriginClause};`
+      `frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.ai.studio; base-uri 'self'; object-src 'none'; media-src 'self' data: blob: https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://madeccgroup.online https://*.madeccgroup.online https://*.madecccloud.com https://vjs.zencdn.net https://cdn.jsdelivr.net https://assets.mixkit.co${extraOriginClause}; connect-src 'self' ws: wss: https://api.cloudinary.com https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.google-analytics.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://rdap.org${extraOriginClause};`
     );
     const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
     if (isHttps) {
@@ -185,7 +207,7 @@ export async function getApp(): Promise<express.Express> {
     next();
   });
 
-  // Support Netlify Serverless environment path forwarding (preserving /uploads/* and crawler discovery routes)
+  // Support Netlify & Vercel Serverless environment path forwarding (preserving /uploads/* and crawler discovery routes)
   app.use((req, _res, next) => {
     const isDirectDiscoveryOrUpload = (p: string) =>
       p.startsWith('/api') ||
@@ -196,14 +218,16 @@ export async function getApp(): Promise<express.Express> {
       p === '/ads.txt' ||
       p === '/ai-catalog.json';
 
+    const cleanUrl = (req.url || '/').split('?')[0];
     if (req.url.startsWith('/.netlify/functions/api')) {
       const remainder = req.url.slice('/.netlify/functions/api'.length) || '/';
-      if (isDirectDiscoveryOrUpload(remainder)) {
+      const remainderPath = remainder.split('?')[0];
+      if (isDirectDiscoveryOrUpload(remainderPath)) {
         req.url = remainder;
       } else {
         req.url = `/api${remainder === '/' ? '' : remainder}`;
       }
-    } else if (process.env.NETLIFY && !isDirectDiscoveryOrUpload(req.url)) {
+    } else if ((process.env.NETLIFY || process.env.VERCEL) && !isDirectDiscoveryOrUpload(cleanUrl)) {
       req.url = `/api${req.url.startsWith('/') ? '' : '/'}${req.url}`;
     }
     next();
@@ -234,17 +258,47 @@ export async function getApp(): Promise<express.Express> {
     res.setHeader('Cache-Control', 'no-store, private');
     next();
   });
-  app.use(
-    ['/api/cms', '/api/blogs', '/api/projects', '/api/services', '/api/banners', '/api/gallery', '/api/team', '/api/sales', '/api/site-settings', '/api/categories', '/api/public', '/api/budget-calculator', '/api/cost-library'],
-    (req, res, next) => {
-      if (req.method === 'GET' && !res.getHeader('Cache-Control')) {
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.setHeader('Pragma', 'no-cache');
-      }
-      next();
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'GET' && !res.getHeader('Cache-Control')) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
     }
-  );
+    next();
+  });
   app.use(createSecurityGateMiddleware());
+
+  // Zero-Fake Global Guard: refuse mutating database requests with honest HTTP 503 if Neon DATABASE_URL is absent
+  app.use('/api', (req, res, next) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    const p = (req.path || '').toLowerCase();
+    const nonDbWritePrefixes = [
+      '/csrf-token',
+      '/security/beacon',
+      '/gemini',
+      '/ai/',
+      '/upload',
+      '/public/upload',
+      '/cloudinary-signature',
+      '/budget-calculator',
+      '/optimizer',
+      '/erp/estimates/calculate',
+      '/admin/netlify',
+      '/admin/publishing/verify-live',
+      '/webhooks',
+      '/health',
+    ];
+    if (nonDbWritePrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`) || p.startsWith(prefix))) {
+      return next();
+    }
+    if (!getDatabaseConnectionString()) {
+      return res.status(503).json({
+        success: false,
+        code: 'DATABASE_NOT_CONFIGURED',
+        error: 'Live Neon PostgreSQL database is not configured in this environment (DATABASE_URL missing). Changes cannot be saved or published.',
+      });
+    }
+    next();
+  });
 
   // Dynamic sitemap.xml handler (Neon DB backed with public/ fallback)
   app.get('/sitemap.xml', async (_req, res) => {
@@ -357,6 +411,9 @@ export async function getApp(): Promise<express.Express> {
       service: 'MADECC GROUP Portal API',
       environment: process.env.NODE_ENV || 'development',
       cmsSchemaReady: schemaStatus.ok,
+      databaseConfigured: Boolean(getDatabaseConnectionString()),
+      supabaseConfigured: isSupabaseConfigured(),
+      cloudinaryConfigured: isCloudinaryConfigured(),
     });
   });
 

@@ -237,6 +237,11 @@ function collectUrlsFromJsonValue(
       trimmed.startsWith('http://') ||
       trimmed.startsWith('https://') ||
       trimmed.startsWith('/uploads/') ||
+      trimmed.startsWith('/images/') ||
+      trimmed.startsWith('/videos/') ||
+      trimmed.startsWith('/assets/') ||
+      trimmed.startsWith('/screenshots/') ||
+      trimmed.startsWith('/logo') ||
       trimmed.startsWith('/api/media/deliver/') ||
       trimmed.startsWith('uploads/')
     ) {

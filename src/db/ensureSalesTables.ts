@@ -1,20 +1,25 @@
 import { pool, db, getOrInitPool } from './index.ts';
 
 let salesTablesEnsured = false;
+let salesEnsureInFlight: Promise<void> | null = null;
 
 /**
  * Ensures all KRR Group sales, book publishing, and order management tables exist in PostgreSQL
  * with all required columns, safe additive migrations, and default catalog textbooks.
  */
-export async function ensureSalesTables(): Promise<void> {
+export async function ensureSalesTables(force = false): Promise<void> {
+  if (salesTablesEnsured && !force) return;
+  if (salesEnsureInFlight && !force) return salesEnsureInFlight;
+
   const activePool = pool || getOrInitPool();
   if (!activePool) {
     console.warn('[SALES_TABLES] No active database pool available to verify sales tables.');
     return;
   }
 
-  try {
-    const client = await activePool.connect();
+  const run = async () => {
+    try {
+      const client = await activePool.connect();
     try {
       // 1. Create sales_products table
       await client.query(`
@@ -613,7 +618,16 @@ export async function ensureSalesTables(): Promise<void> {
     } finally {
       client.release();
     }
-  } catch (err: any) {
-    console.error('⚠️ [DATABASE ERROR] Failed verifying sales tables:', err.message);
-  }
+    } catch (err: any) {
+      salesTablesEnsured = false;
+      console.error('⚠️ [DATABASE ERROR] Failed verifying sales tables:', err.message);
+      if (force) throw err;
+    }
+  };
+
+  salesEnsureInFlight = run().finally(() => {
+    salesEnsureInFlight = null;
+  });
+
+  return salesEnsureInFlight;
 }

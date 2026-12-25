@@ -203,6 +203,60 @@ export function isRetryableSchemaOrConnError(err: any): {
 }
 
 /**
+ * Wraps any database operation with proactive schema initialization and automatic
+ * server-side schema self-healing + retry when PostgreSQL returns 42P01 (undefined_table),
+ * 42703 (undefined_column), or transient connection/startup errors.
+ */
+export async function withSchemaSelfHeal<T>(
+  operation: () => T,
+  healFn?: (force: boolean) => Promise<void>,
+  maxAttempts = 3
+): Promise<Awaited<T>> {
+  const runHeal = async (force: boolean) => {
+    if (healFn) {
+      await healFn(force);
+      return;
+    }
+    const { ensureCmsTables } = await import('../db/ensureCmsTables.ts');
+    await ensureCmsTables(force);
+  };
+
+  // Fast-path non-forced ensure on initial entry so cold starts initialize schemas proactively
+  try {
+    await runHeal(false);
+  } catch (preHealErr: any) {
+    console.warn('[SCHEMA_PRE_HEAL_WARN]', preHealErr?.message || preHealErr);
+  }
+
+  let lastError: any;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await Promise.resolve(operation());
+    } catch (err: any) {
+      lastError = err;
+      const check = isRetryableSchemaOrConnError(err);
+      if (!check.retryable || attempt >= maxAttempts) {
+        throw err;
+      }
+      console.warn(
+        `[SCHEMA_SELF_HEAL] Attempt ${attempt}/${maxAttempts} caught ${check.pgCode || (check.isSchemaError ? 'SCHEMA_DRIFT' : 'TRANSIENT_CONN')} — repairing schema and retrying...`,
+        err?.message || err
+      );
+      if (check.isSchemaError) {
+        try {
+          await runHeal(true);
+        } catch (healErr: any) {
+          console.warn('[SCHEMA_SELF_HEAL_WARN]', healErr?.message || healErr);
+        }
+      } else {
+        await new Promise((r) => setTimeout(r, 250 * attempt));
+      }
+    }
+  }
+  throw lastError;
+}
+
+/**
  * Maps PostgreSQL / Drizzle / JSON errors into structured HTTP status + safe user message.
  */
 export function mapPostgresError(err: any): {

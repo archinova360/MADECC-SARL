@@ -717,17 +717,40 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            {services.map((service) => (
+            {services.map((service) => {
+              const lowerName = `${service.slug || ''} ${service.name || ''}`.toLowerCase();
+              const resolvedHomeImage =
+                service.coverImage ||
+                (lowerName.includes('civil') || lowerName.includes('drainage') || lowerName.includes('plumbing')
+                  ? '/images/services/mep-plumbing-drainage-poster.webp'
+                  : lowerName.includes('supervision') || lowerName.includes('safety')
+                    ? '/images/services/site-supervision.webp'
+                    : lowerName.includes('general') || lowerName.includes('building') || lowerName.includes('structural')
+                      ? '/images/services/building-construction.webp'
+                      : null);
+              const isPortrait = resolvedHomeImage?.includes('site-supervision') || resolvedHomeImage?.includes('stairwell-formwork');
+              return (
               <div
                 key={service.id}
-                className={`bg-slate-900/50 rounded-2xl border p-6 transition-colors duration-300 shadow-sm ${
+                className={`bg-slate-900/50 rounded-2xl border overflow-hidden transition-colors duration-300 shadow-sm ${
                   expandedServiceId === service.id 
                     ? 'border-amber-500 ring-2 ring-amber-500/10 bg-slate-900/80' 
                     : 'border-slate-800/80 hover:border-slate-750 hover:bg-slate-900/70'
                 }`}
                 id={`service-card-${service.id}`}
               >
-                <div className="flex items-start gap-5">
+                {resolvedHomeImage && (
+                  <div className="relative aspect-[16/9] w-full overflow-hidden bg-slate-950 border-b border-slate-800/80">
+                    <img
+                      src={getOptimizedImageUrl(resolvedHomeImage)}
+                      alt={service.name}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className={`w-full h-full object-cover ${isPortrait ? 'object-top' : 'object-center'}`}
+                    />
+                  </div>
+                )}
+                <div className="p-6 flex items-start gap-5">
                   <div className="bg-amber-500 text-slate-950 p-3.5 rounded-xl shadow-md shrink-0">
                     <LucideIcon name={service.icon} className="w-6 h-6" />
                   </div>
@@ -778,7 +801,8 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="mt-12 text-center">

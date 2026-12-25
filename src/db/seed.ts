@@ -18,6 +18,12 @@ import {
 } from './schema.ts';
 import { eq, sql } from 'drizzle-orm';
 import { ensureSiteSettingsTable } from './ensureSiteSettings.ts';
+import {
+  ROOT_MEDIA_CONFIG,
+  buildGenericSlotCandidates,
+  resolvePreferredMediaUrl,
+} from './rootMediaConfig.ts';
+import { syncRootMediaToDatabase } from '../server/rootMediaSyncService.ts';
 
 export async function seedDatabase() {
   try {
@@ -1185,6 +1191,9 @@ export async function seedDatabase() {
         console.warn('Could not run existing record migration:', err);
       }
       await import('./ensureWebServices.ts').then(m => m.ensureWebsiteDevelopmentServices()).catch(() => {});
+      await syncRootMediaToDatabase({ triggeredBy: 'Database Seeder (Existing DB)' }).catch((syncErr) =>
+        console.warn('[SEED_ROOT_MEDIA_SYNC_WARN]', syncErr?.message || syncErr)
+      );
       return;
     }
 
@@ -1209,13 +1218,25 @@ export async function seedDatabase() {
     await db.insert(services).values([
       {
         name: 'General Contracting',
+        slug: 'general-contracting',
         description: 'Comprehensive management of construction operations from groundbreaking to handover.',
         icon: 'HardHat',
         priceRange: '30,000,000 - 6,000,000,000 FCFA',
+        coverImage: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.servicesBySlugOrOrder['general-contracting'].image,
+          '/images/services/building-construction.webp',
+          'image'
+        ),
+        gallery: [
+          '/images/services/building-construction.webp',
+          '/images/services/site-supervision.webp',
+          '/images/services/stairwell-formwork.webp',
+        ],
         details: 'Full site management, safety compliance, subcontractor coordination, material procurement, quality assurance.'
       },
       {
         name: 'Architectural & Interior Design',
+        slug: 'architectural-interior-design',
         description: 'Creating innovative, functional, and visually striking residential and commercial designs.',
         icon: 'DraftingCompass',
         priceRange: '3,000,000 - 300,000,000 FCFA',
@@ -1223,13 +1244,24 @@ export async function seedDatabase() {
       },
       {
         name: 'Civil Infrastructure Planning',
-        description: 'Large-scale civil projects including bridges, structural frameworks, highways, and transport hubs.',
+        slug: 'civil-infrastructure-planning',
+        description: 'Large-scale civil projects including bridges, structural frameworks, highways, drainage systems, and transport hubs.',
         icon: 'Bridge',
         priceRange: '300,000,000 - 30,000,000,000 FCFA',
-        details: 'Geotechnical surveys, environmental impact reporting, structural engineering, high-stress concrete work.'
+        coverImage: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.servicesBySlugOrOrder['civil-infrastructure-planning'].image,
+          '/images/services/mep-plumbing-drainage-poster.webp',
+          'image'
+        ),
+        gallery: [
+          '/images/services/mep-plumbing-drainage-poster.webp',
+          '/videos/services/mep-plumbing-drainage.mp4',
+        ],
+        details: 'Geotechnical surveys, environmental impact reporting, subsurface drainage pipework, structural engineering, high-stress concrete work.'
       },
       {
         name: 'Green & Sustainable Building',
+        slug: 'green-sustainable-building',
         description: 'Eco-conscious design and construction focused on energy efficiency and certified standards.',
         icon: 'Leaf',
         priceRange: '60,000,000 - 12,000,000,000 FCFA',
@@ -1249,7 +1281,11 @@ export async function seedDatabase() {
         endDate: new Date('2026-12-15'),
         status: 'in-progress',
         categoryId: catCommercial,
-        image: 'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=800&q=80',
+        image: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.projectsByKeyword[0].image,
+          'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=800&q=80',
+          'image'
+        ),
       },
       {
         title: 'Kribi Beachfront Luxury Estates',
@@ -1260,7 +1296,11 @@ export async function seedDatabase() {
         endDate: new Date('2025-09-30'),
         status: 'in-progress',
         categoryId: catResidential,
-        image: 'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=800&q=80',
+        image: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.projectsByKeyword[1].image,
+          'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=800&q=80',
+          'image'
+        ),
       },
       {
         title: 'The Sanaga Bridge Corridor',
@@ -1271,7 +1311,11 @@ export async function seedDatabase() {
         endDate: new Date('2025-05-10'),
         status: 'completed',
         categoryId: catInfrastructure,
-        image: 'https://images.unsplash.com/photo-1545558014-868cfc47e053?auto=format&fit=crop&w=800&q=80',
+        image: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.projectsByKeyword[2].image,
+          'https://images.unsplash.com/photo-1545558014-868cfc47e053?auto=format&fit=crop&w=800&q=80',
+          'image'
+        ),
       },
       {
         title: 'Douala Port Logistics Terminal',
@@ -1282,7 +1326,11 @@ export async function seedDatabase() {
         endDate: new Date('2026-06-30'),
         status: 'planning',
         categoryId: catIndustrial,
-        image: 'https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=800&q=80',
+        image: resolvePreferredMediaUrl(
+          buildGenericSlotCandidates('projects', 'douala-port-logistics-terminal', 4, 'image'),
+          'https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=800&q=80',
+          'image'
+        ),
       }
     ]).returning();
 
@@ -1327,14 +1375,24 @@ export async function seedDatabase() {
       {
         title: 'Precision Construction. Absolute Integrity.',
         subtitle: 'MADECC GROUP is Cameroon’s premier multi-disciplinary construction and engineering firm turning architectural blueprints into iconic structural masterpieces.',
-        imageUrl: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1600&q=80',
+        imageUrl: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.heroBannersByOrder[1].image,
+          'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1600&q=80',
+          'image'
+        ),
+        videoUrl: resolvePreferredMediaUrl(ROOT_MEDIA_CONFIG.heroBannersByOrder[1].video, '', 'video') || null,
         displayOrder: 1,
         active: true,
       },
       {
         title: 'Eco-Conscious Building For Central Africa',
         subtitle: 'We specialize in sustainable commercial complexes and residential smart estates with zero-carbon footprints in Cameroon.',
-        imageUrl: 'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1600&q=80',
+        imageUrl: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.heroBannersByOrder[2].image,
+          'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1600&q=80',
+          'image'
+        ),
+        videoUrl: resolvePreferredMediaUrl(ROOT_MEDIA_CONFIG.heroBannersByOrder[2].video, '', 'video') || null,
         displayOrder: 2,
         active: true,
       }
@@ -1358,7 +1416,12 @@ export async function seedDatabase() {
 
 Our upcoming project, the MADECC Eco-HQ Tower in Douala, uses clear double-glazed solar glass panels. In this post, we explore how building-integrated photovoltaics (BIPV) offset up to 35% of a skyscraper's operational carbon footprint in equatorial climates.`,
         authorId: authorId,
-        image: 'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=800&q=80',
+        image: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.blogByKeyword[0].image,
+          'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=800&q=80',
+          'image'
+        ),
+        videoUrl: resolvePreferredMediaUrl(ROOT_MEDIA_CONFIG.blogByKeyword[0].video, '', 'video') || null,
         summary: 'Explore how building-integrated solar glass is transforming modern urban skyscrapers into autonomous green generators in Douala.',
         category: 'Sustainability',
       },
@@ -1368,7 +1431,12 @@ Our upcoming project, the MADECC Eco-HQ Tower in Douala, uses clear double-glaze
 
 This article reviews our pre-construction workflow used on the Sanaga Bridge project, highlighting risk-mitigation metrics.`,
         authorId: authorId,
-        image: 'https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=800&q=80',
+        image: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.blogByKeyword[1].image,
+          'https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=800&q=80',
+          'image'
+        ),
+        videoUrl: resolvePreferredMediaUrl(ROOT_MEDIA_CONFIG.blogByKeyword[1].video, '', 'video') || null,
         summary: 'Learn how advanced BIM soil rendering and digital stress simulations eliminate construction overruns before breaking ground.',
         category: 'Engineering',
       }
@@ -1405,10 +1473,10 @@ This article reviews our pre-construction workflow used on the Sanaga Bridge pro
     // 9. Seed Gallery Items
     console.log('Seeding gallery items...');
     await db.insert(galleryItems).values([
-      { title: 'Excavators Preparing Foundation', imageUrl: 'https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=600&q=80', category: 'Civil Work' },
-      { title: 'Steel Skeleton High-Rise', imageUrl: 'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=600&q=80', category: 'Commercial' },
-      { title: 'Photovoltaic Glass Placement', imageUrl: 'https://images.unsplash.com/photo-1508514177221-188b1cf16e9d?auto=format&fit=crop&w=600&q=80', category: 'Sustainability' },
-      { title: 'Kribi Beachfront Estates Construction', imageUrl: 'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=600&q=80', category: 'Residential' },
+      { title: 'Excavators Preparing Foundation', imageUrl: resolvePreferredMediaUrl(buildGenericSlotCandidates('gallery', 'Excavators Preparing Foundation', 1, 'image'), 'https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=600&q=80', 'image'), category: 'Civil Work' },
+      { title: 'Steel Skeleton High-Rise', imageUrl: resolvePreferredMediaUrl(buildGenericSlotCandidates('gallery', 'Steel Skeleton High-Rise', 2, 'image'), 'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=600&q=80', 'image'), category: 'Commercial' },
+      { title: 'Photovoltaic Glass Placement', imageUrl: resolvePreferredMediaUrl(buildGenericSlotCandidates('gallery', 'Photovoltaic Glass Placement', 3, 'image'), 'https://images.unsplash.com/photo-1508514177221-188b1cf16e9d?auto=format&fit=crop&w=600&q=80', 'image'), category: 'Sustainability' },
+      { title: 'Kribi Beachfront Estates Construction', imageUrl: resolvePreferredMediaUrl(buildGenericSlotCandidates('gallery', 'Kribi Beachfront Estates Construction', 4, 'image'), 'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=600&q=80', 'image'), category: 'Residential' },
     ]);
 
     // 10. Seed Team Members
@@ -1420,28 +1488,28 @@ This article reviews our pre-construction workflow used on the Sanaga Bridge pro
           name: 'Eng. Dieudonné Kemgne',
           role: 'Managing Director & Principal Civil Engineer',
           specialization: 'Structural Engineering & Heavy Infrastructure Projects (MEng, SEC)',
-          image: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=400&q=80',
+          image: resolvePreferredMediaUrl(ROOT_MEDIA_CONFIG.teamByEmailOrIndex[0].image, 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=400&q=80', 'image'),
           email: 'd.kemgne@madeccgroup.com'
         },
         {
           name: 'Marcus Ndip',
           role: 'Lead Architect & BIM Director',
           specialization: 'Eco-Conscious Building Design, 3D Soil Rendering & BIM Modeling (BArch, RIBA)',
-          image: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=400&q=80',
+          image: resolvePreferredMediaUrl(ROOT_MEDIA_CONFIG.teamByEmailOrIndex[1].image, 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=400&q=80', 'image'),
           email: 'm.ndip@madeccgroup.com'
         },
         {
           name: 'Dr. Amélie Fotso',
           role: 'Director of Project Delivery',
           specialization: 'Strategic Contract Management & Construction Resource Optimization (PhD, PMP)',
-          image: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=400&q=80',
+          image: resolvePreferredMediaUrl(ROOT_MEDIA_CONFIG.teamByEmailOrIndex[2].image, 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=400&q=80', 'image'),
           email: 'a.fotso@madeccgroup.com'
         },
         {
           name: 'Alain Tchouta',
           role: 'Senior Health & Safety Officer (HSE)',
           specialization: 'Regulatory Weekly Site Safety Audits & Compliance Standards (NEBOSH Cert)',
-          image: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=400&q=80',
+          image: resolvePreferredMediaUrl(ROOT_MEDIA_CONFIG.teamByEmailOrIndex[3].image, 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=400&q=80', 'image'),
           email: 'a.tchouta@madeccgroup.com'
         }
       ]);
@@ -1476,14 +1544,22 @@ This article reviews our pre-construction workflow used on the Sanaga Bridge pro
         youtubeUrl: 'https://youtube.com/@madeccgroup',
         twitterUrl: 'https://x.com/madeccgroup',
         tiktokUrl: 'https://tiktok.com/@madeccgroup',
-        logoUrl: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=400&q=80',
+        logoUrl: resolvePreferredMediaUrl(
+          [...ROOT_MEDIA_CONFIG.siteSettings.explicitLogoCandidates, ...ROOT_MEDIA_CONFIG.siteSettings.defaultBrandLogoCandidates],
+          '/logo.webp',
+          'image'
+        ),
         globalSeo: {
           seoTitle: 'MADECC GROUP — Premier Construction & Civil Engineering in Cameroon',
           metaDescription: 'Official portal of MADECC GROUP. Structural design, turn-key civil construction, Eurocode compliance, BOQ estimation, and project management in Yaoundé, Douala, and across Cameroon.',
           canonicalUrl: 'https://madeccgroup.online',
           ogTitle: 'MADECC GROUP — Engineering Excellence in Cameroon',
           ogDescription: 'Leading construction and civil engineering contractor in Cameroon. Eurocode 2 standards, certified concrete batching, and turnkey execution.',
-          ogImage: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1600&q=80',
+          ogImage: resolvePreferredMediaUrl(
+            ROOT_MEDIA_CONFIG.siteSettings.ogImageCandidates,
+            'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1600&q=80',
+            'image'
+          ),
           robotsIndex: true,
           keywords: 'construction cameroon, civil engineering yaounde, building contractor douala, madecc group, eurocode concrete, boq estimation cameroon'
         },
@@ -1545,10 +1621,26 @@ This article reviews our pre-construction workflow used on the Sanaga Bridge pro
           visible: true
         },
         mediaType: 'video' as const,
-        videoUrl: 'https://assets.mixkit.co/videos/preview/mixkit-construction-site-with-cranes-and-workers-40915-large.mp4',
-        posterUrl: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1920&q=80',
-        imageUrl: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1920&q=80',
-        mobileImageUrl: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=800&q=80',
+        videoUrl: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.pagesBySlug.home.heroVideo,
+          'https://assets.mixkit.co/videos/preview/mixkit-construction-site-with-cranes-and-workers-40915-large.mp4',
+          'video'
+        ),
+        posterUrl: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.pagesBySlug.home.heroImage,
+          'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1920&q=80',
+          'image'
+        ),
+        imageUrl: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.pagesBySlug.home.heroImage,
+          'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1920&q=80',
+          'image'
+        ),
+        mobileImageUrl: resolvePreferredMediaUrl(
+          ROOT_MEDIA_CONFIG.pagesBySlug.home.mobileImage,
+          'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=800&q=80',
+          'image'
+        ),
         videoSettings: {
           autoplay: true,
           muted: true,
@@ -1582,7 +1674,11 @@ This article reviews our pre-construction workflow used on the Sanaga Bridge pro
           title: 'About MADECC GROUP',
           subtitle: 'A Premier Cameroonian Construction & Engineering Firm',
           content: 'Founded on bedrock principles of technical rigour, transparent BOQ pricing, and uncompromising site safety, MADECC GROUP operates as a fully accredited multidisciplinary contractor across Cameroon. Our in-house geotechnical, structural, and quantity surveying teams bridge European engineering benchmarks (Eurocode 2) with local subsoil and climate realities.',
-          mediaUrl: 'https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=1200&q=80',
+          mediaUrl: resolvePreferredMediaUrl(
+            ROOT_MEDIA_CONFIG.pagesBySlug.home.sectionMedia?.['sec-about'] || [],
+            'https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=1200&q=80',
+            'image'
+          ),
           layout: 'split' as const,
           enabled: true,
           displayOrder: 2,
@@ -2490,6 +2586,9 @@ This article reviews our pre-construction workflow used on the Sanaga Bridge pro
     }
 
     console.log('--- Database Seeding Completed Successfully ---');
+    await syncRootMediaToDatabase({ triggeredBy: 'Database Seeder (Fresh DB)' }).catch((syncErr) =>
+      console.warn('[SEED_ROOT_MEDIA_SYNC_WARN]', syncErr?.message || syncErr)
+    );
   } catch (error) {
     console.error('Error during database seeding:', error);
   }

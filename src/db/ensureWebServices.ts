@@ -1,6 +1,7 @@
 import { db } from './index.ts';
 import { services } from './schema.ts';
 import { eq, sql } from 'drizzle-orm';
+import { buildGenericSlotCandidates, resolvePreferredMediaUrl } from './rootMediaConfig.ts';
 
 export interface SeedWebServiceSpec {
   slug: string;
@@ -298,7 +299,10 @@ export const WEBSITE_DEVELOPMENT_SERVICES: SeedWebServiceSpec[] = [
 
 let seededPromise: Promise<void> | null = null;
 
-export async function ensureWebsiteDevelopmentServices(): Promise<void> {
+export async function ensureWebsiteDevelopmentServices(force = false): Promise<void> {
+  if (force) {
+    seededPromise = null;
+  }
   if (!seededPromise) {
     seededPromise = (async () => {
       try {
@@ -402,7 +406,11 @@ export async function ensureWebsiteDevelopmentServices(): Promise<void> {
               displayOrder: item.displayOrder,
               priceRange: item.priceRange,
               icon: item.icon,
-              coverImage: item.coverImage,
+              coverImage: resolvePreferredMediaUrl(
+                buildGenericSlotCandidates('services', item.slug, item.displayOrder, 'image'),
+                item.coverImage,
+                'image'
+              ),
               gallery: [],
               supportingDocuments: [],
               overview: item.overview,

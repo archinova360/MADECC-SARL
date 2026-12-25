@@ -25,8 +25,8 @@ import {
 } from '../../db/schema.ts';
 import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
 import { ensureMediaStorageTables } from '../../db/ensureMediaStorageTables.ts';
-import { sendPublishError, isRetryableSchemaOrConnError } from '../publishingContract.ts';
-import { getSiteSettings, upsertSiteSettings } from '../../db/ensureSiteSettings.ts';
+import { sendPublishError, withSchemaSelfHeal } from '../publishingContract.ts';
+import { ensureSiteSettingsTable, getSiteSettings, upsertSiteSettings } from '../../db/ensureSiteSettings.ts';
 import { requireStaffOrAdmin, requireAdmin } from '../../middleware/auth.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import {
@@ -108,7 +108,17 @@ export async function generateDynamicSitemapXml(): Promise<string> {
 export async function generateDynamicRobotsTxt(): Promise<string> {
   const settings = await getSiteSettings();
   const cfg = (settings.discoveryConfig as any) || {};
-  const mandatoryDisallow = ['/admin', '/api/', '/login', '/register', '/client/', '/portal/', '/super-admin', '/verify'];
+  const mandatoryDisallow = [
+    '/admin',
+    '/madecc-group-terminal',
+    '/api/',
+    '/login',
+    '/register',
+    '/client/',
+    '/portal/',
+    '/super-admin',
+    '/verify',
+  ];
   const disallowList: string[] = Array.isArray(cfg.robotsDisallow) ? cfg.robotsDisallow : mandatoryDisallow;
   const allowList: string[] = Array.isArray(cfg.robotsAllow)
     ? cfg.robotsAllow.filter((p: string) => !isPrivateRoutePath(p))
@@ -117,6 +127,10 @@ export async function generateDynamicRobotsTxt(): Promise<string> {
   const safeDisallow = Array.from(new Set([...mandatoryDisallow, ...disallowList]));
 
   const lines: string[] = [
+    'User-agent: Mediapartners-Google',
+    'Allow: /',
+    'Allow: /ads.txt',
+    '',
     'User-agent: Googlebot',
     ...allowList.map((p) => `Allow: ${p}`),
     ...safeDisallow.map((p) => `Disallow: ${p}`),
@@ -379,45 +393,54 @@ export function setupCmsPublishingRoutes(app: express.Express) {
   app.get('/api/cms/media/:id/usage', requireStaffOrAdmin, async (req, res) => {
     try {
       const id = Number(req.params.id);
-      const assetRows = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
-      if (assetRows.length === 0) return res.status(404).json({ error: 'Media asset not found' });
-      const asset = assetRows[0];
-      const url = asset.fileUrl;
-      const usedIn: string[] = [];
+      const result = await withSchemaSelfHeal(
+        async () => {
+          const assetRows = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+          if (assetRows.length === 0) return null;
+          const asset = assetRows[0];
+          const url = asset.fileUrl;
+          const usedIn: string[] = [];
 
-      const [allPages, allServices, allProjects, allBlogs, allBanners, allLegal] = await Promise.all([
-        db.select().from(pageContents).catch(() => []),
-        db.select().from(services).catch(() => []),
-        db.select().from(projects).catch(() => []),
-        db.select().from(blogPosts).catch(() => []),
-        db.select().from(heroBanners).catch(() => []),
-        db.select().from(legalDocuments).catch(() => []),
-      ]);
+          const [allPages, allServices, allProjects, allBlogs, allBanners, allLegal] = await Promise.all([
+            db.select().from(pageContents).catch(() => []),
+            db.select().from(services).catch(() => []),
+            db.select().from(projects).catch(() => []),
+            db.select().from(blogPosts).catch(() => []),
+            db.select().from(heroBanners).catch(() => []),
+            db.select().from(legalDocuments).catch(() => []),
+          ]);
 
-      for (const p of allPages) {
-        if (JSON.stringify(p).includes(url)) usedIn.push(`Page: /${p.slug} (${p.title})`);
-      }
-      for (const s of allServices) {
-        if (JSON.stringify(s).includes(url)) usedIn.push(`Service: ${s.title}`);
-      }
-      for (const pr of allProjects) {
-        if (JSON.stringify(pr).includes(url)) usedIn.push(`Project: ${pr.title}`);
-      }
-      for (const b of allBlogs) {
-        if (JSON.stringify(b).includes(url)) usedIn.push(`Blog: ${b.title}`);
-      }
-      for (const bn of allBanners) {
-        if (bn.imageUrl === url || bn.videoUrl === url) usedIn.push(`Hero Banner #${bn.id}: ${bn.title}`);
-      }
-      for (const lg of allLegal) {
-        if ((lg.contentHtml || '').includes(url)) usedIn.push(`Legal Doc: ${lg.title}`);
-      }
+          for (const p of allPages) {
+            if (JSON.stringify(p).includes(url)) usedIn.push(`Page: /${p.slug} (${p.title})`);
+          }
+          for (const s of allServices) {
+            if (JSON.stringify(s).includes(url)) usedIn.push(`Service: ${s.title}`);
+          }
+          for (const pr of allProjects) {
+            if (JSON.stringify(pr).includes(url)) usedIn.push(`Project: ${pr.title}`);
+          }
+          for (const b of allBlogs) {
+            if (JSON.stringify(b).includes(url)) usedIn.push(`Blog: ${b.title}`);
+          }
+          for (const bn of allBanners) {
+            if (bn.imageUrl === url || bn.videoUrl === url) usedIn.push(`Hero Banner #${bn.id}: ${bn.title}`);
+          }
+          for (const lg of allLegal) {
+            if ((lg.contentHtml || '').includes(url)) usedIn.push(`Legal Doc: ${lg.title}`);
+          }
 
-      await db.update(mediaLibrary).set({ usedIn, updatedAt: new Date() }).where(eq(mediaLibrary.id, id)).catch(() => {});
+          await db.update(mediaLibrary).set({ usedIn, updatedAt: new Date() }).where(eq(mediaLibrary.id, id)).catch(() => {});
+          return { id, fileUrl: url, usedIn, canSafelyDelete: usedIn.length === 0 };
+        },
+        async (force) => {
+          await Promise.all([ensureCmsTables(force), ensureMediaStorageTables(force)]);
+        }
+      );
 
-      res.json({ success: true, id, fileUrl: url, usedIn, canSafelyDelete: usedIn.length === 0 });
+      if (!result) return res.status(404).json({ error: 'Media asset not found' });
+      res.json({ success: true, ...result });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -430,90 +453,89 @@ export function setupCmsPublishingRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Invalid or unsafe replacement media URL.' });
       }
 
-      await Promise.all([
-        ensureCmsTables().catch(() => {}),
-        ensureMediaStorageTables().catch(() => {}),
-      ]);
-
-      let existing: any[];
-      try {
-        existing = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
-      } catch (qErr: any) {
-        if (!isRetryableSchemaOrConnError(qErr).retryable) throw qErr;
-        await ensureCmsTables(true).catch(() => {});
-        await ensureMediaStorageTables(true).catch(() => {});
-        existing = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
-      }
-      if (existing.length === 0) return res.status(404).json({ error: 'Media asset not found.' });
-      const oldUrl = existing[0].fileUrl;
-
       const trimmedNewUrl = String(newFileUrl).trim();
-      const nextProvider =
-        storageProvider ||
-        (trimmedNewUrl.includes('res.cloudinary.com')
-          ? 'cloudinary'
-          : trimmedNewUrl.includes('.supabase.co')
-            ? 'supabase'
-            : trimmedNewUrl.startsWith('/uploads/')
-              ? 'local'
-              : isSafeProjectPublicAssetUrl(trimmedNewUrl)
-                ? 'project_public'
-                : 'external_https');
-      const nextTier =
-        nextProvider === 'project_public'
-          ? 'project_public'
-          : nextProvider === 'local'
-            ? 'madecc_library'
-            : existing[0].storageTier;
+      const outcome = await withSchemaSelfHeal(
+        async () => {
+          const existing = await db.select().from(mediaLibrary).where(eq(mediaLibrary.id, id)).limit(1);
+          if (existing.length === 0) return { notFound: true as const };
+          const oldUrl = existing[0].fileUrl;
 
-      const updated = await db
-        .update(mediaLibrary)
-        .set({
-          fileUrl: trimmedNewUrl,
-          filename: filename || existing[0].filename,
-          mimeType: mimeType || existing[0].mimeType,
-          fileSize: fileSize !== undefined ? Number(fileSize) : existing[0].fileSize,
-          dimensions: dimensions || existing[0].dimensions,
-          storageProvider: nextProvider,
-          storageTier: nextTier,
-          publicId:
-            publicId !== undefined
-              ? publicId
-              : nextProvider === 'project_public'
-                ? `project_public:${trimmedNewUrl}`
-                : existing[0].publicId,
-          updatedAt: new Date(),
-        })
-        .where(eq(mediaLibrary.id, id))
-        .returning();
+          const nextProvider =
+            storageProvider ||
+            (trimmedNewUrl.includes('res.cloudinary.com')
+              ? 'cloudinary'
+              : trimmedNewUrl.includes('.supabase.co')
+                ? 'supabase'
+                : trimmedNewUrl.startsWith('/uploads/')
+                  ? 'local'
+                  : isSafeProjectPublicAssetUrl(trimmedNewUrl)
+                    ? 'project_public'
+                    : 'external_https');
+          const nextTier =
+            nextProvider === 'project_public'
+              ? 'project_public'
+              : nextProvider === 'local'
+                ? 'madecc_library'
+                : existing[0].storageTier;
 
-      let updatedRefsCount = 0;
-      if (updateReferences && oldUrl && oldUrl !== newFileUrl) {
-        const activePool = pool || getOrInitPool();
-        if (activePool) {
-          // Safely update hero banners referencing exact oldUrl
-          const r1 = await activePool.query(
-            `UPDATE hero_banners SET image_url = $1 WHERE image_url = $2`,
-            [newFileUrl, oldUrl]
-          ).catch(() => ({ rowCount: 0 }));
-          const r2 = await activePool.query(
-            `UPDATE hero_banners SET video_url = $1 WHERE video_url = $2`,
-            [newFileUrl, oldUrl]
-          ).catch(() => ({ rowCount: 0 }));
-          updatedRefsCount += (r1.rowCount || 0) + (r2.rowCount || 0);
+          const updated = await db
+            .update(mediaLibrary)
+            .set({
+              fileUrl: trimmedNewUrl,
+              filename: filename || existing[0].filename,
+              mimeType: mimeType || existing[0].mimeType,
+              fileSize: fileSize !== undefined ? Number(fileSize) : existing[0].fileSize,
+              dimensions: dimensions || existing[0].dimensions,
+              storageProvider: nextProvider,
+              storageTier: nextTier,
+              publicId:
+                publicId !== undefined
+                  ? publicId
+                  : nextProvider === 'project_public'
+                    ? `project_public:${trimmedNewUrl}`
+                    : existing[0].publicId,
+              updatedAt: new Date(),
+            })
+            .where(eq(mediaLibrary.id, id))
+            .returning();
+
+          let updatedRefsCount = 0;
+          if (updateReferences && oldUrl && oldUrl !== newFileUrl) {
+            const activePool = pool || getOrInitPool();
+            if (activePool) {
+              // Safely update hero banners referencing exact oldUrl
+              const r1 = await activePool
+                .query(`UPDATE hero_banners SET image_url = $1 WHERE image_url = $2`, [newFileUrl, oldUrl])
+                .catch(() => ({ rowCount: 0 }));
+              const r2 = await activePool
+                .query(`UPDATE hero_banners SET video_url = $1 WHERE video_url = $2`, [newFileUrl, oldUrl])
+                .catch(() => ({ rowCount: 0 }));
+              updatedRefsCount += (r1.rowCount || 0) + (r2.rowCount || 0);
+            }
+          }
+
+          return { notFound: false as const, media: updated[0], updatedRefsCount };
+        },
+        async (force) => {
+          await Promise.all([ensureCmsTables(force), ensureMediaStorageTables(force)]);
         }
-      }
+      );
 
-      await db.insert(cmsActivityLogs).values({
-        module: 'MEDIA_LIBRARY',
-        action: 'REPLACE_ASSET',
-        recordId: String(id),
-        recordTitle: updated[0].title,
-        performedBy: req.dbUser?.email || 'Admin',
-        details: `Replaced media URL (updated ${updatedRefsCount} direct banner refs)`,
-      }).catch(() => {});
+      if (outcome.notFound) return res.status(404).json({ error: 'Media asset not found.' });
 
-      res.json({ success: true, media: updated[0], updatedRefsCount });
+      await db
+        .insert(cmsActivityLogs)
+        .values({
+          module: 'MEDIA_LIBRARY',
+          action: 'REPLACE_ASSET',
+          recordId: String(id),
+          recordTitle: outcome.media.title,
+          performedBy: req.dbUser?.email || 'Admin',
+          details: `Replaced media URL (updated ${outcome.updatedRefsCount} direct banner refs)`,
+        })
+        .catch(() => {});
+
+      res.json({ success: true, media: outcome.media, updatedRefsCount: outcome.updatedRefsCount });
     } catch (error: any) {
       console.error('[CMS_MEDIA_REPLACE_ERROR]', error?.cause?.message || error?.message);
       return sendPublishError(res, error);
@@ -721,10 +743,10 @@ export function setupCmsPublishingRoutes(app: express.Express) {
   app.get('/api/cms/legal', requireStaffOrAdmin, async (_req, res) => {
     try {
       await processDueCmsSchedules();
-      const docs = await db.select().from(legalDocuments).orderBy(legalDocuments.id);
+      const docs = await withPageSchemaRetry(() => db.select().from(legalDocuments).orderBy(legalDocuments.id));
       res.json({ success: true, documents: docs });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -734,7 +756,9 @@ export function setupCmsPublishingRoutes(app: express.Express) {
       await processDueCmsSchedules();
       const { slug } = req.params;
       const mode = req.query.mode;
-      const rows = await db.select().from(legalDocuments).where(eq(legalDocuments.slug, slug)).limit(1);
+      const rows = await withPageSchemaRetry(() =>
+        db.select().from(legalDocuments).where(eq(legalDocuments.slug, slug)).limit(1)
+      );
       if (rows.length === 0) return res.status(404).json({ error: 'Legal document not found' });
       const doc = rows[0];
 
@@ -756,7 +780,7 @@ export function setupCmsPublishingRoutes(app: express.Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -764,41 +788,46 @@ export function setupCmsPublishingRoutes(app: express.Express) {
     try {
       const { slug } = req.params;
       const { title, docType, summary, contentHtml, effectiveDate, lastUpdatedDate, legalReviewWarning, requiresProfessionalReview } = req.body || {};
-      const rows = await db.select().from(legalDocuments).where(eq(legalDocuments.slug, slug)).limit(1);
-      if (rows.length === 0) return res.status(404).json({ error: 'Legal document not found' });
-
-      const cleanHtml = sanitizeRichHtml(contentHtml ?? rows[0].contentHtml);
       const actor = req.dbUser?.email || 'Admin';
-      const draftData = {
-        title: title || rows[0].title,
-        docType: docType || rows[0].docType,
-        summary: summary ?? rows[0].summary,
-        contentHtml: cleanHtml,
-        effectiveDate: effectiveDate ?? rows[0].effectiveDate,
-        lastUpdatedDate: lastUpdatedDate || new Date().toISOString().split('T')[0],
-      };
 
-      const updated = await db
-        .update(legalDocuments)
-        .set({
-          title: draftData.title,
-          summary: draftData.summary,
+      const updated = await withPageSchemaRetry(async () => {
+        const rows = await db.select().from(legalDocuments).where(eq(legalDocuments.slug, slug)).limit(1);
+        if (rows.length === 0) return null;
+
+        const cleanHtml = sanitizeRichHtml(contentHtml ?? rows[0].contentHtml);
+        const draftData = {
+          title: title || rows[0].title,
+          docType: docType || rows[0].docType,
+          summary: summary ?? rows[0].summary,
           contentHtml: cleanHtml,
-          effectiveDate: draftData.effectiveDate,
-          lastUpdatedDate: draftData.lastUpdatedDate,
-          legalReviewWarning: legalReviewWarning ?? rows[0].legalReviewWarning,
-          requiresProfessionalReview: requiresProfessionalReview !== undefined ? Boolean(requiresProfessionalReview) : rows[0].requiresProfessionalReview,
-          draftData,
-          status: rows[0].status === 'PUBLISHED' ? 'DRAFT' : rows[0].status,
-          updatedBy: actor,
-          updatedAt: new Date(),
-        })
-        .where(eq(legalDocuments.id, rows[0].id))
-        .returning();
+          effectiveDate: effectiveDate ?? rows[0].effectiveDate,
+          lastUpdatedDate: lastUpdatedDate || new Date().toISOString().split('T')[0],
+        };
 
-      res.json({ success: true, document: updated[0] });
+        const upd = await db
+          .update(legalDocuments)
+          .set({
+            title: draftData.title,
+            summary: draftData.summary,
+            contentHtml: cleanHtml,
+            effectiveDate: draftData.effectiveDate,
+            lastUpdatedDate: draftData.lastUpdatedDate,
+            legalReviewWarning: legalReviewWarning ?? rows[0].legalReviewWarning,
+            requiresProfessionalReview: requiresProfessionalReview !== undefined ? Boolean(requiresProfessionalReview) : rows[0].requiresProfessionalReview,
+            draftData,
+            status: rows[0].status === 'PUBLISHED' ? 'DRAFT' : rows[0].status,
+            updatedBy: actor,
+            updatedAt: new Date(),
+          })
+          .where(eq(legalDocuments.id, rows[0].id))
+          .returning();
+        return upd[0];
+      });
+
+      if (!updated) return res.status(404).json({ error: 'Legal document not found' });
+      res.json({ success: true, document: updated });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -806,103 +835,111 @@ export function setupCmsPublishingRoutes(app: express.Express) {
     try {
       const { slug } = req.params;
       const { changeSummary, scheduledPublishAt, action = 'publish' } = req.body || {};
-      const rows = await db.select().from(legalDocuments).where(eq(legalDocuments.slug, slug)).limit(1);
-      if (rows.length === 0) return res.status(404).json({ error: 'Legal document not found' });
-
-      const doc = rows[0];
       const actor = req.dbUser?.email || 'Admin';
       const now = new Date();
-      const draft = (doc.draftData as any) || {
-        title: doc.title,
-        docType: doc.docType,
-        summary: doc.summary,
-        contentHtml: doc.contentHtml,
-        effectiveDate: doc.effectiveDate,
-        lastUpdatedDate: doc.lastUpdatedDate,
-      };
-      const cleanHtml = sanitizeRichHtml(draft.contentHtml || doc.contentHtml);
-      const cleanPayload = { ...draft, contentHtml: cleanHtml };
 
-      if (action === 'archive') {
-        const upd = await db.update(legalDocuments).set({ status: 'ARCHIVED', archivedAt: now, updatedAt: now }).where(eq(legalDocuments.id, doc.id)).returning();
-        await db.insert(publicationHistory).values({ targetType: 'legal', targetSlug: slug, targetTitle: doc.title, action: 'ARCHIVE', fromStatus: doc.status, toStatus: 'ARCHIVED', version: doc.version, success: true, performedBy: actor });
-        return res.json({ success: true, document: upd[0] });
-      }
-      if (action === 'restore') {
-        const upd = await db.update(legalDocuments).set({ status: 'DRAFT', archivedAt: null, updatedAt: now }).where(eq(legalDocuments.id, doc.id)).returning();
-        return res.json({ success: true, document: upd[0] });
-      }
-      if (action === 'unpublish') {
-        const upd = await db.update(legalDocuments).set({ status: 'UNPUBLISHED', updatedAt: now }).where(eq(legalDocuments.id, doc.id)).returning();
-        return res.json({ success: true, document: upd[0] });
-      }
-      if (action === 'schedule' && scheduledPublishAt) {
+      const resultDoc = await withPageSchemaRetry(async () => {
+        const rows = await db.select().from(legalDocuments).where(eq(legalDocuments.slug, slug)).limit(1);
+        if (rows.length === 0) return null;
+
+        const doc = rows[0];
+        const draft = (doc.draftData as any) || {
+          title: doc.title,
+          docType: doc.docType,
+          summary: doc.summary,
+          contentHtml: doc.contentHtml,
+          effectiveDate: doc.effectiveDate,
+          lastUpdatedDate: doc.lastUpdatedDate,
+        };
+        const cleanHtml = sanitizeRichHtml(draft.contentHtml || doc.contentHtml);
+        const cleanPayload = { ...draft, contentHtml: cleanHtml };
+
+        if (action === 'archive') {
+          const upd = await db.update(legalDocuments).set({ status: 'ARCHIVED', archivedAt: now, updatedAt: now }).where(eq(legalDocuments.id, doc.id)).returning();
+          await db.insert(publicationHistory).values({ targetType: 'legal', targetSlug: slug, targetTitle: doc.title, action: 'ARCHIVE', fromStatus: doc.status, toStatus: 'ARCHIVED', version: doc.version, success: true, performedBy: actor }).catch(() => {});
+          return upd[0];
+        }
+        if (action === 'restore') {
+          const upd = await db.update(legalDocuments).set({ status: 'DRAFT', archivedAt: null, updatedAt: now }).where(eq(legalDocuments.id, doc.id)).returning();
+          return upd[0];
+        }
+        if (action === 'unpublish') {
+          const upd = await db.update(legalDocuments).set({ status: 'UNPUBLISHED', updatedAt: now }).where(eq(legalDocuments.id, doc.id)).returning();
+          return upd[0];
+        }
+        if (action === 'schedule' && scheduledPublishAt) {
+          const upd = await db
+            .update(legalDocuments)
+            .set({ status: 'SCHEDULED', scheduledPublishAt: new Date(scheduledPublishAt), updatedAt: now })
+            .where(eq(legalDocuments.id, doc.id))
+            .returning();
+          return upd[0];
+        }
+
+        const nextVersion = (doc.version || 1) + 1;
         const upd = await db
           .update(legalDocuments)
-          .set({ status: 'SCHEDULED', scheduledPublishAt: new Date(scheduledPublishAt), updatedAt: now })
+          .set({
+            title: cleanPayload.title || doc.title,
+            summary: cleanPayload.summary ?? doc.summary,
+            contentHtml: cleanHtml,
+            draftData: cleanPayload,
+            publishedData: cleanPayload,
+            status: 'PUBLISHED',
+            version: nextVersion,
+            publishedAt: now,
+            scheduledPublishAt: null,
+            updatedBy: actor,
+            updatedAt: now,
+          })
           .where(eq(legalDocuments.id, doc.id))
           .returning();
-        return res.json({ success: true, document: upd[0] });
-      }
 
-      const nextVersion = (doc.version || 1) + 1;
-      const upd = await db
-        .update(legalDocuments)
-        .set({
-          title: cleanPayload.title || doc.title,
-          summary: cleanPayload.summary ?? doc.summary,
-          contentHtml: cleanHtml,
-          draftData: cleanPayload,
-          publishedData: cleanPayload,
-          status: 'PUBLISHED',
+        await db.insert(legalDocumentRevisions).values({
+          legalSlug: slug,
           version: nextVersion,
-          publishedAt: now,
-          scheduledPublishAt: null,
-          updatedBy: actor,
-          updatedAt: now,
-        })
-        .where(eq(legalDocuments.id, doc.id))
-        .returning();
+          title: cleanPayload.title || doc.title,
+          snapshotData: cleanPayload,
+          changeSummary: changeSummary || `Published legal revision v${nextVersion}`,
+          author: actor,
+          isPublished: true,
+        }).catch(() => {});
 
-      await db.insert(legalDocumentRevisions).values({
-        legalSlug: slug,
-        version: nextVersion,
-        title: cleanPayload.title || doc.title,
-        snapshotData: cleanPayload,
-        changeSummary: changeSummary || `Published legal revision v${nextVersion}`,
-        author: actor,
-        isPublished: true,
+        await db.insert(publicationHistory).values({
+          targetType: 'legal',
+          targetSlug: slug,
+          targetTitle: doc.title,
+          action: 'PUBLISH',
+          fromStatus: doc.status,
+          toStatus: 'PUBLISHED',
+          version: nextVersion,
+          success: true,
+          performedBy: actor,
+          details: changeSummary || `Published legal document v${nextVersion}`,
+        }).catch(() => {});
+
+        return upd[0];
       });
 
-      await db.insert(publicationHistory).values({
-        targetType: 'legal',
-        targetSlug: slug,
-        targetTitle: doc.title,
-        action: 'PUBLISH',
-        fromStatus: doc.status,
-        toStatus: 'PUBLISHED',
-        version: nextVersion,
-        success: true,
-        performedBy: actor,
-        details: changeSummary || `Published legal document v${nextVersion}`,
-      });
-
-      res.json({ success: true, document: upd[0] });
+      if (!resultDoc) return res.status(404).json({ error: 'Legal document not found' });
+      res.json({ success: true, document: resultDoc });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.get('/api/cms/legal/:slug/revisions', requireStaffOrAdmin, async (req, res) => {
     try {
-      const revs = await db
-        .select()
-        .from(legalDocumentRevisions)
-        .where(eq(legalDocumentRevisions.legalSlug, req.params.slug))
-        .orderBy(desc(legalDocumentRevisions.createdAt));
+      const revs = await withPageSchemaRetry(() =>
+        db
+          .select()
+          .from(legalDocumentRevisions)
+          .where(eq(legalDocumentRevisions.legalSlug, req.params.slug))
+          .orderBy(desc(legalDocumentRevisions.createdAt))
+      );
       res.json({ success: true, revisions: revs });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -1039,30 +1076,33 @@ export function setupCmsPublishingRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Valid route id is required.' });
       }
       const { title, metaDescription, robotsIndex, robotsFollow, includeInSitemap, priority, changefreq, status } = req.body || {};
-      const existing = await withPageSchemaRetry<any[]>(() =>
-        db.select().from(siteRoutesConfig).where(eq(siteRoutesConfig.id, id)).limit(1)
-      );
-      if (existing.length === 0) return res.status(404).json({ error: 'Route config not found' });
 
-      // Never allow exposing system/private routes (/admin, /api, /login, /register, /client, /portal, /super-admin, /verify)
-      const isSystem = existing[0].isSystemRoute || isPrivateRoutePath(existing[0].path);
-      const upd = await db
-        .update(siteRoutesConfig)
-        .set({
-          title: title ?? existing[0].title,
-          metaDescription: metaDescription ?? existing[0].metaDescription,
-          robotsIndex: isSystem ? false : (robotsIndex !== undefined ? Boolean(robotsIndex) : existing[0].robotsIndex),
-          robotsFollow: isSystem ? false : (robotsFollow !== undefined ? Boolean(robotsFollow) : existing[0].robotsFollow),
-          includeInSitemap: isSystem ? false : (includeInSitemap !== undefined ? Boolean(includeInSitemap) : existing[0].includeInSitemap),
-          priority: priority || existing[0].priority,
-          changefreq: changefreq || existing[0].changefreq,
-          status: status || existing[0].status,
-          updatedAt: new Date(),
-        })
-        .where(eq(siteRoutesConfig.id, id))
-        .returning();
+      const updatedRoute = await withPageSchemaRetry(async () => {
+        const existing = await db.select().from(siteRoutesConfig).where(eq(siteRoutesConfig.id, id)).limit(1);
+        if (existing.length === 0) return null;
 
-      res.json({ success: true, route: upd[0] });
+        // Never allow exposing system/private routes (/admin, /api, /login, /register, /client, /portal, /super-admin, /verify)
+        const isSystem = existing[0].isSystemRoute || isPrivateRoutePath(existing[0].path);
+        const upd = await db
+          .update(siteRoutesConfig)
+          .set({
+            title: title ?? existing[0].title,
+            metaDescription: metaDescription ?? existing[0].metaDescription,
+            robotsIndex: isSystem ? false : (robotsIndex !== undefined ? Boolean(robotsIndex) : existing[0].robotsIndex),
+            robotsFollow: isSystem ? false : (robotsFollow !== undefined ? Boolean(robotsFollow) : existing[0].robotsFollow),
+            includeInSitemap: isSystem ? false : (includeInSitemap !== undefined ? Boolean(includeInSitemap) : existing[0].includeInSitemap),
+            priority: priority || existing[0].priority,
+            changefreq: changefreq || existing[0].changefreq,
+            status: status || existing[0].status,
+            updatedAt: new Date(),
+          })
+          .where(eq(siteRoutesConfig.id, id))
+          .returning();
+        return upd[0];
+      });
+
+      if (!updatedRoute) return res.status(404).json({ error: 'Route config not found' });
+      res.json({ success: true, route: updatedRoute });
     } catch (error: any) {
       return sendPublishError(res, error, error?.status, error?.code);
     }
@@ -1070,12 +1110,14 @@ export function setupCmsPublishingRoutes(app: express.Express) {
 
   app.post('/api/cms/sitemap/refresh', requireStaffOrAdmin, async (req: any, res) => {
     try {
-      const xml = await generateDynamicSitemapXml();
-      const robots = await generateDynamicRobotsTxt();
-      const llms = await generateDynamicLlmsTxt();
+      const [xml, robots, llms] = await Promise.all([
+        generateDynamicSitemapXml(),
+        generateDynamicRobotsTxt(),
+        generateDynamicLlmsTxt(),
+      ]);
 
       // Sync to public/ in non-read-only local environments so static assets remain fresh
-      if (!process.env.NETLIFY && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+      if (!process.env.NETLIFY && !process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
         try {
           const pubDir = path.join(process.cwd(), 'public');
           if (fs.existsSync(pubDir)) {
@@ -1101,44 +1143,54 @@ export function setupCmsPublishingRoutes(app: express.Express) {
 
       res.json({ success: true, xmlPreview: xml, robotsPreview: robots, llmsPreview: llms });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.get('/api/cms/discovery', requireStaffOrAdmin, async (_req, res) => {
     try {
-      const settings = await getSiteSettings();
-      const [xml, robots, llms] = await Promise.all([
-        generateDynamicSitemapXml(),
-        generateDynamicRobotsTxt(),
-        generateDynamicLlmsTxt(),
-      ]);
+      const [settings, xml, robots, llms] = await withSchemaSelfHeal(
+        () => Promise.all([
+          getSiteSettings(),
+          generateDynamicSitemapXml(),
+          generateDynamicRobotsTxt(),
+          generateDynamicLlmsTxt(),
+        ]),
+        async (force) => {
+          await Promise.all([ensureCmsTables(force), ensureSiteSettingsTable(force)]);
+        }
+      );
       res.json({
         success: true,
         discoveryConfig: settings.discoveryConfig,
         previews: { sitemapXml: xml, robotsTxt: robots, llmsTxt: llms },
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.put('/api/cms/discovery', requireStaffOrAdmin, async (req: any, res) => {
     try {
-      const updated = await upsertSiteSettings(
-        { discoveryConfig: req.body },
-        req.dbUser?.email || 'Admin'
+      const updated = await withSchemaSelfHeal(
+        () => upsertSiteSettings({ discoveryConfig: req.body }, req.dbUser?.email || 'Admin'),
+        async (force) => {
+          await Promise.all([ensureCmsTables(force), ensureSiteSettingsTable(force)]);
+        }
       );
       res.json({ success: true, discoveryConfig: updated.discoveryConfig });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   // 8. Developer & Paid API Platform Public Portal Content Manager (strictly secret-free)
   app.get('/api/cms/developer-portal', async (_req, res) => {
     try {
-      const settings = await getSiteSettings();
+      const settings = await withSchemaSelfHeal(
+        () => getSiteSettings(),
+        (force) => ensureSiteSettingsTable(force)
+      );
       const [products, plans, pendingPayments] = await Promise.all([
         db.select().from(apiProducts).catch(() => []),
         db.select().from(apiPlans).catch(() => []),
@@ -1158,16 +1210,18 @@ export function setupCmsPublishingRoutes(app: express.Express) {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.put('/api/cms/developer-portal', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const sanitized = sanitizeDeveloperPortalConfig(req.body || {});
-      const updated = await upsertSiteSettings(
-        { developerPortalConfig: sanitized },
-        req.dbUser?.email || 'Admin'
+      const updated = await withSchemaSelfHeal(
+        () => upsertSiteSettings({ developerPortalConfig: sanitized }, req.dbUser?.email || 'Admin'),
+        async (force) => {
+          await Promise.all([ensureCmsTables(force), ensureSiteSettingsTable(force)]);
+        }
       );
 
       await db.insert(cmsActivityLogs).values({
@@ -1181,7 +1235,7 @@ export function setupCmsPublishingRoutes(app: express.Express) {
 
       res.json({ success: true, portalContent: updated.developerPortalConfig });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -1189,16 +1243,17 @@ export function setupCmsPublishingRoutes(app: express.Express) {
   app.get('/api/cms/maintenance', requireStaffOrAdmin, async (_req, res) => {
     try {
       await processDueCmsSchedules();
-      const schedules = await db.select().from(maintenanceSchedules).orderBy(desc(maintenanceSchedules.updatedAt));
+      const schedules = await withPageSchemaRetry(() =>
+        db.select().from(maintenanceSchedules).orderBy(desc(maintenanceSchedules.updatedAt))
+      );
       res.json({ success: true, schedules });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.post('/api/cms/maintenance', requireStaffOrAdmin, async (req: any, res) => {
     try {
-      await ensureCmsTables();
       const {
         title,
         message,
@@ -1247,27 +1302,29 @@ export function setupCmsPublishingRoutes(app: express.Express) {
         }
       }
 
-      const inserted = await db
-        .insert(maintenanceSchedules)
-        .values({
-          title,
-          message,
-          status,
-          mode,
-          timezone,
-          startAt: parsedStart,
-          endAt: parsedEnd,
-          estimatedCompletion: estimatedCompletion || (parsedEnd ? parsedEnd.toISOString() : 'TBD'),
-          affectedScope: affectedScope || 'Background System Maintenance (Admin Panel Always Accessible)',
-          allowAdminBypass: allowAdminBypass !== false,
-          requireManualConfirm: Boolean(fullSiteAdvisory),
-          fullSiteAdvisory: Boolean(fullSiteAdvisory),
-          lastSmtpDispatchAt: lastDispatchAt,
-          lastSmtpStatus: smtpStatusNote,
-          createdBy: actor,
-          updatedBy: actor,
-        })
-        .returning();
+      const inserted = await withPageSchemaRetry(() =>
+        db
+          .insert(maintenanceSchedules)
+          .values({
+            title,
+            message,
+            status,
+            mode,
+            timezone,
+            startAt: parsedStart,
+            endAt: parsedEnd,
+            estimatedCompletion: estimatedCompletion || (parsedEnd ? parsedEnd.toISOString() : 'TBD'),
+            affectedScope: affectedScope || 'Background System Maintenance (Admin Panel Always Accessible)',
+            allowAdminBypass: allowAdminBypass !== false,
+            requireManualConfirm: Boolean(fullSiteAdvisory),
+            fullSiteAdvisory: Boolean(fullSiteAdvisory),
+            lastSmtpDispatchAt: lastDispatchAt,
+            lastSmtpStatus: smtpStatusNote,
+            createdBy: actor,
+            updatedBy: actor,
+          })
+          .returning()
+      );
 
       await db.insert(publicationHistory).values({
         targetType: 'maintenance',
@@ -1282,7 +1339,7 @@ export function setupCmsPublishingRoutes(app: express.Express) {
 
       res.status(201).json({ success: true, schedule: inserted[0], smtpStatus: smtpStatusNote });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -1290,11 +1347,13 @@ export function setupCmsPublishingRoutes(app: express.Express) {
     try {
       const now = new Date();
       const actor = req.dbUser?.email || 'Admin';
-      const updated = await db
-        .update(maintenanceSchedules)
-        .set({ status: 'CANCELLED', fullSiteAdvisory: false, updatedBy: actor, updatedAt: now })
-        .where(or(eq(maintenanceSchedules.status, 'ACTIVE'), eq(maintenanceSchedules.status, 'EMERGENCY'), eq(maintenanceSchedules.status, 'SCHEDULED')))
-        .returning();
+      const updated = await withPageSchemaRetry(() =>
+        db
+          .update(maintenanceSchedules)
+          .set({ status: 'CANCELLED', fullSiteAdvisory: false, updatedBy: actor, updatedAt: now })
+          .where(or(eq(maintenanceSchedules.status, 'ACTIVE'), eq(maintenanceSchedules.status, 'EMERGENCY'), eq(maintenanceSchedules.status, 'SCHEDULED')))
+          .returning()
+      );
 
       await db.insert(publicationHistory).values({
         targetType: 'maintenance',
@@ -1309,7 +1368,7 @@ export function setupCmsPublishingRoutes(app: express.Express) {
 
       res.json({ success: true, disabledCount: updated.length });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -1320,31 +1379,36 @@ export function setupCmsPublishingRoutes(app: express.Express) {
       if (fullSiteAdvisory && manualConfirmPhrase !== 'CONFIRM_FULL_SITE_MAINTENANCE') {
         return res.status(400).json({ error: 'Full-site advisory requires typed confirmation: CONFIRM_FULL_SITE_MAINTENANCE' });
       }
-      const existing = await db.select().from(maintenanceSchedules).where(eq(maintenanceSchedules.id, id)).limit(1);
-      if (existing.length === 0) return res.status(404).json({ error: 'Schedule not found' });
 
-      const upd = await db
-        .update(maintenanceSchedules)
-        .set({
-          title: title ?? existing[0].title,
-          message: message ?? existing[0].message,
-          status: status ?? existing[0].status,
-          mode: mode ?? existing[0].mode,
-          timezone: timezone ?? existing[0].timezone,
-          startAt: startAt !== undefined ? (startAt ? new Date(startAt) : null) : existing[0].startAt,
-          endAt: endAt !== undefined ? (endAt ? new Date(endAt) : null) : existing[0].endAt,
-          estimatedCompletion: estimatedCompletion ?? existing[0].estimatedCompletion,
-          affectedScope: affectedScope ?? existing[0].affectedScope,
-          fullSiteAdvisory: fullSiteAdvisory !== undefined ? Boolean(fullSiteAdvisory) : existing[0].fullSiteAdvisory,
-          updatedBy: req.dbUser?.email || 'Admin',
-          updatedAt: new Date(),
-        })
-        .where(eq(maintenanceSchedules.id, id))
-        .returning();
+      const upd = await withPageSchemaRetry(async () => {
+        const existing = await db.select().from(maintenanceSchedules).where(eq(maintenanceSchedules.id, id)).limit(1);
+        if (existing.length === 0) return null;
 
-      res.json({ success: true, schedule: upd[0] });
+        const rows = await db
+          .update(maintenanceSchedules)
+          .set({
+            title: title ?? existing[0].title,
+            message: message ?? existing[0].message,
+            status: status ?? existing[0].status,
+            mode: mode ?? existing[0].mode,
+            timezone: timezone ?? existing[0].timezone,
+            startAt: startAt !== undefined ? (startAt ? new Date(startAt) : null) : existing[0].startAt,
+            endAt: endAt !== undefined ? (endAt ? new Date(endAt) : null) : existing[0].endAt,
+            estimatedCompletion: estimatedCompletion ?? existing[0].estimatedCompletion,
+            affectedScope: affectedScope ?? existing[0].affectedScope,
+            fullSiteAdvisory: fullSiteAdvisory !== undefined ? Boolean(fullSiteAdvisory) : existing[0].fullSiteAdvisory,
+            updatedBy: req.dbUser?.email || 'Admin',
+            updatedAt: new Date(),
+          })
+          .where(eq(maintenanceSchedules.id, id))
+          .returning();
+        return rows[0];
+      });
+
+      if (!upd) return res.status(404).json({ error: 'Schedule not found' });
+      res.json({ success: true, schedule: upd });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
@@ -1353,11 +1417,13 @@ export function setupCmsPublishingRoutes(app: express.Express) {
     try {
       await processDueCmsSchedules();
       const page = String(req.query.page || 'home').toLowerCase();
-      const rows = await db
-        .select()
-        .from(visitorAnnouncements)
-        .where(eq(visitorAnnouncements.active, true))
-        .orderBy(desc(visitorAnnouncements.priority), desc(visitorAnnouncements.createdAt));
+      const rows = await withPageSchemaRetry(() =>
+        db
+          .select()
+          .from(visitorAnnouncements)
+          .where(eq(visitorAnnouncements.active, true))
+          .orderBy(desc(visitorAnnouncements.priority), desc(visitorAnnouncements.createdAt))
+      );
 
       const filtered = rows.filter((a) => {
         if (a.displayLocation === 'site_wide_banner' || a.displayLocation === 'maintenance_notice') return true;
@@ -1379,19 +1445,20 @@ export function setupCmsPublishingRoutes(app: express.Express) {
   app.get('/api/cms/announcements', requireStaffOrAdmin, async (_req, res) => {
     try {
       await processDueCmsSchedules();
-      const rows = await db
-        .select()
-        .from(visitorAnnouncements)
-        .orderBy(desc(visitorAnnouncements.priority), desc(visitorAnnouncements.createdAt));
+      const rows = await withPageSchemaRetry(() =>
+        db
+          .select()
+          .from(visitorAnnouncements)
+          .orderBy(desc(visitorAnnouncements.priority), desc(visitorAnnouncements.createdAt))
+      );
       res.json({ success: true, announcements: rows });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.post('/api/cms/announcements', requireStaffOrAdmin, async (req: any, res) => {
     try {
-      await ensureCmsTables();
       const {
         title,
         message,
@@ -1426,27 +1493,29 @@ export function setupCmsPublishingRoutes(app: express.Express) {
         }
       }
 
-      const inserted = await db
-        .insert(visitorAnnouncements)
-        .values({
-          title,
-          message,
-          category,
-          priority: Number(priority) || 1,
-          displayLocation,
-          targetPages: Array.isArray(targetPages) ? targetPages : [],
-          ctaText,
-          ctaLink,
-          dismissible: dismissible !== false,
-          active: Boolean(active),
-          publishAt: publishAt && !isNaN(Date.parse(publishAt)) ? new Date(publishAt) : null,
-          expireAt: expireAt && !isNaN(Date.parse(expireAt)) ? new Date(expireAt) : null,
-          timezone,
-          notifySubscribersSmtp: Boolean(notifySubscribersSmtp),
-          lastSmtpStatus: smtpStatus,
-          createdBy: req.dbUser?.email || 'Admin',
-        })
-        .returning();
+      const inserted = await withPageSchemaRetry(() =>
+        db
+          .insert(visitorAnnouncements)
+          .values({
+            title,
+            message,
+            category,
+            priority: Number(priority) || 1,
+            displayLocation,
+            targetPages: Array.isArray(targetPages) ? targetPages : [],
+            ctaText,
+            ctaLink,
+            dismissible: dismissible !== false,
+            active: Boolean(active),
+            publishAt: publishAt && !isNaN(Date.parse(publishAt)) ? new Date(publishAt) : null,
+            expireAt: expireAt && !isNaN(Date.parse(expireAt)) ? new Date(expireAt) : null,
+            timezone,
+            notifySubscribersSmtp: Boolean(notifySubscribersSmtp),
+            lastSmtpStatus: smtpStatus,
+            createdBy: req.dbUser?.email || 'Admin',
+          })
+          .returning()
+      );
 
       await db.insert(cmsActivityLogs).values({
         module: 'ANNOUNCEMENTS',
@@ -1459,75 +1528,84 @@ export function setupCmsPublishingRoutes(app: express.Express) {
 
       res.status(201).json({ success: true, announcement: inserted[0], smtpStatus });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.put('/api/cms/announcements/:id', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
-      const existing = await db.select().from(visitorAnnouncements).where(eq(visitorAnnouncements.id, id)).limit(1);
-      if (existing.length === 0) return res.status(404).json({ error: 'Announcement not found' });
-
       const body = req.body || {};
-      const upd = await db
-        .update(visitorAnnouncements)
-        .set({
-          title: body.title ?? existing[0].title,
-          message: body.message ?? existing[0].message,
-          category: body.category ?? existing[0].category,
-          priority: body.priority !== undefined ? Number(body.priority) : existing[0].priority,
-          displayLocation: body.displayLocation ?? existing[0].displayLocation,
-          targetPages: Array.isArray(body.targetPages) ? body.targetPages : existing[0].targetPages,
-          ctaText: body.ctaText ?? existing[0].ctaText,
-          ctaLink: body.ctaLink ?? existing[0].ctaLink,
-          dismissible: body.dismissible !== undefined ? Boolean(body.dismissible) : existing[0].dismissible,
-          active: body.active !== undefined ? Boolean(body.active) : existing[0].active,
-          publishAt: body.publishAt !== undefined ? (body.publishAt ? new Date(body.publishAt) : null) : existing[0].publishAt,
-          expireAt: body.expireAt !== undefined ? (body.expireAt ? new Date(body.expireAt) : null) : existing[0].expireAt,
-          timezone: body.timezone ?? existing[0].timezone,
-          updatedAt: new Date(),
-        })
-        .where(eq(visitorAnnouncements.id, id))
-        .returning();
 
-      res.json({ success: true, announcement: upd[0] });
+      const upd = await withPageSchemaRetry(async () => {
+        const existing = await db.select().from(visitorAnnouncements).where(eq(visitorAnnouncements.id, id)).limit(1);
+        if (existing.length === 0) return null;
+
+        const rows = await db
+          .update(visitorAnnouncements)
+          .set({
+            title: body.title ?? existing[0].title,
+            message: body.message ?? existing[0].message,
+            category: body.category ?? existing[0].category,
+            priority: body.priority !== undefined ? Number(body.priority) : existing[0].priority,
+            displayLocation: body.displayLocation ?? existing[0].displayLocation,
+            targetPages: Array.isArray(body.targetPages) ? body.targetPages : existing[0].targetPages,
+            ctaText: body.ctaText ?? existing[0].ctaText,
+            ctaLink: body.ctaLink ?? existing[0].ctaLink,
+            dismissible: body.dismissible !== undefined ? Boolean(body.dismissible) : existing[0].dismissible,
+            active: body.active !== undefined ? Boolean(body.active) : existing[0].active,
+            publishAt: body.publishAt !== undefined ? (body.publishAt ? new Date(body.publishAt) : null) : existing[0].publishAt,
+            expireAt: body.expireAt !== undefined ? (body.expireAt ? new Date(body.expireAt) : null) : existing[0].expireAt,
+            timezone: body.timezone ?? existing[0].timezone,
+            updatedAt: new Date(),
+          })
+          .where(eq(visitorAnnouncements.id, id))
+          .returning();
+        return rows[0];
+      });
+
+      if (!upd) return res.status(404).json({ error: 'Announcement not found' });
+      res.json({ success: true, announcement: upd });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.delete('/api/cms/announcements/:id', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
-      const deleted = await db.delete(visitorAnnouncements).where(eq(visitorAnnouncements.id, id)).returning();
+      const deleted = await withPageSchemaRetry(() =>
+        db.delete(visitorAnnouncements).where(eq(visitorAnnouncements.id, id)).returning()
+      );
       if (deleted.length === 0) return res.status(404).json({ error: 'Announcement not found' });
       res.json({ success: true });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   // 11. Publishing Activity Logs & History
   app.get('/api/cms/activity-logs', requireStaffOrAdmin, async (req, res) => {
     try {
-      await ensureCmsTables();
       const limit = Math.min(250, Number(req.query.limit) || 100);
-      const logs = await db.select().from(cmsActivityLogs).orderBy(desc(cmsActivityLogs.timestamp)).limit(limit);
+      const logs = await withPageSchemaRetry(() =>
+        db.select().from(cmsActivityLogs).orderBy(desc(cmsActivityLogs.timestamp)).limit(limit)
+      );
       res.json({ success: true, logs });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 
   app.get('/api/cms/publication-history', requireStaffOrAdmin, async (req, res) => {
     try {
-      await ensureCmsTables();
       const limit = Math.min(250, Number(req.query.limit) || 100);
-      const history = await db.select().from(publicationHistory).orderBy(desc(publicationHistory.createdAt)).limit(limit);
+      const history = await withPageSchemaRetry(() =>
+        db.select().from(publicationHistory).orderBy(desc(publicationHistory.createdAt)).limit(limit)
+      );
       res.json({ success: true, history });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error, error?.status, error?.code);
     }
   });
 }

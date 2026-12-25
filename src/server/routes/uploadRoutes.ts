@@ -199,7 +199,7 @@ async function issueUploadTicket(opts: {
         body: {
           success: false,
           code: 'SERVERLESS_PROXY_LIMIT',
-          error: `File (${Math.round(Number(fileSize) / (1024 * 1024))} MB) exceeds the 4.2 MB Netlify serverless proxy cap. For larger Tier-3 files, upload directly through your MADECC-owned Node server / HTTPS storage node (storage-server/madecc-storage-server.ts) or route via Cloudinary / Supabase TUS.`,
+          error: `File (${Math.round(Number(fileSize) / (1024 * 1024))} MB) exceeds the 4.2 MB serverless proxy cap (Netlify/Vercel). For larger Tier-3 files, upload directly through your MADECC-owned Node server / HTTPS storage node (storage-server/madecc-storage-server.ts) or route via Cloudinary / Supabase TUS.`,
         },
       };
     }
@@ -1225,8 +1225,24 @@ export function setupUploadRoutes(app: express.Express) {
       let sha256Checksum: string | null = null;
       let storageNode: string | null = null;
 
-      // 3. Tertiary Persistent Fallback: Existing MADECC-Owned Media Library (enforces 200 GB quota + blocks ephemeral Netlify!)
+      // 3. Tertiary Persistent Fallback: ONLY when an explicit MADECC-owned HTTPS storage server or mounted volume is configured
+      const hasExplicitPersistentNode = Boolean(
+        String(process.env.MADECC_STORAGE_SERVER_URL || '').trim() ||
+        String(process.env.MADECC_MEDIA_STORAGE_DIR || '').trim()
+      );
       if (!uploadedToCloud) {
+        if (!hasExplicitPersistentNode) {
+          if (req.file?.path && fs.existsSync(req.file.path)) {
+            try { fs.unlinkSync(req.file.path); } catch {}
+          }
+          const reasons = fallbackChain.map((f) => `${f.provider}: ${f.reason}`).join('; ');
+          return res.status(502).json({
+            success: false,
+            code: 'CLOUD_UPLOAD_FAILED',
+            error: `Live cloud upload failed across Cloudinary and Supabase Storage (${reasons || 'no cloud provider succeeded'}). Verify CLOUDINARY_* and SUPABASE_* environment variables.`,
+            fallbackChain,
+          });
+        }
         const stored = await storeInMadeccLibrary({
           sourceFilePath: req.file.path,
           filename: req.file.originalname,
@@ -1394,13 +1410,17 @@ export function setupUploadRoutes(app: express.Express) {
         }
       }
 
-      if (!uploadedToCloud && isServerlessRuntime()) {
+      if (!uploadedToCloud) {
         if (fs.existsSync(req.file.path)) {
           try { fs.unlinkSync(req.file.path); } catch {}
         }
-        return res.status(502).json({
+        const anyCloudConfigured = isSupabaseConfigured() || Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) || Boolean(process.env.CLOUDINARY_URL);
+        return res.status(anyCloudConfigured ? 502 : 503).json({
           success: false,
-          error: 'Cloud upload failed in serverless runtime.',
+          code: anyCloudConfigured ? 'CLOUD_UPLOAD_FAILED' : 'CLOUD_STORAGE_NOT_CONFIGURED',
+          error: anyCloudConfigured
+            ? 'Live upload failed on Supabase Storage and Cloudinary. Please verify your live credentials and bucket permissions.'
+            : 'No live cloud storage provider is configured (SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY or CLOUDINARY_* required).',
         });
       }
 

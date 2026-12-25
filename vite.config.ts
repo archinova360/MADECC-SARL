@@ -221,6 +221,8 @@ export default defineConfig(() => {
             /^\/uploads\//,
             /^\/images\//,
             /^\/assets\//,
+            /^\/videos\//,
+            /^\/screenshots\//,
             /\.(?:png|jpe?g|webp|gif|svg|ico|avif|mp4|webm|mov|mp3|wav|pdf|docx?|xlsx?|pptx?|zip|gpg)$/i
           ],
           importScripts: ['/sw-extra.js'],
@@ -247,6 +249,24 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 15,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/api\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/(?:res\.cloudinary\.com|[^/]+\.(?:storage\.)?supabase\.co)\/.*/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'cloud-media-cache',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

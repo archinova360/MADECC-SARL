@@ -63,6 +63,7 @@ Visit `http://localhost:3000` in your browser.
 | [`DATABASE.md`](./DATABASE.md) | PostgreSQL + Drizzle ORM schema domains, migrations, safe seeding, and backup discipline |
 | [`ENVIRONMENT.md`](./ENVIRONMENT.md) | Full reference for server secrets, client `VITE_*` variables, SMTP, Storage, and Firebase settings |
 | [`MEDIA-MANAGEMENT.md`](./MEDIA-MANAGEMENT.md) | 200 GB MADECC storage architecture, supported file types, URL resolution, and health checks |
+| [`MEDIA-LOCATOR-GUIDE.md`](./MEDIA-LOCATOR-GUIDE.md) | Page-by-page VS Code guide showing where all images, videos, logos, and files are loaded across the app |
 | [`DEPLOYMENT.md`](./DEPLOYMENT.md) | Step-by-step **VS Code PowerShell GitHub push/update guide**, plus Netlify, Vercel, cPanel, and InfinityFree hosting |
 | [`SECURITY.md`](./SECURITY.md) | Authentication boundaries, CSRF, XSS/HTML sanitization, SSRF guards, password hashing, and production hardening |
 | [`TROUBLESHOOTING.md`](./TROUBLESHOOTING.md) | Diagnostics and fixes for port 3000, DB connections, OAuth domains, uploads, and deployment errors |

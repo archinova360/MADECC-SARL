@@ -1,6 +1,21 @@
 import { pool, db, getOrInitPool } from './index.ts';
 import { siteSettings } from './schema.ts';
 import { eq } from 'drizzle-orm';
+import { ROOT_MEDIA_CONFIG, resolvePreferredMediaUrl } from './rootMediaConfig.ts';
+
+const DEFAULT_ROOT_LOGO_URL = resolvePreferredMediaUrl(
+  [
+    ...ROOT_MEDIA_CONFIG.siteSettings.explicitLogoCandidates,
+    ...ROOT_MEDIA_CONFIG.siteSettings.defaultBrandLogoCandidates,
+  ],
+  '/logo.webp',
+  'image'
+);
+const DEFAULT_ROOT_FAVICON_URL = resolvePreferredMediaUrl(
+  ROOT_MEDIA_CONFIG.siteSettings.faviconCandidates,
+  '/favicon.ico',
+  'image'
+);
 
 export interface SiteSettingsData {
   id?: number;
@@ -74,8 +89,8 @@ export const CANONICAL_SITE_SETTINGS: Required<Omit<SiteSettingsData, 'id' | 'up
   pinterestUrl: 'https://pinterest.com/madeccgroup',
   shareHeadline: 'MADECC GROUP — Premier Construction & Engineering',
   shareDescription: 'Leading Cameroonian construction, civil engineering and project management firm.',
-  logoUrl: '/uploads/madecc-logo.png',
-  faviconUrl: '/favicon.ico',
+  logoUrl: DEFAULT_ROOT_LOGO_URL,
+  faviconUrl: DEFAULT_ROOT_FAVICON_URL,
   legalStatus: 'Individual establishment registration pending',
   rccmNumber: '',
   niuTaxId: 'P030217852934P',
@@ -136,20 +151,25 @@ export const CANONICAL_SITE_SETTINGS: Required<Omit<SiteSettingsData, 'id' | 'up
 };
 
 let tableEnsured = false;
+let siteSettingsEnsureInFlight: Promise<void> | null = null;
 
 /**
  * Ensures that the site_settings table exists with all required columns,
  * runs safe additive schema migrations, and guarantees the singleton row ID 1 is initialized.
  */
-export async function ensureSiteSettingsTable(): Promise<void> {
+export async function ensureSiteSettingsTable(force = false): Promise<void> {
+  if (tableEnsured && !force) return;
+  if (siteSettingsEnsureInFlight && !force) return siteSettingsEnsureInFlight;
+
   const activePool = pool || getOrInitPool();
   if (!activePool) {
     console.warn('[SITE_SETTINGS] No active database pool available to verify table.');
     return;
   }
 
-  try {
-    const client = await activePool.connect();
+  const run = async () => {
+    try {
+      const client = await activePool.connect();
     try {
       // 1. Create table if not present
       await client.query(`
@@ -250,7 +270,8 @@ export async function ensureSiteSettingsTable(): Promise<void> {
       }
 
       // 3. Ensure singleton record with ID = 1 exists
-      await client.query(`
+      await client.query(
+        `
         INSERT INTO site_settings (
           id, site_name, tagline, developer_name, phone, phone_secondary, phone_tertiary,
           emergency_phone, email, secondary_email, office_address_yaounde, office_address_douala,
@@ -288,8 +309,8 @@ export async function ensureSiteSettingsTable(): Promise<void> {
           'https://pinterest.com/madeccgroup',
           'MADECC GROUP — Premier Construction & Engineering',
           'Leading Cameroonian construction, civil engineering and project management firm.',
-          '/uploads/madecc-logo.png',
-          '/favicon.ico',
+          $1,
+          $2,
           'Individual establishment registration pending',
           '',
           'P030217852934P',
@@ -301,16 +322,27 @@ export async function ensureSiteSettingsTable(): Promise<void> {
           'Kasah Rodrick Reboya'
         )
         ON CONFLICT (id) DO NOTHING;
-      `);
+      `,
+        [DEFAULT_ROOT_LOGO_URL, DEFAULT_ROOT_FAVICON_URL]
+      );
 
       tableEnsured = true;
       console.log('✅ [DATABASE] site_settings table schema verified and initialized.');
     } finally {
       client.release();
     }
-  } catch (err: any) {
-    console.error('⚠️ [DATABASE ERROR] Failed verifying site_settings table:', err.message);
-  }
+    } catch (err: any) {
+      tableEnsured = false;
+      console.error('⚠️ [DATABASE ERROR] Failed verifying site_settings table:', err.message);
+      if (force) throw err;
+    }
+  };
+
+  siteSettingsEnsureInFlight = run().finally(() => {
+    siteSettingsEnsureInFlight = null;
+  });
+
+  return siteSettingsEnsureInFlight;
 }
 
 /**
@@ -394,7 +426,7 @@ export async function getSiteSettings(): Promise<SiteSettingsData> {
     }
   } catch (err: any) {
     console.warn('[SITE_SETTINGS] Query failed, attempting auto-repair:', err.message);
-    await ensureSiteSettingsTable();
+    await ensureSiteSettingsTable(true);
     const retryPool = pool || getOrInitPool();
     if (retryPool) {
       const retryResult = await retryPool.query('SELECT * FROM site_settings ORDER BY id ASC LIMIT 1;');
@@ -575,30 +607,17 @@ export async function upsertSiteSettings(
       return formatSiteSettingsRow(res.rows[0]);
     } catch (err: any) {
       console.warn('[SITE_SETTINGS] Raw upsert failed, retrying after table repair:', err.message);
-      await ensureSiteSettingsTable();
+      await ensureSiteSettingsTable(true);
       const retryPool = pool || getOrInitPool();
       const retryRes = retryPool ? await retryPool.query(query, values) : await activePool.query(query, values);
       return formatSiteSettingsRow(retryRes.rows[0]);
     }
   }
 
-  // Fallback to Drizzle if pool not directly available
-  const existing = await db.select().from(siteSettings).where(eq(siteSettings.id, 1)).limit(1);
-  if (existing.length > 0) {
-    const updated = await db.update(siteSettings)
-      .set({
-        ...merged,
-        updatedAt: new Date()
-      })
-      .where(eq(siteSettings.id, 1))
-      .returning();
-    return formatSiteSettingsRow(updated[0]);
-  } else {
-    const inserted = await db.insert(siteSettings).values({
-      id: 1,
-      ...merged,
-      updatedAt: new Date()
-    }).returning();
-    return formatSiteSettingsRow(inserted[0]);
-  }
+  const err: any = new Error(
+    'Neon PostgreSQL database is not configured in this environment (DATABASE_URL missing). Global site settings cannot be saved without a live database connection.'
+  );
+  err.status = 503;
+  err.code = 'DATABASE_NOT_CONFIGURED';
+  throw err;
 }

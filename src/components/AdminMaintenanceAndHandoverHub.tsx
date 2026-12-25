@@ -107,18 +107,11 @@ export const AdminMaintenanceAndHandoverHub: React.FC = () => {
       } else {
         setDispatchFeedback(data.error || 'Could not update maintenance status.');
       }
-    } catch {
-      // Fallback local toggle if offline
-      const updated = {
-        ...maintenance,
-        enabled: targetEnabledState,
-        lastTriggeredAt: new Date().toISOString()
-      };
-      setMaintenance(updated);
-      localStorage.setItem('madecc_maintenance_state', JSON.stringify(updated));
-      window.dispatchEvent(new Event('madecc-maintenance-updated'));
+    } catch (err: any) {
       setDispatchFeedback(
-        `Maintenance Notice ${targetEnabledState ? 'ACTIVATED' : 'DEACTIVATED'} locally & queued for SMTP user ${ADMIN_SMTP_USER_EMAIL}.`
+        err?.message
+          ? `Failed to update live maintenance status in Neon PostgreSQL: ${err.message}`
+          : 'Failed to reach the live server to update maintenance status. No changes were saved.'
       );
     } finally {
       setIsDispatching(false);

@@ -121,6 +121,46 @@ export async function ensureSustainabilityTables(force = false): Promise<void> {
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );
 
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'Sustainable Construction';
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS impact_summary TEXT;
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS image TEXT;
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS documents JSON;
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 1;
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT FALSE;
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS created_by TEXT;
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS updated_by TEXT;
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
+        ALTER TABLE sustainability_initiatives ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
+
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'Community Participation';
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS location TEXT DEFAULT '';
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS date_completed TEXT;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS impact_metrics_text TEXT;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS image TEXT;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS gallery JSON;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS documents JSON;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 1;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT FALSE;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS created_by TEXT;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS updated_by TEXT;
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
+        ALTER TABLE social_impact_projects ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
+
+        ALTER TABLE impact_metrics ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'Social Impact';
+        ALTER TABLE impact_metrics ADD COLUMN IF NOT EXISTS icon TEXT DEFAULT 'Users';
+        ALTER TABLE impact_metrics ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 1;
+        ALTER TABLE impact_metrics ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+        ALTER TABLE impact_metrics ADD COLUMN IF NOT EXISTS updated_by TEXT;
+        ALTER TABLE impact_metrics ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
+        ALTER TABLE impact_metrics ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
+
+        ALTER TABLE sustainability_revisions ADD COLUMN IF NOT EXISTS action TEXT DEFAULT 'PUBLISH';
+        ALTER TABLE sustainability_revisions ADD COLUMN IF NOT EXISTS change_summary TEXT;
+        ALTER TABLE sustainability_revisions ADD COLUMN IF NOT EXISTS created_by TEXT;
+        ALTER TABLE sustainability_revisions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
+
         CREATE INDEX IF NOT EXISTS idx_sustainability_revisions_created
           ON sustainability_revisions (created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_sustainability_revisions_version

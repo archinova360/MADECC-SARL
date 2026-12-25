@@ -8,7 +8,7 @@ import { pool, getOrInitPool } from '../../db/index.ts';
 import { ensureProDocStudioTables } from '../../db/ensureProDocStudioTables.ts';
 import { requireAuth, requireStaffOrAdmin, requireAdmin, AuthRequest } from '../../middleware/auth.ts';
 import { logAudit } from '../../lib/audit.ts';
-import { getCloudinary, getWritableUploadDir } from '../storageService.ts';
+import { getCloudinary, getSupabaseCredentials, getWritableUploadDir, isServerlessRuntime } from '../storageService.ts';
 import { sendEmail, buildBrandedHtmlTemplate } from '../mailService.ts';
 import { escapeHtml } from '../publishingContract.ts';
 
@@ -1201,11 +1201,12 @@ export function setupProDocStudioRoutes(app: express.Express) {
       let persistedPath = storagePath;
 
       // 1. Primary: Supabase Storage
-      if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      const supaCreds = getSupabaseCredentials();
+      if (supaCreds.url && supaCreds.serviceRoleKey) {
         try {
           const { createClient } = await import('@supabase/supabase-js');
-          const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-          const bucketName = process.env.SUPABASE_BUCKET || 'madecc-assets';
+          const supabase = createClient(supaCreds.url, supaCreds.serviceRoleKey);
+          const bucketName = supaCreds.bucket;
           const { error } = await supabase.storage
             .from(bucketName)
             .upload(storagePath, file.buffer, {
@@ -1265,8 +1266,16 @@ export function setupProDocStudioRoutes(app: express.Express) {
         }
       }
 
-      // 3. Container writable directory fallback when offline
+      // 3. Container writable directory fallback ONLY on persistent non-serverless hosts
       if (storageProvider === 'local') {
+        if (isServerlessRuntime()) {
+          return res.status(503).json({
+            success: false,
+            code: 'CLOUD_STORAGE_REQUIRED',
+            error:
+              'Document export could not be persisted because neither Supabase Storage nor Cloudinary succeeded on this serverless host. Check SUPABASE_* and CLOUDINARY_* environment variables.',
+          });
+        }
         const dir = path.join(getWritableUploadDir(), 'pro_documents');
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         const localFile = `${Date.now()}-${cleanName}`;

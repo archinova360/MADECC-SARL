@@ -6,6 +6,8 @@ import { requireAuth, requireAdmin, requireStaffOrAdmin } from '../../middleware
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { logAudit } from '../../lib/audit.ts';
 import { resolveSafePublicOrigin } from '../corsOrigins.ts';
+import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
+import { sendPublishError, withSchemaSelfHeal } from '../publishingContract.ts';
 import crypto from 'crypto';
 
 interface AntiBotChallengeRecord {
@@ -1033,7 +1035,10 @@ export function setupQuotesRoutes(app: express.Express) {
   // Public: Approved reviews only
   app.get('/api/reviews', async (req, res) => {
     try {
-      const approvedReviews = await db.select().from(reviews).where(eq(reviews.approved, true)).orderBy(desc(reviews.createdAt));
+      const approvedReviews = await withSchemaSelfHeal(
+        () => db.select().from(reviews).where(eq(reviews.approved, true)).orderBy(desc(reviews.createdAt)),
+        (force) => ensureCmsTables(force)
+      );
       res.json(approvedReviews);
     } catch (error: any) {
       console.warn('[DB Fallback] /api/reviews:', error.message || error);
@@ -1044,7 +1049,10 @@ export function setupQuotesRoutes(app: express.Express) {
   // Admin: All reviews
   app.get('/api/reviews/all', requireAdmin, async (req, res) => {
     try {
-      const allReviews = await db.select().from(reviews).orderBy(desc(reviews.createdAt));
+      const allReviews = await withSchemaSelfHeal(
+        () => db.select().from(reviews).orderBy(desc(reviews.createdAt)),
+        (force) => ensureCmsTables(force)
+      );
       res.json(allReviews);
     } catch (error: any) {
       console.warn('[DB Fallback] /api/reviews/all:', error.message || error);
@@ -1059,13 +1067,20 @@ export function setupQuotesRoutes(app: express.Express) {
       return res.status(400).json({ error: 'Missing review fields' });
     }
     try {
-      const result = await db.insert(reviews).values({
-        authorName,
-        rating: parseInt(rating),
-        text,
-        projectName,
-        approved: false, // approval flow gate
-      }).returning();
+      const result = await withSchemaSelfHeal(
+        () =>
+          db
+            .insert(reviews)
+            .values({
+              authorName,
+              rating: parseInt(rating),
+              text,
+              projectName,
+              approved: false, // approval flow gate
+            })
+            .returning(),
+        (force) => ensureCmsTables(force)
+      );
 
       // Send SMTP email notification to kreboya603@gmail.com
       const ratingStars = '*'.repeat(parseInt(rating)) + '*'.repeat(5 - parseInt(rating));
@@ -1091,7 +1106,7 @@ export function setupQuotesRoutes(app: express.Express) {
 
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -1100,29 +1115,37 @@ export function setupQuotesRoutes(app: express.Express) {
     const reviewId = parseInt(req.params.id);
     const { approved } = req.body;
     try {
-      const result = await db.update(reviews)
-        .set({ 
-          approved: approved === true, 
-          approvedAt: approved ? new Date() : null 
-        })
-        .where(eq(reviews.id, reviewId))
-        .returning();
+      const result = await withSchemaSelfHeal(
+        () =>
+          db
+            .update(reviews)
+            .set({
+              approved: approved === true,
+              approvedAt: approved ? new Date() : null,
+            })
+            .where(eq(reviews.id, reviewId))
+            .returning(),
+        (force) => ensureCmsTables(force)
+      );
 
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'APPROVE_REVIEW', `${approved ? 'Approved' : 'Unapproved'} review ID: ${reviewId}`);
+      await logAudit(req.dbUser.uid, req.dbUser.email, 'APPROVE_REVIEW', `${approved ? 'Approved' : 'Unapproved'} review ID: ${reviewId}`).catch(() => {});
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.delete('/api/reviews/:id', requireAdmin, async (req: any, res) => {
     const reviewId = parseInt(req.params.id);
     try {
-      const deleted = await db.delete(reviews).where(eq(reviews.id, reviewId)).returning();
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'DELETE_REVIEW', `Deleted review ID: ${reviewId}`);
+      const deleted = await withSchemaSelfHeal(
+        () => db.delete(reviews).where(eq(reviews.id, reviewId)).returning(),
+        (force) => ensureCmsTables(force)
+      );
+      await logAudit(req.dbUser.uid, req.dbUser.email, 'DELETE_REVIEW', `Deleted review ID: ${reviewId}`).catch(() => {});
       res.json(deleted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 

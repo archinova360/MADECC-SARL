@@ -11,9 +11,11 @@ import { requireAuth, requireAdmin, requireStaffOrAdmin, resolveOptionalStaffOrA
 import { logAudit } from '../../lib/audit.ts';
 import { deleteFileFromCloud, isSafeProjectPublicAssetUrl, isSafePublicHttpsMediaUrl, isVerifiedCloudAssetUrl } from '../storageService.ts';
 import { scanProjectMediaAssets, importProjectAssetToMediaLibrary } from '../projectMediaService.ts';
+import { syncRootMediaToDatabase } from '../rootMediaSyncService.ts';
+import { ROOT_MEDIA_CONFIG, resolvePreferredMediaUrl } from '../../db/rootMediaConfig.ts';
 import { seedDatabase } from '../../db/seed.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
-import { getSiteSettings, upsertSiteSettings } from '../../db/ensureSiteSettings.ts';
+import { getSiteSettings, upsertSiteSettings, ensureSiteSettingsTable } from '../../db/ensureSiteSettings.ts';
 import { ensureWebsiteDevelopmentServices } from '../../db/ensureWebServices.ts';
 import {
   getAllManagedPages,
@@ -29,7 +31,6 @@ import { ensureMediaStorageTables } from '../../db/ensureMediaStorageTables.ts';
 import { publicationHistory } from '../../db/schema.ts';
 import {
   hasActiveDatabase,
-  isRetryableSchemaOrConnError,
   normalizeJsonField,
   normalizeStringArray,
   parseOptionalTimestamp,
@@ -37,31 +38,22 @@ import {
   parseSafeInt,
   sendPublishError,
   sendPublishSuccess,
+  withSchemaSelfHeal,
 } from '../publishingContract.ts';
 import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
 
 async function withMediaSchemaSelfHeal<T>(operation: () => T): Promise<Awaited<T>> {
-  await Promise.all([
-    ensureCmsTables().catch(() => {}),
-    ensureMediaStorageTables().catch(() => {}),
-  ]);
-  try {
-    return await operation();
-  } catch (err: any) {
-    const check = isRetryableSchemaOrConnError(err);
-    if (!check.retryable) throw err;
-    console.warn(
-      `[CMS_SCHEMA_SELF_HEAL] Retrying after ${check.pgCode || 'transient'} error:`,
-      err?.cause?.message || err?.message
-    );
-    if (check.isSchemaError) {
-      await ensureCmsTables(true).catch(() => {});
-      await ensureMediaStorageTables(true).catch(() => {});
-    } else {
-      await new Promise((r) => setTimeout(r, 350));
+  return withSchemaSelfHeal(
+    () => Promise.resolve(operation()),
+    async (force) => {
+      await Promise.all([
+        ensureCmsTables(force),
+        ensureMediaStorageTables(force),
+        ensureWebsiteDevelopmentServices(force),
+        ensureSiteSettingsTable(force),
+      ]);
     }
-    return await operation();
-  }
+  );
 }
 
   async function ensureFaqDefaults() {
@@ -115,24 +107,48 @@ async function withMediaSchemaSelfHeal<T>(operation: () => T): Promise<Awaited<T
           {
             title: 'Premier Infrastructure & Civil Engineering in Central Africa',
             subtitle: 'Engineering durable commercial towers, road networks, and state-of-the-art industrial facilities built to international safety and Eurocode standards.',
-            imageUrl: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1920&q=85',
-            videoUrl: 'https://vjs.zencdn.net/v/oceans.mp4',
+            imageUrl: resolvePreferredMediaUrl(
+              ROOT_MEDIA_CONFIG.heroBannersByOrder[1].image,
+              'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1920&q=85',
+              'image'
+            ),
+            videoUrl: resolvePreferredMediaUrl(
+              ROOT_MEDIA_CONFIG.heroBannersByOrder[1].video,
+              'https://vjs.zencdn.net/v/oceans.mp4',
+              'video'
+            ),
             displayOrder: 1,
             active: true
           },
           {
             title: 'Precision Structural Concrete & Modern Architecture',
             subtitle: 'Turnkey residential and commercial high-rises engineered with certified soil testing and rigorous quality compliance.',
-            imageUrl: 'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1920&q=85',
-            videoUrl: 'https://cdn.jsdelivr.net/npm/video-media-samples@1.0.0/big-buck-bunny-480p-30sec.mp4',
+            imageUrl: resolvePreferredMediaUrl(
+              ROOT_MEDIA_CONFIG.heroBannersByOrder[2].image,
+              'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1920&q=85',
+              'image'
+            ),
+            videoUrl: resolvePreferredMediaUrl(
+              ROOT_MEDIA_CONFIG.heroBannersByOrder[2].video,
+              'https://cdn.jsdelivr.net/npm/video-media-samples@1.0.0/big-buck-bunny-480p-30sec.mp4',
+              'video'
+            ),
             displayOrder: 2,
             active: true
           },
           {
             title: 'Highways, Bridges & Heavy Earthworks',
             subtitle: 'Rapid mobilization and precision execution across Cameroon road corridors and logistics hubs.',
-            imageUrl: 'https://images.unsplash.com/photo-1578575437130-527eed3abbec?auto=format&fit=crop&w=1920&q=85',
-            videoUrl: 'https://vjs.zencdn.net/v/oceans.mp4',
+            imageUrl: resolvePreferredMediaUrl(
+              ROOT_MEDIA_CONFIG.heroBannersByOrder[3].image,
+              'https://images.unsplash.com/photo-1578575437130-527eed3abbec?auto=format&fit=crop&w=1920&q=85',
+              'image'
+            ),
+            videoUrl: resolvePreferredMediaUrl(
+              ROOT_MEDIA_CONFIG.heroBannersByOrder[3].video,
+              'https://vjs.zencdn.net/v/oceans.mp4',
+              'video'
+            ),
             displayOrder: 3,
             active: true
           }
@@ -165,11 +181,13 @@ export function setupCmsRoutes(app: express.Express) {
     const { name, slug } = req.body;
     if (!name || !slug) return res.status(400).json({ error: 'Missing name or slug' });
     try {
-      const result = await db.insert(categories).values({ name, slug }).returning();
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'CREATE_CATEGORY', `Created category ${name}`);
+      const result = await withMediaSchemaSelfHeal(() =>
+        db.insert(categories).values({ name, slug }).returning()
+      );
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'CREATE_CATEGORY', `Created category ${name}`).catch(() => {});
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -179,17 +197,16 @@ export function setupCmsRoutes(app: express.Express) {
   // ==========================================
   app.get('/api/services', async (req: any, res) => {
     try {
-      await ensureWebsiteDevelopmentServices();
       const { admin } = req.query;
       const staffUser = admin === 'true' ? await resolveOptionalStaffOrAdmin(req) : null;
-      const allServices = await db.select().from(services);
+      const allServices = await withMediaSchemaSelfHeal(() => db.select().from(services));
 
       if (!staffUser) {
         return res.json(allServices.filter((s) => s.status === 'PUBLISHED'));
       }
       res.json(allServices);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -198,14 +215,14 @@ export function setupCmsRoutes(app: express.Express) {
       const param = req.params.idOrSlug;
       const isNum = !isNaN(Number(param));
 
-      let record;
-      if (isNum) {
-        const records = await db.select().from(services).where(eq(services.id, Number(param)));
-        record = records[0];
-      } else {
+      const record = await withMediaSchemaSelfHeal(async () => {
+        if (isNum) {
+          const records = await db.select().from(services).where(eq(services.id, Number(param)));
+          return records[0];
+        }
         const records = await db.select().from(services).where(eq(services.slug, param));
-        record = records[0];
-      }
+        return records[0];
+      });
 
       if (!record) {
         return res.status(404).json({ error: 'Service record not found.' });
@@ -218,7 +235,7 @@ export function setupCmsRoutes(app: express.Express) {
       }
       res.json(record);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -235,44 +252,46 @@ export function setupCmsRoutes(app: express.Express) {
       const safeStatus = ['DRAFT', 'PUBLISHED', 'UNPUBLISHED', 'ARCHIVED'].includes(String(b.status || '').toUpperCase())
         ? String(b.status).toUpperCase()
         : 'DRAFT';
-      const result = await db.insert(services).values({
-        slug: (b.slug ? String(b.slug) : cleanName).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `service-${Date.now()}`,
-        name: cleanName,
-        serviceCode: b.serviceCode || `MD-SRV-${Date.now()}`,
-        shortDescription: b.shortDescription || b.description || '',
-        description: b.description || b.shortDescription || cleanName,
-        fullDescription: b.fullDescription || '',
-        category: b.category || 'Construction & Execution',
-        status: safeStatus,
-        featured: Boolean(b.featured),
-        displayOrder: parseSafeInt(b.displayOrder, 1) ?? 1,
-        priceRange: b.priceRange || null,
-        icon: b.icon || 'Building2',
-        coverImage: b.coverImage || null,
-        gallery: normalizeJsonField(b.gallery, []),
-        supportingDocuments: normalizeJsonField(b.supportingDocuments, []),
-        seoTitle: b.seoTitle || null,
-        metaDescription: b.metaDescription || null,
-        keywords: b.keywords || null,
-        canonicalSlug: b.canonicalSlug || null,
-        socialTitle: b.socialTitle || null,
-        socialDescription: b.socialDescription || null,
-        socialImage: b.socialImage || null,
-        overview: b.overview || null,
-        whatWeDeliver: normalizeJsonField(b.whatWeDeliver, []),
-        deliverables: normalizeJsonField(b.deliverables, []),
-        processSteps: normalizeJsonField(b.processSteps, []),
-        typicalProjects: normalizeJsonField(b.typicalProjects, []),
-        industriesServed: normalizeJsonField(b.industriesServed, []),
-        faqs: normalizeJsonField(b.faqs, []),
-        relatedProjects: normalizeJsonField(b.relatedProjects, []),
-        relatedInsights: normalizeJsonField(b.relatedInsights, []),
-        sections: normalizeJsonField(b.sections, []),
-        ctaText: b.ctaText || 'Request a Quote',
-        ctaDestination: b.ctaDestination || 'request-a-quote',
-        details: b.details !== undefined && b.details !== null ? normalizeJsonField(b.details, null) : null,
-        updatedAt: new Date()
-      }).returning();
+      const result = await withMediaSchemaSelfHeal(() =>
+        db.insert(services).values({
+          slug: (b.slug ? String(b.slug) : cleanName).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `service-${Date.now()}`,
+          name: cleanName,
+          serviceCode: b.serviceCode || `MD-SRV-${Date.now()}`,
+          shortDescription: b.shortDescription || b.description || '',
+          description: b.description || b.shortDescription || cleanName,
+          fullDescription: b.fullDescription || '',
+          category: b.category || 'Construction & Execution',
+          status: safeStatus,
+          featured: Boolean(b.featured),
+          displayOrder: parseSafeInt(b.displayOrder, 1) ?? 1,
+          priceRange: b.priceRange || null,
+          icon: b.icon || 'Building2',
+          coverImage: b.coverImage || null,
+          gallery: normalizeJsonField(b.gallery, []),
+          supportingDocuments: normalizeJsonField(b.supportingDocuments, []),
+          seoTitle: b.seoTitle || null,
+          metaDescription: b.metaDescription || null,
+          keywords: b.keywords || null,
+          canonicalSlug: b.canonicalSlug || null,
+          socialTitle: b.socialTitle || null,
+          socialDescription: b.socialDescription || null,
+          socialImage: b.socialImage || null,
+          overview: b.overview || null,
+          whatWeDeliver: normalizeJsonField(b.whatWeDeliver, []),
+          deliverables: normalizeJsonField(b.deliverables, []),
+          processSteps: normalizeJsonField(b.processSteps, []),
+          typicalProjects: normalizeJsonField(b.typicalProjects, []),
+          industriesServed: normalizeJsonField(b.industriesServed, []),
+          faqs: normalizeJsonField(b.faqs, []),
+          relatedProjects: normalizeJsonField(b.relatedProjects, []),
+          relatedInsights: normalizeJsonField(b.relatedInsights, []),
+          sections: normalizeJsonField(b.sections, []),
+          ctaText: b.ctaText || 'Request a Quote',
+          ctaDestination: b.ctaDestination || 'request-a-quote',
+          details: b.details !== undefined && b.details !== null ? normalizeJsonField(b.details, null) : null,
+          updatedAt: new Date()
+        }).returning()
+      );
 
       await recordPublishingOperation({
         moduleType: 'service',
@@ -282,8 +301,8 @@ export function setupCmsRoutes(app: express.Express) {
         action: safeStatus === 'PUBLISHED' ? 'PUBLISH' : 'SAVE_DRAFT',
         status: safeStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : safeStatus,
         performedBy: req.dbUser?.email || 'Admin',
-      });
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'CREATE_SERVICE', `Created service ${cleanName}`);
+      }).catch(() => {});
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'CREATE_SERVICE', `Created service ${cleanName}`).catch(() => {});
       res.status(201).json(result[0]);
     } catch (error: any) {
       return sendPublishError(res, error);
@@ -337,10 +356,12 @@ export function setupCmsRoutes(app: express.Express) {
       if (b.ctaDestination !== undefined) updateSet.ctaDestination = b.ctaDestination;
       if (b.details !== undefined) updateSet.details = b.details === null ? null : normalizeJsonField(b.details, null);
 
-      const result = await db.update(services)
-        .set(updateSet)
-        .where(eq(services.id, serviceId))
-        .returning();
+      const result = await withMediaSchemaSelfHeal(() =>
+        db.update(services)
+          .set(updateSet)
+          .where(eq(services.id, serviceId))
+          .returning()
+      );
       if (result.length === 0) return sendPublishError(res, 'Service not found.', 404, 'NOT_FOUND');
 
       await recordPublishingOperation({
@@ -351,8 +372,8 @@ export function setupCmsRoutes(app: express.Express) {
         action: result[0].status === 'PUBLISHED' ? 'UPDATE_PUBLISHED' : 'SAVE_DRAFT',
         status: result[0].status === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : result[0].status,
         performedBy: req.dbUser?.email || 'Admin',
-      });
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_SERVICE', `Updated service ${result[0].name} (ID: ${serviceId})`);
+      }).catch(() => {});
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'UPDATE_SERVICE', `Updated service ${result[0].name} (ID: ${serviceId})`).catch(() => {});
       res.json(result[0]);
     } catch (error: any) {
       return sendPublishError(res, error);
@@ -362,11 +383,13 @@ export function setupCmsRoutes(app: express.Express) {
   app.delete('/api/services/:id', requireStaffOrAdmin, async (req: any, res) => {
     const serviceId = parseInt(req.params.id);
     try {
-      const deleted = await db.delete(services).where(eq(services.id, serviceId)).returning();
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'DELETE_SERVICE', `Deleted service ID: ${serviceId}`);
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(services).where(eq(services.id, serviceId)).returning()
+      );
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'DELETE_SERVICE', `Deleted service ID: ${serviceId}`).catch(() => {});
       res.json(deleted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -377,40 +400,44 @@ export function setupCmsRoutes(app: express.Express) {
   app.get('/api/projects', async (req: any, res) => {
     const { categoryId, admin } = req.query;
     try {
-      await ensureCmsTables();
       const staffUser = admin === 'true' ? await resolveOptionalStaffOrAdmin(req) : null;
-      let rows = categoryId
-        ? await db.select().from(projects).where(eq(projects.categoryId, parseInt(categoryId as string))).orderBy(desc(projects.createdAt))
-        : await db.select().from(projects).orderBy(desc(projects.createdAt));
+      let rows = await withMediaSchemaSelfHeal(() =>
+        categoryId
+          ? db.select().from(projects).where(eq(projects.categoryId, parseInt(categoryId as string))).orderBy(desc(projects.createdAt))
+          : db.select().from(projects).orderBy(desc(projects.createdAt))
+      );
 
       if (!staffUser) {
         rows = rows.filter((p: any) => !p.publishStatus || p.publishStatus === 'PUBLISHED');
       }
       res.json(rows);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.get('/api/projects/:id', async (req: any, res) => {
     const projId = parseInt(req.params.id);
     try {
-      await ensureCmsTables();
-      const proj = await db.select().from(projects).where(eq(projects.id, projId)).limit(1);
+      const proj = await withMediaSchemaSelfHeal(() =>
+        db.select().from(projects).where(eq(projects.id, projId)).limit(1)
+      );
       if (proj.length === 0) return res.status(404).json({ error: 'Project not found' });
       if (proj[0].publishStatus && proj[0].publishStatus !== 'PUBLISHED') {
         const staffUser = await resolveOptionalStaffOrAdmin(req);
         if (!staffUser) return res.status(404).json({ error: 'Project not found' });
       }
 
-      const progressList = await db.select().from(projectProgress).where(eq(projectProgress.projectId, projId)).orderBy(projectProgress.id);
+      const progressList = await withMediaSchemaSelfHeal(() =>
+        db.select().from(projectProgress).where(eq(projectProgress.projectId, projId)).orderBy(projectProgress.id)
+      );
       
       res.json({
         ...proj[0],
         progress: progressList,
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -418,7 +445,6 @@ export function setupCmsRoutes(app: express.Express) {
     if (!hasActiveDatabase()) {
       return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
     }
-    await ensureCmsTables();
     const { title, description, budget, location, startDate, endDate, status, publishStatus, categoryId, image, imageAlt, galleryImages, videoUrl } = req.body || {};
     if (!title || !description || !location) {
       return sendPublishError(res, 'Missing required project fields (title, description, location)', 400, 'MISSING_REQUIRED_FIELD');
@@ -431,26 +457,30 @@ export function setupCmsRoutes(app: express.Express) {
     const rawBudget = budget !== undefined && budget !== null ? String(budget).replace(/[^0-9.]/g, '') : '';
     const cleanBudget = rawBudget && !Number.isNaN(Number(rawBudget)) ? rawBudget : null;
     try {
-      const result = await db.insert(projects).values({
-        title: String(title).trim(),
-        description: String(description),
-        budget: cleanBudget,
-        location: String(location).trim(),
-        startDate: parseOptionalTimestamp(startDate),
-        endDate: parseOptionalTimestamp(endDate),
-        status: status || 'planning',
-        publishStatus: safePublishStatus,
-        categoryId: parseSafeInt(categoryId, null),
-        image: finalImage,
-        imageAlt: imageAlt ? String(imageAlt).trim() : null,
-        galleryImages: cleanGallery,
-        videoUrl: videoUrl || null,
-      }).returning();
+      const result = await withMediaSchemaSelfHeal(async () => {
+        const inserted = await db.insert(projects).values({
+          title: String(title).trim(),
+          description: String(description),
+          budget: cleanBudget,
+          location: String(location).trim(),
+          startDate: parseOptionalTimestamp(startDate),
+          endDate: parseOptionalTimestamp(endDate),
+          status: status || 'planning',
+          publishStatus: safePublishStatus,
+          categoryId: parseSafeInt(categoryId, null),
+          image: finalImage,
+          imageAlt: imageAlt ? String(imageAlt).trim() : null,
+          galleryImages: cleanGallery,
+          videoUrl: videoUrl || null,
+        }).returning();
 
-      await db.insert(projectProgress).values([
-        { projectId: result[0].id, milestoneName: 'Initial Consultation', percentage: 100, status: 'completed', description: 'Met with client to outline project blueprints and scope.' },
-        { projectId: result[0].id, milestoneName: 'Site Planning & Surveying', percentage: 0, status: 'pending', description: 'Obtaining council permits and running soil resilience testing.' }
-      ]);
+        await db.insert(projectProgress).values([
+          { projectId: inserted[0].id, milestoneName: 'Initial Consultation', percentage: 100, status: 'completed', description: 'Met with client to outline project blueprints and scope.' },
+          { projectId: inserted[0].id, milestoneName: 'Site Planning & Surveying', percentage: 0, status: 'pending', description: 'Obtaining council permits and running soil resilience testing.' }
+        ]).catch(() => {});
+
+        return inserted;
+      });
 
       await recordPublishingOperation({
         moduleType: 'project',
@@ -459,8 +489,8 @@ export function setupCmsRoutes(app: express.Express) {
         action: safePublishStatus === 'PUBLISHED' ? 'PUBLISH' : 'SAVE_DRAFT',
         status: safePublishStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : safePublishStatus,
         performedBy: req.dbUser?.email || 'Admin',
-      });
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'CREATE_PROJECT', `Created project: ${title} (${safePublishStatus})`);
+      }).catch(() => {});
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'CREATE_PROJECT', `Created project: ${title} (${safePublishStatus})`).catch(() => {});
       res.json(result[0]);
     } catch (error: any) {
       return sendPublishError(res, error);
@@ -473,71 +503,76 @@ export function setupCmsRoutes(app: express.Express) {
     if (!hasActiveDatabase()) {
       return sendPublishError(res, 'DATABASE_URL is not configured in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
     }
-    await ensureCmsTables();
     const { title, description, budget, location, startDate, endDate, status, publishStatus, categoryId, image, imageAlt, galleryImages, videoUrl } = req.body || {};
     try {
-      const existing = await db.select().from(projects).where(eq(projects.id, projId)).limit(1);
-      if (existing.length === 0) return sendPublishError(res, 'Project not found', 404, 'NOT_FOUND');
-      const prev = existing[0];
+      const outcome = await withMediaSchemaSelfHeal(async () => {
+        const existing = await db.select().from(projects).where(eq(projects.id, projId)).limit(1);
+        if (existing.length === 0) return { notFound: true as const };
+        const prev = existing[0];
 
-      const finalImage = (image && String(image).trim()) ? String(image).trim() : prev.image;
-      if (finalImage && finalImage !== prev.image) {
-        await deleteFileFromCloud(prev.image);
-      }
-      if (videoUrl !== undefined && videoUrl !== prev.videoUrl) {
-        await deleteFileFromCloud(prev.videoUrl);
-      }
-
-      const cleanGallery = galleryImages !== undefined
-        ? normalizeStringArray(galleryImages)
-        : prev.galleryImages || [];
-
-      const safePublishStatus = publishStatus !== undefined
-        ? (['DRAFT', 'PUBLISHED', 'UNPUBLISHED', 'ARCHIVED'].includes(String(publishStatus).toUpperCase())
-          ? String(publishStatus).toUpperCase()
-          : prev.publishStatus || 'PUBLISHED')
-        : prev.publishStatus || 'PUBLISHED';
-
-      let cleanBudget = prev.budget;
-      if (budget !== undefined) {
-        if (budget === null || budget === '') {
-          cleanBudget = null;
-        } else {
-          const parsedB = String(budget).replace(/[^0-9.]/g, '');
-          cleanBudget = parsedB && !Number.isNaN(Number(parsedB)) ? parsedB : prev.budget;
+        const finalImage = (image && String(image).trim()) ? String(image).trim() : prev.image;
+        if (finalImage && finalImage !== prev.image) {
+          await deleteFileFromCloud(prev.image).catch(() => {});
         }
-      }
+        if (videoUrl !== undefined && videoUrl !== prev.videoUrl) {
+          await deleteFileFromCloud(prev.videoUrl).catch(() => {});
+        }
 
-      const result = await db.update(projects)
-        .set({
-          title: title !== undefined ? title : prev.title,
-          description: description !== undefined ? description : prev.description,
-          budget: cleanBudget,
-          location: location !== undefined ? location : prev.location,
-          startDate: startDate !== undefined ? parseOptionalTimestamp(startDate) : prev.startDate,
-          endDate: endDate !== undefined ? parseOptionalTimestamp(endDate) : prev.endDate,
-          status: status !== undefined ? status : prev.status,
-          publishStatus: safePublishStatus,
-          categoryId: categoryId !== undefined ? parseSafeInt(categoryId, null) : prev.categoryId,
-          image: finalImage,
-          imageAlt: imageAlt !== undefined ? (imageAlt ? String(imageAlt).trim() : null) : prev.imageAlt,
-          galleryImages: cleanGallery,
-          videoUrl: videoUrl !== undefined ? (videoUrl || null) : prev.videoUrl,
-        })
-        .where(eq(projects.id, projId))
-        .returning();
+        const cleanGallery = galleryImages !== undefined
+          ? normalizeStringArray(galleryImages)
+          : prev.galleryImages || [];
+
+        const safePublishStatus = publishStatus !== undefined
+          ? (['DRAFT', 'PUBLISHED', 'UNPUBLISHED', 'ARCHIVED'].includes(String(publishStatus).toUpperCase())
+            ? String(publishStatus).toUpperCase()
+            : prev.publishStatus || 'PUBLISHED')
+          : prev.publishStatus || 'PUBLISHED';
+
+        let cleanBudget = prev.budget;
+        if (budget !== undefined) {
+          if (budget === null || budget === '') {
+            cleanBudget = null;
+          } else {
+            const parsedB = String(budget).replace(/[^0-9.]/g, '');
+            cleanBudget = parsedB && !Number.isNaN(Number(parsedB)) ? parsedB : prev.budget;
+          }
+        }
+
+        const updated = await db.update(projects)
+          .set({
+            title: title !== undefined ? title : prev.title,
+            description: description !== undefined ? description : prev.description,
+            budget: cleanBudget,
+            location: location !== undefined ? location : prev.location,
+            startDate: startDate !== undefined ? parseOptionalTimestamp(startDate) : prev.startDate,
+            endDate: endDate !== undefined ? parseOptionalTimestamp(endDate) : prev.endDate,
+            status: status !== undefined ? status : prev.status,
+            publishStatus: safePublishStatus,
+            categoryId: categoryId !== undefined ? parseSafeInt(categoryId, null) : prev.categoryId,
+            image: finalImage,
+            imageAlt: imageAlt !== undefined ? (imageAlt ? String(imageAlt).trim() : null) : prev.imageAlt,
+            galleryImages: cleanGallery,
+            videoUrl: videoUrl !== undefined ? (videoUrl || null) : prev.videoUrl,
+          })
+          .where(eq(projects.id, projId))
+          .returning();
+
+        return { notFound: false as const, prev, updated: updated[0], safePublishStatus };
+      });
+
+      if (outcome.notFound) return sendPublishError(res, 'Project not found', 404, 'NOT_FOUND');
 
       await recordPublishingOperation({
         moduleType: 'project',
         entityId: projId,
-        entityTitle: result[0]?.title || prev.title,
-        action: safePublishStatus === 'PUBLISHED' ? 'UPDATE_PUBLISHED' : 'SAVE_DRAFT',
-        status: safePublishStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : safePublishStatus,
-        fromStatus: prev.publishStatus || 'PUBLISHED',
+        entityTitle: outcome.updated?.title || outcome.prev.title,
+        action: outcome.safePublishStatus === 'PUBLISHED' ? 'UPDATE_PUBLISHED' : 'SAVE_DRAFT',
+        status: outcome.safePublishStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : outcome.safePublishStatus,
+        fromStatus: outcome.prev.publishStatus || 'PUBLISHED',
         performedBy: req.dbUser?.email || 'Admin',
-      });
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_PROJECT', `Updated project: ${result[0]?.title || title} (ID: ${projId}, ${safePublishStatus})`);
-      res.json(result[0]);
+      }).catch(() => {});
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'UPDATE_PROJECT', `Updated project: ${outcome.updated?.title || title} (ID: ${projId}, ${outcome.safePublishStatus})`).catch(() => {});
+      res.json(outcome.updated);
     } catch (error: any) {
       return sendPublishError(res, error);
     }
@@ -546,15 +581,17 @@ export function setupCmsRoutes(app: express.Express) {
   app.delete('/api/projects/:id', requireStaffOrAdmin, async (req: any, res) => {
     const projId = parseInt(req.params.id);
     try {
-      const deleted = await db.delete(projects).where(eq(projects.id, projId)).returning();
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(projects).where(eq(projects.id, projId)).returning()
+      );
       if (deleted.length > 0) {
-        await deleteFileFromCloud(deleted[0].image);
-        await deleteFileFromCloud(deleted[0].videoUrl);
+        await deleteFileFromCloud(deleted[0].image).catch(() => {});
+        await deleteFileFromCloud(deleted[0].videoUrl).catch(() => {});
       }
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'DELETE_PROJECT', `Deleted project ID: ${projId}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'DELETE_PROJECT', `Deleted project ID: ${projId}`).catch(() => {});
       res.json(deleted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -565,18 +602,20 @@ export function setupCmsRoutes(app: express.Express) {
     if (!milestoneName || !description) return res.status(400).json({ error: 'Missing milestone fields' });
 
     try {
-      const result = await db.insert(projectProgress).values({
-        projectId: projId,
-        milestoneName,
-        percentage: percentage ? parseInt(percentage) : 0,
-        description,
-        status: status || 'pending',
-      }).returning();
+      const result = await withMediaSchemaSelfHeal(() =>
+        db.insert(projectProgress).values({
+          projectId: projId,
+          milestoneName,
+          percentage: percentage ? parseInt(percentage) : 0,
+          description,
+          status: status || 'pending',
+        }).returning()
+      );
 
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'ADD_MILESTONE', `Added milestone ${milestoneName} to project ID: ${projId}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'ADD_MILESTONE', `Added milestone ${milestoneName} to project ID: ${projId}`).catch(() => {});
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -584,31 +623,35 @@ export function setupCmsRoutes(app: express.Express) {
     const progId = parseInt(req.params.progressId);
     const { milestoneName, percentage, description, status } = req.body;
     try {
-      const result = await db.update(projectProgress)
-        .set({
-          milestoneName,
-          percentage: percentage !== undefined ? parseInt(percentage) : undefined,
-          description,
-          status,
-        })
-        .where(eq(projectProgress.id, progId))
-        .returning();
+      const result = await withMediaSchemaSelfHeal(() =>
+        db.update(projectProgress)
+          .set({
+            milestoneName,
+            percentage: percentage !== undefined ? parseInt(percentage) : undefined,
+            description,
+            status,
+          })
+          .where(eq(projectProgress.id, progId))
+          .returning()
+      );
 
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_MILESTONE', `Updated milestone ID: ${progId}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'UPDATE_MILESTONE', `Updated milestone ID: ${progId}`).catch(() => {});
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.delete('/api/projects/progress/:progressId', requireStaffOrAdmin, async (req: any, res) => {
     const progId = parseInt(req.params.progressId);
     try {
-      const deleted = await db.delete(projectProgress).where(eq(projectProgress.id, progId)).returning();
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'DELETE_MILESTONE', `Deleted milestone ID: ${progId}`);
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(projectProgress).where(eq(projectProgress.id, progId)).returning()
+      );
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'DELETE_MILESTONE', `Deleted milestone ID: ${progId}`).catch(() => {});
       res.json(deleted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -618,9 +661,10 @@ export function setupCmsRoutes(app: express.Express) {
   // ==========================================
   app.get('/api/blogs', async (req: any, res) => {
     try {
-      await ensureCmsTables();
       const staffUser = req.query.admin === 'true' ? await resolveOptionalStaffOrAdmin(req) : null;
-      let posts = await db.select().from(blogPosts).orderBy(desc(blogPosts.publishedAt));
+      let posts = await withMediaSchemaSelfHeal(() =>
+        db.select().from(blogPosts).orderBy(desc(blogPosts.publishedAt))
+      );
       if (!staffUser) {
         posts = posts.filter((p: any) => !p.status || p.status === 'PUBLISHED');
       }
@@ -634,8 +678,9 @@ export function setupCmsRoutes(app: express.Express) {
   app.get('/api/blogs/:id', async (req: any, res) => {
     const blogId = parseInt(req.params.id);
     try {
-      await ensureCmsTables();
-      const post = await db.select().from(blogPosts).where(eq(blogPosts.id, blogId)).limit(1);
+      const post = await withMediaSchemaSelfHeal(() =>
+        db.select().from(blogPosts).where(eq(blogPosts.id, blogId)).limit(1)
+      );
       if (post.length === 0) return res.status(404).json({ error: 'Blog post not found' });
       if (post[0].status && post[0].status !== 'PUBLISHED') {
         const staffUser = await resolveOptionalStaffOrAdmin(req);
@@ -643,13 +688,12 @@ export function setupCmsRoutes(app: express.Express) {
       }
       res.json(post[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.post('/api/blogs', requireStaffOrAdmin, async (req: any, res) => {
-    await ensureCmsTables();
-    let { title, content, image, imageAlt, videoUrl, summary, category, status } = req.body;
+    const { title, content, image, imageAlt, videoUrl, summary, category, status } = req.body;
     if (!title || !content || !summary || !category) {
       return res.status(400).json({ error: 'Missing blog fields (title, content, summary, or category)' });
     }
@@ -658,81 +702,107 @@ export function setupCmsRoutes(app: express.Express) {
       ? String(status).toUpperCase()
       : 'PUBLISHED';
     try {
-      const result = await db.insert(blogPosts).values({
-        title,
-        content,
-        image: finalImage,
-        imageAlt: imageAlt ? String(imageAlt).trim() : null,
-        videoUrl: videoUrl || null,
-        summary,
-        category,
-        status: safeStatus,
-        authorId: req.dbUser.id,
-      }).returning();
+      const result = await withMediaSchemaSelfHeal(() =>
+        db.insert(blogPosts).values({
+          title,
+          content,
+          image: finalImage,
+          imageAlt: imageAlt ? String(imageAlt).trim() : null,
+          videoUrl: videoUrl || null,
+          summary,
+          category,
+          status: safeStatus,
+          authorId: req.dbUser?.id || null,
+        }).returning()
+      );
 
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'CREATE_BLOG', `Created blog post: ${title} (${safeStatus})`);
+      await recordPublishingOperation({
+        moduleType: 'blog',
+        entityId: result[0]?.id,
+        entityTitle: title,
+        action: safeStatus === 'PUBLISHED' ? 'PUBLISH' : 'SAVE_DRAFT',
+        status: safeStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : safeStatus,
+        performedBy: req.dbUser?.email || 'Admin',
+      }).catch(() => {});
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'CREATE_BLOG', `Created blog post: ${title} (${safeStatus})`).catch(() => {});
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.put('/api/blogs/:id', requireStaffOrAdmin, async (req: any, res) => {
-    await ensureCmsTables();
     const blogId = parseInt(req.params.id);
-    let { title, content, image, imageAlt, videoUrl, summary, category, status } = req.body;
+    const { title, content, image, imageAlt, videoUrl, summary, category, status } = req.body;
     try {
-      const existing = await db.select().from(blogPosts).where(eq(blogPosts.id, blogId)).limit(1);
-      if (existing.length === 0) return res.status(404).json({ error: 'Blog post not found' });
-      const prev = existing[0];
+      const outcome = await withMediaSchemaSelfHeal(async () => {
+        const existing = await db.select().from(blogPosts).where(eq(blogPosts.id, blogId)).limit(1);
+        if (existing.length === 0) return { notFound: true as const };
+        const prev = existing[0];
 
-      const finalImage = (image && image.trim()) ? image.trim() : prev.image;
-      if (finalImage && finalImage !== prev.image) {
-        await deleteFileFromCloud(prev.image);
-      }
-      if (videoUrl !== undefined && videoUrl !== prev.videoUrl) {
-        await deleteFileFromCloud(prev.videoUrl);
-      }
+        const finalImage = (image && image.trim()) ? image.trim() : prev.image;
+        if (finalImage && finalImage !== prev.image) {
+          await deleteFileFromCloud(prev.image).catch(() => {});
+        }
+        if (videoUrl !== undefined && videoUrl !== prev.videoUrl) {
+          await deleteFileFromCloud(prev.videoUrl).catch(() => {});
+        }
 
-      const safeStatus = status !== undefined
-        ? (['DRAFT', 'PUBLISHED', 'UNPUBLISHED', 'ARCHIVED'].includes(String(status).toUpperCase())
-          ? String(status).toUpperCase()
-          : prev.status || 'PUBLISHED')
-        : prev.status || 'PUBLISHED';
+        const safeStatus = status !== undefined
+          ? (['DRAFT', 'PUBLISHED', 'UNPUBLISHED', 'ARCHIVED'].includes(String(status).toUpperCase())
+            ? String(status).toUpperCase()
+            : prev.status || 'PUBLISHED')
+          : prev.status || 'PUBLISHED';
 
-      const result = await db.update(blogPosts)
-        .set({
-          title: title !== undefined ? title : prev.title,
-          content: content !== undefined ? content : prev.content,
-          image: finalImage,
-          imageAlt: imageAlt !== undefined ? (imageAlt ? String(imageAlt).trim() : null) : prev.imageAlt,
-          videoUrl: videoUrl !== undefined ? (videoUrl || null) : prev.videoUrl,
-          summary: summary !== undefined ? summary : prev.summary,
-          category: category !== undefined ? category : prev.category,
-          status: safeStatus,
-        })
-        .where(eq(blogPosts.id, blogId))
-        .returning();
+        const updated = await db.update(blogPosts)
+          .set({
+            title: title !== undefined ? title : prev.title,
+            content: content !== undefined ? content : prev.content,
+            image: finalImage,
+            imageAlt: imageAlt !== undefined ? (imageAlt ? String(imageAlt).trim() : null) : prev.imageAlt,
+            videoUrl: videoUrl !== undefined ? (videoUrl || null) : prev.videoUrl,
+            summary: summary !== undefined ? summary : prev.summary,
+            category: category !== undefined ? category : prev.category,
+            status: safeStatus,
+          })
+          .where(eq(blogPosts.id, blogId))
+          .returning();
 
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_BLOG', `Updated blog ID: ${blogId} (${safeStatus})`);
-      res.json(result[0]);
+        return { notFound: false as const, prev, updated: updated[0], safeStatus };
+      });
+
+      if (outcome.notFound) return res.status(404).json({ error: 'Blog post not found' });
+
+      await recordPublishingOperation({
+        moduleType: 'blog',
+        entityId: blogId,
+        entityTitle: outcome.updated?.title || outcome.prev.title,
+        action: outcome.safeStatus === 'PUBLISHED' ? 'UPDATE_PUBLISHED' : 'SAVE_DRAFT',
+        status: outcome.safeStatus === 'PUBLISHED' ? 'PUBLISHED_TO_DATABASE' : outcome.safeStatus,
+        fromStatus: outcome.prev.status || 'PUBLISHED',
+        performedBy: req.dbUser?.email || 'Admin',
+      }).catch(() => {});
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'UPDATE_BLOG', `Updated blog ID: ${blogId} (${outcome.safeStatus})`).catch(() => {});
+      res.json(outcome.updated);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.delete('/api/blogs/:id', requireStaffOrAdmin, async (req: any, res) => {
     const blogId = parseInt(req.params.id);
     try {
-      const deleted = await db.delete(blogPosts).where(eq(blogPosts.id, blogId)).returning();
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(blogPosts).where(eq(blogPosts.id, blogId)).returning()
+      );
       if (deleted.length > 0) {
-        await deleteFileFromCloud(deleted[0].image);
-        await deleteFileFromCloud(deleted[0].videoUrl);
+        await deleteFileFromCloud(deleted[0].image).catch(() => {});
+        await deleteFileFromCloud(deleted[0].videoUrl).catch(() => {});
       }
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'DELETE_BLOG', `Deleted blog ID: ${blogId}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'DELETE_BLOG', `Deleted blog ID: ${blogId}`).catch(() => {});
       res.json(deleted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -774,15 +844,17 @@ export function setupCmsRoutes(app: express.Express) {
   app.delete('/api/gallery/:id', requireStaffOrAdmin, async (req: any, res) => {
     const itemId = parseInt(req.params.id);
     try {
-      const deleted = await db.delete(galleryItems).where(eq(galleryItems.id, itemId)).returning();
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(galleryItems).where(eq(galleryItems.id, itemId)).returning()
+      );
       if (deleted.length > 0) {
-        await deleteFileFromCloud(deleted[0].imageUrl);
-        await deleteFileFromCloud(deleted[0].videoUrl);
+        await deleteFileFromCloud(deleted[0].imageUrl).catch(() => {});
+        await deleteFileFromCloud(deleted[0].videoUrl).catch(() => {});
       }
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'DELETE_GALLERY', `Deleted gallery item ID: ${itemId}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'DELETE_GALLERY', `Deleted gallery item ID: ${itemId}`).catch(() => {});
       res.json(deleted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -792,27 +864,27 @@ export function setupCmsRoutes(app: express.Express) {
     if (!title || !category) return res.status(400).json({ error: 'Missing title or category field' });
     const finalImageUrl = (imageUrl && imageUrl.trim()) ? imageUrl.trim() : (videoUrl || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?q=80&w=1200');
     try {
-      // Fetch existing record to perform asset replacement check
-      const existing = await db.select().from(galleryItems).where(eq(galleryItems.id, itemId)).limit(1);
-      if (existing.length > 0) {
-        if (finalImageUrl && finalImageUrl !== existing[0].imageUrl) {
-          await deleteFileFromCloud(existing[0].imageUrl);
+      const updated = await withMediaSchemaSelfHeal(async () => {
+        const existing = await db.select().from(galleryItems).where(eq(galleryItems.id, itemId)).limit(1);
+        if (existing.length > 0) {
+          if (finalImageUrl && finalImageUrl !== existing[0].imageUrl) {
+            await deleteFileFromCloud(existing[0].imageUrl).catch(() => {});
+          }
+          if (videoUrl !== undefined && videoUrl !== existing[0].videoUrl) {
+            await deleteFileFromCloud(existing[0].videoUrl).catch(() => {});
+          }
         }
-        if (videoUrl !== undefined && videoUrl !== existing[0].videoUrl) {
-          await deleteFileFromCloud(existing[0].videoUrl);
-        }
-      }
-
-      const updated = await db.update(galleryItems).set({
-        title,
-        imageUrl: finalImageUrl,
-        videoUrl: videoUrl || null,
-        category
-      }).where(eq(galleryItems.id, itemId)).returning();
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_GALLERY', `Updated gallery item: ${title}`);
+        return db.update(galleryItems).set({
+          title,
+          imageUrl: finalImageUrl,
+          videoUrl: videoUrl || null,
+          category
+        }).where(eq(galleryItems.id, itemId)).returning();
+      });
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'UPDATE_GALLERY', `Updated gallery item: ${title}`).catch(() => {});
       res.json(updated[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -822,10 +894,15 @@ export function setupCmsRoutes(app: express.Express) {
   // ==========================================
   app.get('/api/admin/faqs', requireStaffOrAdmin, async (req, res) => {
     try {
-      await ensureFaqDefaults();
-      const allFaqs = await db.select().from(faqs).orderBy(faqs.displayOrder);
-      const allCategories = await db.select().from(faqCategories).orderBy(faqCategories.displayOrder);
-      const logs = await db.select().from(cmsActivityLogs).where(eq(cmsActivityLogs.module, 'FAQ')).orderBy(desc(cmsActivityLogs.timestamp)).limit(50);
+      const { allFaqs, allCategories, logs } = await withMediaSchemaSelfHeal(async () => {
+        await ensureFaqDefaults();
+        const [fRows, cRows, lRows] = await Promise.all([
+          db.select().from(faqs).orderBy(faqs.displayOrder),
+          db.select().from(faqCategories).orderBy(faqCategories.displayOrder),
+          db.select().from(cmsActivityLogs).where(eq(cmsActivityLogs.module, 'FAQ')).orderBy(desc(cmsActivityLogs.timestamp)).limit(50).catch(() => []),
+        ]);
+        return { allFaqs: fRows, allCategories: cRows, logs: lRows };
+      });
       res.json({
         success: true,
         faqs: allFaqs,
@@ -833,32 +910,32 @@ export function setupCmsRoutes(app: express.Express) {
         auditLogs: logs
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.post('/api/admin/faqs', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const data = req.body;
-      let resultRecord;
-      if (data.id) {
-        const updated = await db.update(faqs).set({
-          question: data.question,
-          answer: data.answer,
-          categoryId: data.categoryId || null,
-          categoryName: data.categoryName || 'General',
-          tags: data.tags || [],
-          featured: Boolean(data.featured),
-          displayOrder: Number(data.displayOrder) || 1,
-          status: data.status || 'PUBLISHED',
-          seoTitle: data.seoTitle || null,
-          seoDescription: data.seoDescription || null,
-          relatedService: data.relatedService || null,
-          relatedPage: data.relatedPage || null,
-          updatedAt: new Date()
-        }).where(eq(faqs.id, Number(data.id))).returning();
-        resultRecord = updated[0];
-      } else {
+      const resultRecord = await withMediaSchemaSelfHeal(async () => {
+        if (data.id) {
+          const updated = await db.update(faqs).set({
+            question: data.question,
+            answer: data.answer,
+            categoryId: data.categoryId || null,
+            categoryName: data.categoryName || 'General',
+            tags: data.tags || [],
+            featured: Boolean(data.featured),
+            displayOrder: Number(data.displayOrder) || 1,
+            status: data.status || 'PUBLISHED',
+            seoTitle: data.seoTitle || null,
+            seoDescription: data.seoDescription || null,
+            relatedService: data.relatedService || null,
+            relatedPage: data.relatedPage || null,
+            updatedAt: new Date()
+          }).where(eq(faqs.id, Number(data.id))).returning();
+          return updated[0];
+        }
         const inserted = await db.insert(faqs).values({
           question: data.question,
           answer: data.answer,
@@ -874,8 +951,8 @@ export function setupCmsRoutes(app: express.Express) {
           relatedService: data.relatedService || null,
           relatedPage: data.relatedPage || null
         }).returning();
-        resultRecord = inserted[0];
-      }
+        return inserted[0];
+      });
 
       await db.insert(cmsActivityLogs).values({
         module: 'FAQ',
@@ -884,11 +961,11 @@ export function setupCmsRoutes(app: express.Express) {
         recordTitle: resultRecord.question.slice(0, 60),
         performedBy: req.dbUser?.email || 'Admin',
         details: `${data.id ? 'Updated' : 'Created'} FAQ item #${resultRecord.id}`
-      });
+      }).catch(() => {});
 
       res.json({ success: true, faq: resultRecord });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -896,7 +973,9 @@ export function setupCmsRoutes(app: express.Express) {
     try {
       const id = Number(req.params.id);
       const { status } = req.body;
-      await db.update(faqs).set({ status, updatedAt: new Date() }).where(eq(faqs.id, id));
+      await withMediaSchemaSelfHeal(() =>
+        db.update(faqs).set({ status, updatedAt: new Date() }).where(eq(faqs.id, id))
+      );
       await db.insert(cmsActivityLogs).values({
         module: 'FAQ',
         action: 'STATUS_CHANGE',
@@ -904,17 +983,17 @@ export function setupCmsRoutes(app: express.Express) {
         recordTitle: `FAQ #${id}`,
         performedBy: req.dbUser?.email || 'Admin',
         details: `Status updated to ${status}`
-      });
+      }).catch(() => {});
       res.json({ success: true });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.delete('/api/admin/faqs/:id', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
-      await db.delete(faqs).where(eq(faqs.id, id));
+      await withMediaSchemaSelfHeal(() => db.delete(faqs).where(eq(faqs.id, id)));
       await db.insert(cmsActivityLogs).values({
         module: 'FAQ',
         action: 'DELETE',
@@ -922,10 +1001,10 @@ export function setupCmsRoutes(app: express.Express) {
         recordTitle: `FAQ #${id}`,
         performedBy: req.dbUser?.email || 'Admin',
         details: `Deleted FAQ #${id}`
-      });
+      }).catch(() => {});
       res.json({ success: true });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -933,37 +1012,39 @@ export function setupCmsRoutes(app: express.Express) {
     try {
       const { id, name, slug, description, displayOrder } = req.body;
       const cleanSlug = slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      let result;
-      if (id) {
-        const updated = await db.update(faqCategories).set({
-          name,
-          slug: cleanSlug,
-          description: description || null,
-          displayOrder: Number(displayOrder) || 1
-        }).where(eq(faqCategories.id, Number(id))).returning();
-        result = updated[0];
-      } else {
+      const result = await withMediaSchemaSelfHeal(async () => {
+        if (id) {
+          const updated = await db.update(faqCategories).set({
+            name,
+            slug: cleanSlug,
+            description: description || null,
+            displayOrder: Number(displayOrder) || 1
+          }).where(eq(faqCategories.id, Number(id))).returning();
+          return updated[0];
+        }
         const inserted = await db.insert(faqCategories).values({
           name,
           slug: cleanSlug,
           description: description || null,
           displayOrder: Number(displayOrder) || 1
         }).returning();
-        result = inserted[0];
-      }
+        return inserted[0];
+      });
       res.json({ success: true, category: result });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.get('/api/public/faqs', async (req, res) => {
     try {
-      await ensureFaqDefaults();
-      const publishedFaqs = await db.select().from(faqs).where(eq(faqs.status, 'PUBLISHED')).orderBy(faqs.displayOrder);
+      const publishedFaqs = await withMediaSchemaSelfHeal(async () => {
+        await ensureFaqDefaults();
+        return db.select().from(faqs).where(eq(faqs.status, 'PUBLISHED')).orderBy(faqs.displayOrder);
+      });
       res.json({ success: true, faqs: publishedFaqs });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -972,14 +1053,16 @@ export function setupCmsRoutes(app: express.Express) {
       const { name, email, phone, category, question } = req.body;
       if (!question) return res.status(400).json({ error: 'Question text is required' });
 
-      const inserted = await db.insert(faqs).values({
-        question,
-        answer: 'Thank you for your question. Our engineering desk is reviewing it and will publish a detailed response shortly.',
-        categoryName: category || 'General',
-        status: 'PENDING_REVIEW',
-        author: name || email || 'Website Visitor',
-        seoDescription: `Submitted by ${name} (${email}, ${phone})`
-      }).returning();
+      const inserted = await withMediaSchemaSelfHeal(() =>
+        db.insert(faqs).values({
+          question,
+          answer: 'Thank you for your question. Our engineering desk is reviewing it and will publish a detailed response shortly.',
+          categoryName: category || 'General',
+          status: 'PENDING_REVIEW',
+          author: name || email || 'Website Visitor',
+          seoDescription: `Submitted by ${name} (${email}, ${phone})`
+        }).returning()
+      );
 
       // Dispatch SMTP Notification to Admin (kreboya603@gmail.com)
       const adminSubject = `[MADECC GROUP] New Technical / General Question Submitted`;
@@ -1064,7 +1147,9 @@ export function setupCmsRoutes(app: express.Express) {
     try {
       const data = req.body;
       const updatedBy = req.dbUser?.displayName || req.dbUser?.email || 'MADECC Executive Admin';
-      const updatedRecord = await upsertSiteSettings(data, updatedBy);
+      const updatedRecord = await withMediaSchemaSelfHeal(() =>
+        upsertSiteSettings(data, updatedBy)
+      );
 
       await db.insert(cmsActivityLogs).values({
         module: 'SITE_SETTINGS',
@@ -1078,7 +1163,7 @@ export function setupCmsRoutes(app: express.Express) {
       res.json({ success: true, settings: updatedRecord });
     } catch (error: any) {
       console.error('[PUT /api/cms/settings] Error:', error);
-      res.status(500).json({ success: false, error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -1319,92 +1404,43 @@ export function setupCmsRoutes(app: express.Express) {
     }
   });
 
+  app.get('/api/cms/media/sync-root-status', requireStaffOrAdmin, async (req: any, res) => {
+    try {
+      const actor = req.dbUser?.email || 'Admin Dry-Run';
+      const report = await withMediaSchemaSelfHeal(() =>
+        syncRootMediaToDatabase({ dryRun: true, triggeredBy: actor })
+      );
+      if (!report.databaseConnected) {
+        return res.status(503).json(report);
+      }
+      return res.json(report);
+    } catch (error: any) {
+      return sendPublishError(res, error);
+    }
+  });
+
+  app.post('/api/cms/media/sync-root-to-db', requireStaffOrAdmin, async (req: any, res) => {
+    try {
+      const dryRun = Boolean(req.body?.dryRun);
+      const actor = req.dbUser?.email || 'Admin Manual Sync';
+      const report = await withMediaSchemaSelfHeal(() =>
+        syncRootMediaToDatabase({ dryRun, triggeredBy: actor })
+      );
+      if (!report.databaseConnected) {
+        return res.status(503).json(report);
+      }
+      return res.json(report);
+    } catch (error: any) {
+      return sendPublishError(res, error);
+    }
+  });
+
   app.get('/api/cms/media', async (req, res) => {
     try {
       const { category, fileType, search } = req.query;
-      let items = await withMediaSchemaSelfHeal(() =>
+      const items = await withMediaSchemaSelfHeal(() =>
         db.select().from(mediaLibrary).orderBy(desc(mediaLibrary.createdAt))
       );
-
-      // Auto-seed initial media assets if empty
-      if (items.length === 0) {
-        const DEFAULT_MEDIA_ASSETS = [
-          {
-            title: 'Cinematic Construction & Crane Aerial Video Reel',
-            filename: 'madecc-construction-aerial-reel.mp4',
-            fileUrl: 'https://res.cloudinary.com/vx70nmfp/video/upload/v1784352352/madecc/vndehtcguqnlavawz1cp.mp4',
-            fileType: 'video',
-            mimeType: 'video/mp4',
-            fileSize: 14500000,
-            altText: 'Active Cameroonian construction corridor with cranes',
-            caption: 'Heavy civil infrastructure & crane operations in Yaounde',
-            category: 'Hero Media',
-            tags: ['video', 'hero', 'construction', 'cranes', 'civil engineering']
-          },
-          {
-            title: 'Modern Commercial Tower Structural Concrete',
-            filename: 'commercial-building-framework.jpg',
-            fileUrl: 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1920&q=80',
-            fileType: 'image',
-            mimeType: 'image/jpeg',
-            fileSize: 2400000,
-            altText: 'Commercial building concrete structural work',
-            caption: 'Reinforced concrete engineering meeting Eurocode 2 & 8 standards',
-            category: 'Projects',
-            tags: ['building', 'commercial', 'structural', 'concrete']
-          },
-          {
-            title: 'Highway Corridors & Asphalt Paving Roadwork',
-            filename: 'highway-infrastructure-asphalt.jpg',
-            fileUrl: 'https://images.unsplash.com/photo-1578575437130-527eed3abbec?auto=format&fit=crop&w=1920&q=80',
-            fileType: 'image',
-            mimeType: 'image/jpeg',
-            fileSize: 3100000,
-            altText: 'Heavy road paving machinery and asphalt surfacing',
-            caption: 'Inter-urban expressway and arterial road infrastructure',
-            category: 'Projects',
-            tags: ['roads', 'infrastructure', 'asphalt', 'civil engineering']
-          },
-          {
-            title: 'MADECC GROUP Official Corporate Vector Mark',
-            filename: 'madecc-group-logo.png',
-            fileUrl: 'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=800&q=80',
-            fileType: 'logo',
-            mimeType: 'image/png',
-            fileSize: 450000,
-            altText: 'MADECC GROUP Construction & Engineering Branding',
-            caption: 'Official corporate logo for tender submissions and digital portals',
-            category: 'Logos',
-            tags: ['logo', 'branding', 'corporate']
-          },
-          {
-            title: 'Industrial Heavy Machinery & Fleet Excavators',
-            filename: 'heavy-equipment-fleet.jpg',
-            fileUrl: 'https://images.unsplash.com/photo-1581094794329-c8112a89af12?auto=format&fit=crop&w=1920&q=80',
-            fileType: 'image',
-            mimeType: 'image/jpeg',
-            fileSize: 2800000,
-            altText: 'Excavators and earthmoving machinery on site',
-            caption: 'Mechanized earthworks, deep excavation, and foundation grading',
-            category: 'Services',
-            tags: ['machinery', 'earthworks', 'fleet', 'equipment']
-          }
-        ];
-
-        for (const asset of DEFAULT_MEDIA_ASSETS) {
-          try {
-            await db.insert(mediaLibrary).values({
-              ...asset,
-              status: 'ACTIVE',
-              uploadedBy: 'MADECC Media Auto-Initializer'
-            });
-          } catch (mErr) {
-            console.warn('[MEDIA_SEED_WARN]', mErr);
-          }
-        }
-
-        items = await db.select().from(mediaLibrary).orderBy(desc(mediaLibrary.createdAt));
-      }
 
       let filtered = items;
       if (category && String(category).toLowerCase() !== 'all') {
@@ -1642,38 +1678,40 @@ export function setupCmsRoutes(app: express.Express) {
       }
       const cur = existing[0];
 
-      const updated = await db.update(mediaLibrary)
-        .set({
-          title: data.title !== undefined ? data.title : cur.title,
-          altText: data.altText !== undefined ? data.altText : cur.altText,
-          caption: data.caption !== undefined ? data.caption : cur.caption,
-          description: data.description !== undefined ? data.description : cur.description,
-          creditSource: data.creditSource !== undefined ? data.creditSource : cur.creditSource,
-          folder: data.folder !== undefined ? data.folder : cur.folder,
-          subtitlesUrl: data.subtitlesUrl !== undefined ? data.subtitlesUrl : cur.subtitlesUrl,
-          transcript: data.transcript !== undefined ? data.transcript : cur.transcript,
-          thumbnailUrl: data.thumbnailUrl !== undefined ? data.thumbnailUrl : cur.thumbnailUrl,
-          durationSeconds: data.durationSeconds !== undefined ? (data.durationSeconds ? Number(data.durationSeconds) : null) : cur.durationSeconds,
-          isPublic:
-            data.isPublic !== undefined
-              ? Boolean(data.isPublic)
-              : data.accessLevel !== undefined
-                ? String(data.accessLevel).toLowerCase() !== 'private'
-                : cur.isPublic,
-          accessLevel:
-            data.isPublic === false || String(data.accessLevel || '').toLowerCase() === 'private'
-              ? 'private'
-              : data.isPublic === true || String(data.accessLevel || '').toLowerCase() === 'public'
-                ? 'public'
-                : cur.accessLevel,
-          category: data.category !== undefined ? data.category : cur.category,
-          tags: data.tags !== undefined ? data.tags : cur.tags,
-          usedIn: data.usedIn !== undefined ? data.usedIn : cur.usedIn,
-          status: data.status !== undefined ? data.status : cur.status,
-          updatedAt: new Date()
-        })
-        .where(eq(mediaLibrary.id, id))
-        .returning();
+      const updated = await withMediaSchemaSelfHeal(() =>
+        db.update(mediaLibrary)
+          .set({
+            title: data.title !== undefined ? data.title : cur.title,
+            altText: data.altText !== undefined ? data.altText : cur.altText,
+            caption: data.caption !== undefined ? data.caption : cur.caption,
+            description: data.description !== undefined ? data.description : cur.description,
+            creditSource: data.creditSource !== undefined ? data.creditSource : cur.creditSource,
+            folder: data.folder !== undefined ? data.folder : cur.folder,
+            subtitlesUrl: data.subtitlesUrl !== undefined ? data.subtitlesUrl : cur.subtitlesUrl,
+            transcript: data.transcript !== undefined ? data.transcript : cur.transcript,
+            thumbnailUrl: data.thumbnailUrl !== undefined ? data.thumbnailUrl : cur.thumbnailUrl,
+            durationSeconds: data.durationSeconds !== undefined ? (data.durationSeconds ? Number(data.durationSeconds) : null) : cur.durationSeconds,
+            isPublic:
+              data.isPublic !== undefined
+                ? Boolean(data.isPublic)
+                : data.accessLevel !== undefined
+                  ? String(data.accessLevel).toLowerCase() !== 'private'
+                  : cur.isPublic,
+            accessLevel:
+              data.isPublic === false || String(data.accessLevel || '').toLowerCase() === 'private'
+                ? 'private'
+                : data.isPublic === true || String(data.accessLevel || '').toLowerCase() === 'public'
+                  ? 'public'
+                  : cur.accessLevel,
+            category: data.category !== undefined ? data.category : cur.category,
+            tags: data.tags !== undefined ? data.tags : cur.tags,
+            usedIn: data.usedIn !== undefined ? data.usedIn : cur.usedIn,
+            status: data.status !== undefined ? data.status : cur.status,
+            updatedAt: new Date()
+          })
+          .where(eq(mediaLibrary.id, id))
+          .returning()
+      );
 
       res.json({ success: true, media: updated[0] });
     } catch (error: any) {
@@ -1723,7 +1761,9 @@ export function setupCmsRoutes(app: express.Express) {
         }
       }
 
-      const deleted = await db.delete(mediaLibrary).where(eq(mediaLibrary.id, id)).returning();
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(mediaLibrary).where(eq(mediaLibrary.id, id)).returning()
+      );
 
       // Clean up underlying Cloudinary / Supabase / MADECC-owned storage object to reclaim real storage
       void deleteFileFromCloud(asset.fileUrl, (asset as any).publicId).catch((e) =>
@@ -1835,47 +1875,49 @@ export function setupCmsRoutes(app: express.Express) {
     const bannerId = parseInt(req.params.id);
     const { title, subtitle, imageUrl, videoUrl, displayOrder, active } = req.body;
     try {
-      // Fetch existing record to perform asset replacement check
-      const existing = await db.select().from(heroBanners).where(eq(heroBanners.id, bannerId)).limit(1);
-      if (existing.length > 0) {
-        if (imageUrl && imageUrl !== existing[0].imageUrl) {
-          await deleteFileFromCloud(existing[0].imageUrl);
+      const result = await withMediaSchemaSelfHeal(async () => {
+        const existing = await db.select().from(heroBanners).where(eq(heroBanners.id, bannerId)).limit(1);
+        if (existing.length > 0) {
+          if (imageUrl && imageUrl !== existing[0].imageUrl) {
+            await deleteFileFromCloud(existing[0].imageUrl).catch(() => {});
+          }
+          if (videoUrl !== undefined && videoUrl !== existing[0].videoUrl) {
+            await deleteFileFromCloud(existing[0].videoUrl).catch(() => {});
+          }
         }
-        if (videoUrl !== undefined && videoUrl !== existing[0].videoUrl) {
-          await deleteFileFromCloud(existing[0].videoUrl);
-        }
-      }
-
-      const result = await db.update(heroBanners)
-        .set({
-          title,
-          subtitle,
-          imageUrl,
-          videoUrl: videoUrl || null,
-          displayOrder: displayOrder !== undefined ? parseInt(displayOrder) : undefined,
-          active,
-        })
-        .where(eq(heroBanners.id, bannerId))
-        .returning();
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'UPDATE_BANNER', `Updated banner ID: ${bannerId}`);
+        return db.update(heroBanners)
+          .set({
+            title,
+            subtitle,
+            imageUrl,
+            videoUrl: videoUrl || null,
+            displayOrder: displayOrder !== undefined ? parseInt(displayOrder) : undefined,
+            active,
+          })
+          .where(eq(heroBanners.id, bannerId))
+          .returning();
+      });
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'UPDATE_BANNER', `Updated banner ID: ${bannerId}`).catch(() => {});
       res.json(result[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.delete('/api/banners/:id', requireStaffOrAdmin, async (req: any, res) => {
     const bannerId = parseInt(req.params.id);
     try {
-      const deleted = await db.delete(heroBanners).where(eq(heroBanners.id, bannerId)).returning();
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(heroBanners).where(eq(heroBanners.id, bannerId)).returning()
+      );
       if (deleted.length > 0) {
-        await deleteFileFromCloud(deleted[0].imageUrl);
-        await deleteFileFromCloud(deleted[0].videoUrl);
+        await deleteFileFromCloud(deleted[0].imageUrl).catch(() => {});
+        await deleteFileFromCloud(deleted[0].videoUrl).catch(() => {});
       }
-      await logAudit(req.dbUser.uid, req.dbUser.email, 'DELETE_BANNER', `Deleted banner ID: ${bannerId}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'DELETE_BANNER', `Deleted banner ID: ${bannerId}`).catch(() => {});
       res.json(deleted[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -1908,7 +1950,7 @@ export function setupCmsRoutes(app: express.Express) {
         }).returning()
       );
 
-      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'CREATE_TEAM_MEMBER', `Created team member: ${name} (${role})`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'CREATE_TEAM_MEMBER', `Created team member: ${name} (${role})`).catch(() => {});
       res.json(inserted[0]);
     } catch (error: any) {
       console.error('[TEAM_CREATE_ERROR]', error?.cause?.message || error?.message);
@@ -1924,43 +1966,45 @@ export function setupCmsRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Name, role, and specialization are required' });
       }
 
-      // Check if old image replaced
-      const existing = await db.select().from(teamMembers).where(eq(teamMembers.id, id)).limit(1);
-      if (existing.length > 0 && image && existing[0].image && image !== existing[0].image) {
-        await deleteFileFromCloud(existing[0].image);
-      }
-
-      const updated = await db.update(teamMembers)
-        .set({
-          name,
-          role,
-          specialization,
-          image: image || null,
-          email: email || null,
-        })
-        .where(eq(teamMembers.id, id))
-        .returning();
+      const updated = await withMediaSchemaSelfHeal(async () => {
+        const existing = await db.select().from(teamMembers).where(eq(teamMembers.id, id)).limit(1);
+        if (existing.length > 0 && image && existing[0].image && image !== existing[0].image) {
+          await deleteFileFromCloud(existing[0].image).catch(() => {});
+        }
+        return db.update(teamMembers)
+          .set({
+            name,
+            role,
+            specialization,
+            image: image || null,
+            email: email || null,
+          })
+          .where(eq(teamMembers.id, id))
+          .returning();
+      });
 
       if (updated.length === 0) return res.status(404).json({ error: 'Team member not found' });
 
-      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'UPDATE_TEAM_MEMBER', `Updated team member ID: ${id}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'UPDATE_TEAM_MEMBER', `Updated team member ID: ${id}`).catch(() => {});
       res.json(updated[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.delete('/api/team/:id', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
-      const deleted = await db.delete(teamMembers).where(eq(teamMembers.id, id)).returning();
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(teamMembers).where(eq(teamMembers.id, id)).returning()
+      );
       if (deleted.length > 0 && deleted[0].image) {
-        await deleteFileFromCloud(deleted[0].image);
+        await deleteFileFromCloud(deleted[0].image).catch(() => {});
       }
-      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'DELETE_TEAM_MEMBER', `Deleted team member ID: ${id}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'DELETE_TEAM_MEMBER', `Deleted team member ID: ${id}`).catch(() => {});
       res.json(deleted[0] || { success: true });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
@@ -1992,7 +2036,7 @@ export function setupCmsRoutes(app: express.Express) {
         }).returning()
       );
 
-      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'UPLOAD_DOCUMENT', `Uploaded company document: ${title}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'UPLOAD_DOCUMENT', `Uploaded company document: ${title}`).catch(() => {});
       res.json(inserted[0]);
     } catch (error: any) {
       console.error('[DOC_CREATE_ERROR]', error?.cause?.message || error?.message);
@@ -2008,41 +2052,44 @@ export function setupCmsRoutes(app: express.Express) {
         return res.status(400).json({ error: 'Title and fileUrl are required' });
       }
 
-      const existing = await db.select().from(companyDocuments).where(eq(companyDocuments.id, id)).limit(1);
-      if (existing.length > 0 && fileUrl && existing[0].fileUrl && fileUrl !== existing[0].fileUrl) {
-        await deleteFileFromCloud(existing[0].fileUrl);
-      }
-
-      const updated = await db.update(companyDocuments)
-        .set({
-          title,
-          fileUrl,
-          docType: docType || 'general',
-          version: version || '1.0',
-        })
-        .where(eq(companyDocuments.id, id))
-        .returning();
+      const updated = await withMediaSchemaSelfHeal(async () => {
+        const existing = await db.select().from(companyDocuments).where(eq(companyDocuments.id, id)).limit(1);
+        if (existing.length > 0 && fileUrl && existing[0].fileUrl && fileUrl !== existing[0].fileUrl) {
+          await deleteFileFromCloud(existing[0].fileUrl).catch(() => {});
+        }
+        return db.update(companyDocuments)
+          .set({
+            title,
+            fileUrl,
+            docType: docType || 'general',
+            version: version || '1.0',
+          })
+          .where(eq(companyDocuments.id, id))
+          .returning();
+      });
 
       if (updated.length === 0) return res.status(404).json({ error: 'Document not found' });
 
-      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'UPDATE_DOCUMENT', `Updated document ID: ${id}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'UPDATE_DOCUMENT', `Updated document ID: ${id}`).catch(() => {});
       res.json(updated[0]);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 
   app.delete('/api/documents/:id', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
-      const deleted = await db.delete(companyDocuments).where(eq(companyDocuments.id, id)).returning();
+      const deleted = await withMediaSchemaSelfHeal(() =>
+        db.delete(companyDocuments).where(eq(companyDocuments.id, id)).returning()
+      );
       if (deleted.length > 0 && deleted[0].fileUrl) {
-        await deleteFileFromCloud(deleted[0].fileUrl);
+        await deleteFileFromCloud(deleted[0].fileUrl).catch(() => {});
       }
-      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'DELETE_DOCUMENT', `Deleted document ID: ${id}`);
+      await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'admin@madeccgroup.online', 'DELETE_DOCUMENT', `Deleted document ID: ${id}`).catch(() => {});
       res.json(deleted[0] || { success: true });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      return sendPublishError(res, error);
     }
   });
 

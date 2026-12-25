@@ -35,11 +35,13 @@ export const createPool = () => {
   // Enable SSL for remote database connections unless explicitly disabled or connecting to localhost.
   const needsSsl = hasForceEnable || (!isLocalHost && !hasForceDisable);
 
+  const isServerless = Boolean(process.env.NETLIFY || process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+
   return new Pool({
     connectionString,
-    connectionTimeoutMillis: process.env.NETLIFY ? 7000 : 15000,
-    max: process.env.NETLIFY ? 5 : 10, // Optimize pool size for serverless environments
-    idleTimeoutMillis: process.env.NETLIFY ? 10000 : 30000,
+    connectionTimeoutMillis: isServerless ? 7000 : 15000,
+    max: isServerless ? 5 : 10, // Optimize pool size for serverless environments
+    idleTimeoutMillis: isServerless ? 10000 : 30000,
     ssl: needsSsl ? { rejectUnauthorized: false } : false
   });
 };

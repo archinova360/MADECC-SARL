@@ -5,6 +5,7 @@ import {
 } from './corporateDivisionsSeedData.ts';
 
 let ensured = false;
+let corporateEnsureInFlight: Promise<void> | null = null;
 
 export const REGISTRATION_STATUS_LABELS: Record<string, string> = {
   UNREGISTERED: 'REGISTRATION PENDING (Unregistered – formal registration pending)',
@@ -62,8 +63,9 @@ export const INVESTOR_STAGE_LABELS: Record<string, string> = {
   ON_HOLD: 'On hold',
 };
 
-export async function ensureCorporatePlatformTables(): Promise<void> {
-  if (ensured) return;
+export async function ensureCorporatePlatformTables(force = false): Promise<void> {
+  if (ensured && !force) return;
+  if (corporateEnsureInFlight && !force) return corporateEnsureInFlight;
 
   const activePool = pool || getOrInitPool();
   if (!activePool) {
@@ -71,14 +73,15 @@ export async function ensureCorporatePlatformTables(): Promise<void> {
     return;
   }
 
-  const client = await activePool.connect();
-  try {
-    // 1. Safe additive RBAC columns on users
-    await client.query(`
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT DEFAULT 'STANDARD';
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS corporate_permissions JSONB;
-      UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE (role = 'admin' OR lower(email) = 'kreboya603@gmail.com') AND (admin_role IS NULL OR admin_role = 'STANDARD');
-    `);
+  const run = async () => {
+    const client = await activePool.connect();
+    try {
+      // 1. Safe additive RBAC columns on users
+      await client.query(`
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT DEFAULT 'STANDARD';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS corporate_permissions JSONB;
+        UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE (role = 'admin' OR lower(email) = 'kreboya603@gmail.com') AND (admin_role IS NULL OR admin_role = 'STANDARD');
+      `);
 
     // 2. Corporate Profile & Legal Registration Tables
     await client.query(`
@@ -438,6 +441,105 @@ export async function ensureCorporatePlatformTables(): Promise<void> {
         created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL,
         updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
       );
+
+      -- Strictly additive column guards for all corporate platform tables
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS planned_legal_structure TEXT DEFAULT 'SARL';
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS registration_number TEXT;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS taxpayer_number TEXT DEFAULT 'P030217852934P';
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS street_address TEXT DEFAULT 'Mbankolo';
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS employee_count_note TEXT DEFAULT 'Founder-led venture; no salaried employees yet';
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS is_reg_number_public BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS is_tax_id_public BOOLEAN NOT NULL DEFAULT true;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS is_street_address_public BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS is_founder_public BOOLEAN NOT NULL DEFAULT true;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS is_employee_count_public BOOLEAN NOT NULL DEFAULT true;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS verification_notes TEXT;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS verified_by TEXT;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS verified_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS publish_status TEXT NOT NULL DEFAULT 'PUBLISHED';
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS draft_payload JSONB;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS published_payload JSONB;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE business_profiles ADD COLUMN IF NOT EXISTS updated_by TEXT;
+
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS operating_countries JSONB;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS currency TEXT DEFAULT 'XAF';
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS regulatory_body TEXT;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS licence_required BOOLEAN DEFAULT false;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS licence_status TEXT DEFAULT 'NOT_APPLIED';
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS licence_number TEXT;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS visibility_public BOOLEAN DEFAULT true;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT true;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 0;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS metadata JSONB;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS created_by TEXT;
+      ALTER TABLE business_divisions ADD COLUMN IF NOT EXISTS updated_by TEXT;
+
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS scope_deliverables JSONB;
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS pricing_model TEXT DEFAULT 'Custom quotation / milestone-based';
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS currency TEXT DEFAULT 'XAF';
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS regulatory_notes TEXT;
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS operational_status TEXT DEFAULT 'PROPOSED';
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS publish_status TEXT DEFAULT 'PUBLISHED';
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS visibility_public BOOLEAN DEFAULT true;
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 0;
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS created_by TEXT;
+      ALTER TABLE division_services ADD COLUMN IF NOT EXISTS updated_by TEXT;
+
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS sector_focus JSONB;
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS publish_as_opportunity BOOLEAN DEFAULT false;
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS opportunity_title TEXT;
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS opportunity_description TEXT;
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS compliance_status TEXT DEFAULT 'KYC_PENDING';
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS ownership_implication_note TEXT DEFAULT 'No existing shareholding, signed investment agreement, or capital commitment implied.';
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS created_by TEXT;
+      ALTER TABLE investors ADD COLUMN IF NOT EXISTS updated_by TEXT;
+
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS land_area TEXT;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS building_area TEXT;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS floors INTEGER DEFAULT 1;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS estimated_budget TEXT;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS budget_currency TEXT DEFAULT 'XAF';
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS investment_requirements TEXT;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS development_stage TEXT DEFAULT 'PROPOSED';
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS publish_status TEXT DEFAULT 'DRAFT';
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS visibility_public BOOLEAN DEFAULT true;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS is_conceptual BOOLEAN DEFAULT true;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS disclaimer_note TEXT;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS photographs_json JSONB;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS architectural_drawings_json JSONB;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS renders_json JSONB;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS feasibility_reports_json JSONB;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS supporting_docs_json JSONB;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS created_by TEXT;
+      ALTER TABLE real_estate_projects ADD COLUMN IF NOT EXISTS updated_by TEXT;
+
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS division_id INTEGER;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS licence_document_url TEXT;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS licence_document_name TEXT;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS storage_provider TEXT;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS sha256_checksum TEXT;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS responsible_professional TEXT;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS professional_qualification TEXT;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS approval_status TEXT DEFAULT 'NOT_APPLIED';
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS reviewed_by TEXT;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE pharma_regulatory_compliance ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+
+      ALTER TABLE corporate_enquiries ADD COLUMN IF NOT EXISTS admin_response TEXT;
+      ALTER TABLE corporate_enquiries ADD COLUMN IF NOT EXISTS responded_by TEXT;
+      ALTER TABLE corporate_enquiries ADD COLUMN IF NOT EXISTS responded_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE corporate_enquiries ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
     `);
 
     // 3. Seed authoritative initial Business Profile if none exists
@@ -731,11 +833,20 @@ export async function ensureCorporatePlatformTables(): Promise<void> {
       }
     }
 
-    ensured = true;
-    console.log('✅ [CORPORATE_DB] Corporate profile, legal entities, 9 divisions, investors & governance tables verified.');
-  } catch (err: any) {
-    console.error('⚠️ [CORPORATE_DB] Failed ensuring corporate platform tables:', err?.message || err);
-  } finally {
-    client.release();
-  }
+      ensured = true;
+      console.log('✅ [CORPORATE_DB] Corporate profile, legal entities, 9 divisions, investors & governance tables verified.');
+    } catch (err: any) {
+      ensured = false;
+      console.error('⚠️ [CORPORATE_DB] Failed ensuring corporate platform tables:', err?.message || err);
+      if (force) throw err;
+    } finally {
+      client.release();
+    }
+  };
+
+  corporateEnsureInFlight = run().finally(() => {
+    corporateEnsureInFlight = null;
+  });
+
+  return corporateEnsureInFlight;
 }

@@ -11,7 +11,8 @@ import {
 import { eq, desc, asc, ne } from 'drizzle-orm';
 import { requireStaffOrAdmin, type AuthRequest } from '../../middleware/auth.ts';
 import { ensureSustainabilityTables } from '../../db/ensureSustainabilityTables.ts';
-import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
+import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
+import { ensurePublishingTables, recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
 import { syncPageSeoPatch } from '../services/pageContentService.ts';
 import {
   hasActiveDatabase,
@@ -21,7 +22,18 @@ import {
   parseSafeInt,
   sendPublishError,
   sendPublishSuccess,
+  withSchemaSelfHeal,
 } from '../publishingContract.ts';
+
+function withEsgSchemaSelfHeal<T>(operation: () => T): Promise<Awaited<T>> {
+  return withSchemaSelfHeal(operation, async (force) => {
+    await Promise.all([
+      ensureSustainabilityTables(force),
+      ensureCmsTables(force),
+      ensurePublishingTables(force),
+    ]);
+  });
+}
 
 export interface EsgDocumentItem {
   title: string;
@@ -513,37 +525,41 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Neon PostgreSQL database is not connected in this environment.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
-      await ensureSustainabilityDefaults();
-      await promoteDueScheduledSustainability();
+      const workspaceData = await withEsgSchemaSelfHeal(async () => {
+        await ensureSustainabilityDefaults();
+        await promoteDueScheduledSustainability();
 
-      const [contentRecords, inits, socials, mets, revisions, logs] = await Promise.all([
-        db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1),
-        db
-          .select()
-          .from(sustainabilityInitiatives)
-          .orderBy(asc(sustainabilityInitiatives.displayOrder), asc(sustainabilityInitiatives.id)),
-        db
-          .select()
-          .from(socialImpactProjects)
-          .orderBy(asc(socialImpactProjects.displayOrder), asc(socialImpactProjects.id)),
-        db
-          .select()
-          .from(impactMetrics)
-          .orderBy(asc(impactMetrics.displayOrder), asc(impactMetrics.id)),
-        db
-          .select()
-          .from(sustainabilityRevisions)
-          .orderBy(desc(sustainabilityRevisions.version), desc(sustainabilityRevisions.createdAt))
-          .limit(50),
-        db
-          .select()
-          .from(cmsActivityLogs)
-          .where(eq(cmsActivityLogs.module, 'SUSTAINABILITY'))
-          .orderBy(desc(cmsActivityLogs.timestamp))
-          .limit(60),
-      ]);
+        const [contentRecords, inits, socials, mets, revisions, logs] = await Promise.all([
+          db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1),
+          db
+            .select()
+            .from(sustainabilityInitiatives)
+            .orderBy(asc(sustainabilityInitiatives.displayOrder), asc(sustainabilityInitiatives.id)),
+          db
+            .select()
+            .from(socialImpactProjects)
+            .orderBy(asc(socialImpactProjects.displayOrder), asc(socialImpactProjects.id)),
+          db
+            .select()
+            .from(impactMetrics)
+            .orderBy(asc(impactMetrics.displayOrder), asc(impactMetrics.id)),
+          db
+            .select()
+            .from(sustainabilityRevisions)
+            .orderBy(desc(sustainabilityRevisions.version), desc(sustainabilityRevisions.createdAt))
+            .limit(50),
+          db
+            .select()
+            .from(cmsActivityLogs)
+            .where(eq(cmsActivityLogs.module, 'SUSTAINABILITY'))
+            .orderBy(desc(cmsActivityLogs.timestamp))
+            .limit(60),
+        ]);
 
+        return { contentRecords, inits, socials, mets, revisions, logs };
+      });
+
+      const { contentRecords, inits, socials, mets, revisions, logs } = workspaceData;
       const row = contentRecords[0];
       const publishedContent = formatPublicContent(row);
       const hasUnpublishedDraft = Boolean(row?.draftPayload && typeof row.draftPayload === 'object');
@@ -576,29 +592,37 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
-      await ensureSustainabilityDefaults();
 
       const actor = actorOf(req);
-      const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
-      const row = existing[0];
-      const incoming = req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : req.body;
-      const cleanDraft = normalizeIncomingPayload(incoming, row);
+      const result = await withEsgSchemaSelfHeal(async () => {
+        await ensureSustainabilityDefaults();
+        const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
+        const row = existing[0];
+        const incoming = req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : req.body;
+        const cleanDraft = normalizeIncomingPayload(incoming, row);
 
-      if (!cleanDraft.title) {
-        return sendPublishError(res, 'Hero title cannot be empty.', 400, 'VALIDATION_ERROR');
+        if (!cleanDraft.title) {
+          return { validationError: 'Hero title cannot be empty.' as const };
+        }
+
+        const [updated] = await db
+          .update(sustainabilityContent)
+          .set({
+            draftPayload: cleanDraft,
+            updatedBy: actor,
+            updatedAt: new Date(),
+          })
+          .where(eq(sustainabilityContent.id, row.id))
+          .returning();
+
+        return { row, cleanDraft, updated };
+      });
+
+      if ('validationError' in result) {
+        return sendPublishError(res, result.validationError, 400, 'VALIDATION_ERROR');
       }
 
-      const [updated] = await db
-        .update(sustainabilityContent)
-        .set({
-          draftPayload: cleanDraft,
-          updatedBy: actor,
-          updatedAt: new Date(),
-        })
-        .where(eq(sustainabilityContent.id, row.id))
-        .returning();
-
+      const { row, cleanDraft, updated } = result;
       await safeLogActivity(
         'SAVE_DRAFT',
         String(row.id),
@@ -636,24 +660,30 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
       const actor = actorOf(req);
-      const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
-      if (existing.length === 0) {
+      const result = await withEsgSchemaSelfHeal(async () => {
+        const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
+        if (existing.length === 0) {
+          return { notFound: true as const };
+        }
+        const [updated] = await db
+          .update(sustainabilityContent)
+          .set({
+            draftPayload: null,
+            scheduledPublishAt: null,
+            updatedBy: actor,
+            updatedAt: new Date(),
+          })
+          .where(eq(sustainabilityContent.id, existing[0].id))
+          .returning();
+        return { updated };
+      });
+
+      if ('notFound' in result) {
         return sendPublishError(res, 'Sustainability content record not found.', 404, 'NOT_FOUND');
       }
 
-      const [updated] = await db
-        .update(sustainabilityContent)
-        .set({
-          draftPayload: null,
-          scheduledPublishAt: null,
-          updatedBy: actor,
-          updatedAt: new Date(),
-        })
-        .where(eq(sustainabilityContent.id, existing[0].id))
-        .returning();
-
+      const { updated } = result;
       await safeLogActivity('DISCARD_DRAFT', String(updated.id), 'Discarded pending ESG draft', actor, 'Cleared unpublished draft & schedule');
 
       return sendPublishSuccess(res, {
@@ -672,12 +702,6 @@ export function setupEsgCmsRoutes(app: express.Express) {
     if (!activePool) {
       return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
     }
-    try {
-      await ensureSustainabilityTables();
-      await ensureSustainabilityDefaults();
-    } catch (initErr) {
-      return sendPublishError(res, initErr);
-    }
 
     const actor = actorOf(req);
     const changeSummary = cleanText(req.body?.changeSummary, 'Published Sustainability & ESG update', 300);
@@ -688,101 +712,123 @@ export function setupEsgCmsRoutes(app: express.Express) {
           ? req.body
           : null;
 
-    const client = await activePool.connect();
     try {
-      await client.query('BEGIN');
-      const existingRes = await client.query('SELECT * FROM sustainability_content ORDER BY id ASC LIMIT 1 FOR UPDATE');
-      if (existingRes.rows.length === 0) {
-        await client.query('ROLLBACK');
-        return sendPublishError(res, 'Sustainability record not found.', 404, 'NOT_FOUND');
+      const txResult = await withEsgSchemaSelfHeal(async () => {
+        await ensureSustainabilityDefaults();
+        const client = await activePool.connect();
+        try {
+          await client.query('BEGIN');
+          const existingRes = await client.query('SELECT * FROM sustainability_content ORDER BY id ASC LIMIT 1 FOR UPDATE');
+          if (existingRes.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return { errorStatus: 404, errorCode: 'NOT_FOUND', errorMessage: 'Sustainability record not found.' };
+          }
+
+          const row = existingRes.rows[0];
+          const currentVersion = Number(row.version || 1);
+
+          // Preserve pre-existing live content as BASELINE revision before the first publish
+          const revCountRes = await client.query('SELECT COUNT(*)::int AS c FROM sustainability_revisions');
+          if (Number(revCountRes.rows[0]?.c || 0) === 0) {
+            await client.query(
+              `INSERT INTO sustainability_revisions (version, snapshot_json, action, change_summary, created_by)
+               VALUES ($1, $2::jsonb, 'BASELINE', $3, $4)`,
+              [
+                currentVersion,
+                JSON.stringify(rowToPayload(row)),
+                'Automatic baseline snapshot preserved prior to first CMS publish',
+                row.published_by || row.updated_by || 'System',
+              ]
+            );
+          }
+
+          const sourcePayload = suppliedPayload || row.draft_payload || row;
+          const toPublish = normalizeIncomingPayload(sourcePayload, row);
+          if (!toPublish.title) {
+            await client.query('ROLLBACK');
+            return { errorStatus: 400, errorCode: 'VALIDATION_ERROR', errorMessage: 'Hero title is required before publishing.' };
+          }
+
+          const nextVersion = currentVersion + 1;
+
+          const updatedRes = await client.query(
+            `UPDATE sustainability_content
+             SET title = $1,
+                 eyebrow = $2,
+                 hero_subtitle = $3,
+                 hero_image = $4,
+                 introduction = $5,
+                 environmental_policy = $6,
+                 safety_policy = $7,
+                 local_economic_commitment = $8,
+                 documents = $9::json,
+                 cta_title = $10,
+                 cta_subtitle = $11,
+                 cta_button_label = $12,
+                 cta_button_target = $13,
+                 section_visibility = $14::jsonb,
+                 seo_config = $15::jsonb,
+                 draft_payload = NULL,
+                 scheduled_publish_at = NULL,
+                 status = 'PUBLISHED',
+                 version = $16,
+                 published_at = NOW(),
+                 published_by = $17,
+                 updated_by = $17,
+                 updated_at = NOW()
+             WHERE id = $18
+             RETURNING *`,
+            [
+              toPublish.title,
+              toPublish.eyebrow,
+              toPublish.heroSubtitle,
+              toPublish.heroImage,
+              toPublish.introduction,
+              toPublish.environmentalPolicy,
+              toPublish.safetyPolicy,
+              toPublish.localEconomicCommitment,
+              JSON.stringify(toPublish.documents),
+              toPublish.ctaTitle,
+              toPublish.ctaSubtitle,
+              toPublish.ctaButtonLabel,
+              toPublish.ctaButtonTarget,
+              JSON.stringify(toPublish.sectionVisibility),
+              JSON.stringify(toPublish.seoConfig),
+              nextVersion,
+              actor,
+              row.id,
+            ]
+          );
+
+          const revInsert = await client.query(
+            `INSERT INTO sustainability_revisions (version, snapshot_json, action, change_summary, created_by)
+             VALUES ($1, $2::jsonb, 'PUBLISH', $3, $4)
+             RETURNING *`,
+            [nextVersion, JSON.stringify(toPublish), changeSummary, actor]
+          );
+
+          await client.query('COMMIT');
+          return {
+            ok: true as const,
+            row,
+            updatedRow: updatedRes.rows[0],
+            revision: revInsert.rows[0],
+            toPublish,
+            nextVersion,
+          };
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+      });
+
+      if ('errorStatus' in txResult) {
+        return sendPublishError(res, txResult.errorMessage, txResult.errorStatus, txResult.errorCode);
       }
 
-      const row = existingRes.rows[0];
-      const currentVersion = Number(row.version || 1);
-
-      // Preserve pre-existing live content as BASELINE revision before the first publish
-      const revCountRes = await client.query('SELECT COUNT(*)::int AS c FROM sustainability_revisions');
-      if (Number(revCountRes.rows[0]?.c || 0) === 0) {
-        await client.query(
-          `INSERT INTO sustainability_revisions (version, snapshot_json, action, change_summary, created_by)
-           VALUES ($1, $2::jsonb, 'BASELINE', $3, $4)`,
-          [
-            currentVersion,
-            JSON.stringify(rowToPayload(row)),
-            'Automatic baseline snapshot preserved prior to first CMS publish',
-            row.published_by || row.updated_by || 'System',
-          ]
-        );
-      }
-
-      const sourcePayload = suppliedPayload || row.draft_payload || row;
-      const toPublish = normalizeIncomingPayload(sourcePayload, row);
-      if (!toPublish.title) {
-        await client.query('ROLLBACK');
-        return sendPublishError(res, 'Hero title is required before publishing.', 400, 'VALIDATION_ERROR');
-      }
-
-      const nextVersion = currentVersion + 1;
-
-      const updatedRes = await client.query(
-        `UPDATE sustainability_content
-         SET title = $1,
-             eyebrow = $2,
-             hero_subtitle = $3,
-             hero_image = $4,
-             introduction = $5,
-             environmental_policy = $6,
-             safety_policy = $7,
-             local_economic_commitment = $8,
-             documents = $9::json,
-             cta_title = $10,
-             cta_subtitle = $11,
-             cta_button_label = $12,
-             cta_button_target = $13,
-             section_visibility = $14::jsonb,
-             seo_config = $15::jsonb,
-             draft_payload = NULL,
-             scheduled_publish_at = NULL,
-             status = 'PUBLISHED',
-             version = $16,
-             published_at = NOW(),
-             published_by = $17,
-             updated_by = $17,
-             updated_at = NOW()
-         WHERE id = $18
-         RETURNING *`,
-        [
-          toPublish.title,
-          toPublish.eyebrow,
-          toPublish.heroSubtitle,
-          toPublish.heroImage,
-          toPublish.introduction,
-          toPublish.environmentalPolicy,
-          toPublish.safetyPolicy,
-          toPublish.localEconomicCommitment,
-          JSON.stringify(toPublish.documents),
-          toPublish.ctaTitle,
-          toPublish.ctaSubtitle,
-          toPublish.ctaButtonLabel,
-          toPublish.ctaButtonTarget,
-          JSON.stringify(toPublish.sectionVisibility),
-          JSON.stringify(toPublish.seoConfig),
-          nextVersion,
-          actor,
-          row.id,
-        ]
-      );
-
-      const revInsert = await client.query(
-        `INSERT INTO sustainability_revisions (version, snapshot_json, action, change_summary, created_by)
-         VALUES ($1, $2::jsonb, 'PUBLISH', $3, $4)
-         RETURNING *`,
-        [nextVersion, JSON.stringify(toPublish), changeSummary, actor]
-      );
-
-      await client.query('COMMIT');
-
-      const updatedRow = updatedRes.rows[0];
+      const { row, updatedRow, revision, toPublish, nextVersion } = txResult;
       await syncPageContentsSeo(toPublish.seoConfig, toPublish.title, actor);
       await safeLogActivity('PUBLISH', String(row.id), `Published ESG v${nextVersion}`, actor, changeSummary);
       await recordPublishingOperation({
@@ -804,13 +850,10 @@ export function setupEsgCmsRoutes(app: express.Express) {
         publishedContent: formatted,
         hasUnpublishedDraft: false,
         version: nextVersion,
-        revision: revInsert.rows[0],
+        revision,
       });
     } catch (error: any) {
-      await client.query('ROLLBACK').catch(() => {});
       return sendPublishError(res, error);
-    } finally {
-      client.release();
     }
   };
 
@@ -823,17 +866,19 @@ export function setupEsgCmsRoutes(app: express.Express) {
         if (!hasActiveDatabase()) {
           return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
         }
-        await ensureSustainabilityTables();
-        await ensureSustainabilityDefaults();
         const actor = actorOf(req);
-        const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
-        const row = existing[0];
-        const cleanDraft = normalizeIncomingPayload(req.body, row);
-        const [updated] = await db
-          .update(sustainabilityContent)
-          .set({ draftPayload: cleanDraft, updatedBy: actor, updatedAt: new Date() })
-          .where(eq(sustainabilityContent.id, row.id))
-          .returning();
+        const { row, cleanDraft, updated } = await withEsgSchemaSelfHeal(async () => {
+          await ensureSustainabilityDefaults();
+          const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
+          const currentRow = existing[0];
+          const draft = normalizeIncomingPayload(req.body, currentRow);
+          const [upd] = await db
+            .update(sustainabilityContent)
+            .set({ draftPayload: draft, updatedBy: actor, updatedAt: new Date() })
+            .where(eq(sustainabilityContent.id, currentRow.id))
+            .returning();
+          return { row: currentRow, cleanDraft: draft, updated: upd };
+        });
         await safeLogActivity('SAVE_DRAFT', String(row.id), 'Overview draft saved', actor, 'Saved ESG overview draft');
         return sendPublishSuccess(res, {
           message: 'Draft saved safely.',
@@ -854,24 +899,31 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
       const actor = actorOf(req);
-      const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
-      if (existing.length === 0) {
+      const result = await withEsgSchemaSelfHeal(async () => {
+        const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
+        if (existing.length === 0) {
+          return { notFound: true as const };
+        }
+        const row = existing[0];
+        const [updated] = await db
+          .update(sustainabilityContent)
+          .set({
+            status: 'UNPUBLISHED',
+            scheduledPublishAt: null,
+            updatedBy: actor,
+            updatedAt: new Date(),
+          })
+          .where(eq(sustainabilityContent.id, row.id))
+          .returning();
+        return { row, updated };
+      });
+
+      if ('notFound' in result) {
         return sendPublishError(res, 'Sustainability record not found.', 404, 'NOT_FOUND');
       }
-      const row = existing[0];
-      const [updated] = await db
-        .update(sustainabilityContent)
-        .set({
-          status: 'UNPUBLISHED',
-          scheduledPublishAt: null,
-          updatedBy: actor,
-          updatedAt: new Date(),
-        })
-        .where(eq(sustainabilityContent.id, row.id))
-        .returning();
 
+      const { row, updated } = result;
       await safeLogActivity('UNPUBLISH', String(row.id), 'Unpublished Sustainability page', actor, 'Set public ESG status to UNPUBLISHED');
       await recordPublishingOperation({
         moduleType: 'SUSTAINABILITY_ESG',
@@ -900,18 +952,19 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
-      await ensureSustainabilityDefaults();
       const actor = actorOf(req);
-      const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
-      const row = existing[0];
-
       const rawDate = req.body?.scheduledPublishAt;
       if (rawDate === null || rawDate === '') {
-        await db
-          .update(sustainabilityContent)
-          .set({ scheduledPublishAt: null, updatedBy: actor, updatedAt: new Date() })
-          .where(eq(sustainabilityContent.id, row.id));
+        const row = await withEsgSchemaSelfHeal(async () => {
+          await ensureSustainabilityDefaults();
+          const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
+          const current = existing[0];
+          await db
+            .update(sustainabilityContent)
+            .set({ scheduledPublishAt: null, updatedBy: actor, updatedAt: new Date() })
+            .where(eq(sustainabilityContent.id, current.id));
+          return current;
+        });
         await safeLogActivity('CANCEL_SCHEDULE', String(row.id), 'Cancelled ESG scheduled publish', actor, 'Cleared scheduled publish timestamp');
         return sendPublishSuccess(res, {
           message: 'Scheduled publication cancelled.',
@@ -927,22 +980,30 @@ export function setupEsgCmsRoutes(app: express.Express) {
         return sendPublishError(res, 'Scheduled publish time must be in the future.', 400, 'INVALID_TIMESTAMP');
       }
 
-      const draftToSchedule =
-        req.body?.payload && typeof req.body.payload === 'object'
-          ? normalizeIncomingPayload(req.body.payload, row)
-          : row.draftPayload
-            ? normalizeIncomingPayload(row.draftPayload, row)
-            : rowToPayload(row);
+      const { row, draftToSchedule } = await withEsgSchemaSelfHeal(async () => {
+        await ensureSustainabilityDefaults();
+        const existing = await db.select().from(sustainabilityContent).orderBy(asc(sustainabilityContent.id)).limit(1);
+        const current = existing[0];
 
-      await db
-        .update(sustainabilityContent)
-        .set({
-          draftPayload: draftToSchedule,
-          scheduledPublishAt: scheduledDate,
-          updatedBy: actor,
-          updatedAt: new Date(),
-        })
-        .where(eq(sustainabilityContent.id, row.id));
+        const draft =
+          req.body?.payload && typeof req.body.payload === 'object'
+            ? normalizeIncomingPayload(req.body.payload, current)
+            : current.draftPayload
+              ? normalizeIncomingPayload(current.draftPayload, current)
+              : rowToPayload(current);
+
+        await db
+          .update(sustainabilityContent)
+          .set({
+            draftPayload: draft,
+            scheduledPublishAt: scheduledDate,
+            updatedBy: actor,
+            updatedAt: new Date(),
+          })
+          .where(eq(sustainabilityContent.id, current.id));
+
+        return { row: current, draftToSchedule: draft };
+      });
 
       await safeLogActivity(
         'SCHEDULE',
@@ -980,12 +1041,13 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
-      const revisions = await db
-        .select()
-        .from(sustainabilityRevisions)
-        .orderBy(desc(sustainabilityRevisions.version), desc(sustainabilityRevisions.createdAt))
-        .limit(50);
+      const revisions = await withEsgSchemaSelfHeal(() =>
+        db
+          .select()
+          .from(sustainabilityRevisions)
+          .orderBy(desc(sustainabilityRevisions.version), desc(sustainabilityRevisions.createdAt))
+          .limit(50)
+      );
       return sendPublishSuccess(res, { revisions });
     } catch (error: any) {
       return sendPublishError(res, error);
@@ -1002,128 +1064,139 @@ export function setupEsgCmsRoutes(app: express.Express) {
     if (!activePool) {
       return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
     }
+    const actor = actorOf(req);
+    const publishImmediately = Boolean(req.body?.publishImmediately);
     try {
-      await ensureSustainabilityTables();
-      const revRows = await db.select().from(sustainabilityRevisions).where(eq(sustainabilityRevisions.id, revId)).limit(1);
-      if (revRows.length === 0) {
-        return sendPublishError(res, 'Revision snapshot not found.', 404, 'NOT_FOUND');
-      }
-      const targetRev = revRows[0];
-      const actor = actorOf(req);
-      const publishImmediately = Boolean(req.body?.publishImmediately);
-
-      const client = await activePool.connect();
-      try {
-        await client.query('BEGIN');
-        const existingRes = await client.query('SELECT * FROM sustainability_content ORDER BY id ASC LIMIT 1 FOR UPDATE');
-        if (existingRes.rows.length === 0) {
-          await client.query('ROLLBACK');
-          return sendPublishError(res, 'Sustainability record not found.', 404, 'NOT_FOUND');
+      const txResult = await withEsgSchemaSelfHeal(async () => {
+        const revRows = await db.select().from(sustainabilityRevisions).where(eq(sustainabilityRevisions.id, revId)).limit(1);
+        if (revRows.length === 0) {
+          return { errorStatus: 404, errorCode: 'NOT_FOUND', errorMessage: 'Revision snapshot not found.' };
         }
-        const row = existingRes.rows[0];
-        const restored = normalizeIncomingPayload(targetRev.snapshotJson, row);
+        const targetRev = revRows[0];
 
-        if (!publishImmediately) {
+        const client = await activePool.connect();
+        try {
+          await client.query('BEGIN');
+          const existingRes = await client.query('SELECT * FROM sustainability_content ORDER BY id ASC LIMIT 1 FOR UPDATE');
+          if (existingRes.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return { errorStatus: 404, errorCode: 'NOT_FOUND', errorMessage: 'Sustainability record not found.' };
+          }
+          const row = existingRes.rows[0];
+          const restored = normalizeIncomingPayload(targetRev.snapshotJson, row);
+
+          if (!publishImmediately) {
+            await client.query(
+              `UPDATE sustainability_content
+               SET draft_payload = $1::jsonb, updated_by = $2, updated_at = NOW()
+               WHERE id = $3`,
+              [JSON.stringify(restored), actor, row.id]
+            );
+            await client.query('COMMIT');
+            return { mode: 'draft' as const, targetRev, restored };
+          }
+
+          const nextVersion = Number(row.version || 1) + 1;
           await client.query(
             `UPDATE sustainability_content
-             SET draft_payload = $1::jsonb, updated_by = $2, updated_at = NOW()
-             WHERE id = $3`,
-            [JSON.stringify(restored), actor, row.id]
+             SET title = $1,
+                 eyebrow = $2,
+                 hero_subtitle = $3,
+                 hero_image = $4,
+                 introduction = $5,
+                 environmental_policy = $6,
+                 safety_policy = $7,
+                 local_economic_commitment = $8,
+                 documents = $9::json,
+                 cta_title = $10,
+                 cta_subtitle = $11,
+                 cta_button_label = $12,
+                 cta_button_target = $13,
+                 section_visibility = $14::jsonb,
+                 seo_config = $15::jsonb,
+                 draft_payload = NULL,
+                 scheduled_publish_at = NULL,
+                 status = 'PUBLISHED',
+                 version = $16,
+                 published_at = NOW(),
+                 published_by = $17,
+                 updated_by = $17,
+                 updated_at = NOW()
+             WHERE id = $18`,
+            [
+              restored.title,
+              restored.eyebrow,
+              restored.heroSubtitle,
+              restored.heroImage,
+              restored.introduction,
+              restored.environmentalPolicy,
+              restored.safetyPolicy,
+              restored.localEconomicCommitment,
+              JSON.stringify(restored.documents),
+              restored.ctaTitle,
+              restored.ctaSubtitle,
+              restored.ctaButtonLabel,
+              restored.ctaButtonTarget,
+              JSON.stringify(restored.sectionVisibility),
+              JSON.stringify(restored.seoConfig),
+              nextVersion,
+              actor,
+              row.id,
+            ]
+          );
+
+          await client.query(
+            `INSERT INTO sustainability_revisions (version, snapshot_json, action, change_summary, created_by)
+             VALUES ($1, $2::jsonb, 'ROLLBACK', $3, $4)`,
+            [nextVersion, JSON.stringify(restored), `Rolled back live content to snapshot v${targetRev.version}`, actor]
           );
           await client.query('COMMIT');
-          await safeLogActivity(
-            'RESTORE_DRAFT',
-            String(revId),
-            `Loaded v${targetRev.version} into draft`,
-            actor,
-            `Restored snapshot #${revId} (v${targetRev.version}) into draft for review`
-          );
-          return sendPublishSuccess(res, {
-            message: `Loaded v${targetRev.version} into draft. Preview and click Publish to go live.`,
-            hasUnpublishedDraft: true,
-            draftPayload: restored,
-          });
+          return { mode: 'publish' as const, row, targetRev, restored, nextVersion };
+        } catch (txErr) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
         }
+      });
 
-        const nextVersion = Number(row.version || 1) + 1;
-        await client.query(
-          `UPDATE sustainability_content
-           SET title = $1,
-               eyebrow = $2,
-               hero_subtitle = $3,
-               hero_image = $4,
-               introduction = $5,
-               environmental_policy = $6,
-               safety_policy = $7,
-               local_economic_commitment = $8,
-               documents = $9::json,
-               cta_title = $10,
-               cta_subtitle = $11,
-               cta_button_label = $12,
-               cta_button_target = $13,
-               section_visibility = $14::jsonb,
-               seo_config = $15::jsonb,
-               draft_payload = NULL,
-               scheduled_publish_at = NULL,
-               status = 'PUBLISHED',
-               version = $16,
-               published_at = NOW(),
-               published_by = $17,
-               updated_by = $17,
-               updated_at = NOW()
-           WHERE id = $18`,
-          [
-            restored.title,
-            restored.eyebrow,
-            restored.heroSubtitle,
-            restored.heroImage,
-            restored.introduction,
-            restored.environmentalPolicy,
-            restored.safetyPolicy,
-            restored.localEconomicCommitment,
-            JSON.stringify(restored.documents),
-            restored.ctaTitle,
-            restored.ctaSubtitle,
-            restored.ctaButtonLabel,
-            restored.ctaButtonTarget,
-            JSON.stringify(restored.sectionVisibility),
-            JSON.stringify(restored.seoConfig),
-            nextVersion,
-            actor,
-            row.id,
-          ]
-        );
-
-        await client.query(
-          `INSERT INTO sustainability_revisions (version, snapshot_json, action, change_summary, created_by)
-           VALUES ($1, $2::jsonb, 'ROLLBACK', $3, $4)`,
-          [nextVersion, JSON.stringify(restored), `Rolled back live content to snapshot v${targetRev.version}`, actor]
-        );
-        await client.query('COMMIT');
-
-        await syncPageContentsSeo(restored.seoConfig, restored.title, actor);
-        await safeLogActivity('ROLLBACK', String(revId), `Rolled back to v${targetRev.version} → v${nextVersion}`, actor, `Published rollback from revision #${revId}`);
-        await recordPublishingOperation({
-          moduleType: 'SUSTAINABILITY_ESG',
-          entityId: String(row.id),
-          entitySlug: 'sustainability',
-          entityTitle: restored.title,
-          action: 'ROLLBACK',
-          status: 'PUBLISHED_TO_DATABASE',
-          performedBy: actor,
-        }).catch(() => {});
-
-        return sendPublishSuccess(res, {
-          message: `Rolled back live page to v${targetRev.version} (recorded as v${nextVersion}).`,
-          version: nextVersion,
-          hasUnpublishedDraft: false,
-        });
-      } catch (txErr) {
-        await client.query('ROLLBACK').catch(() => {});
-        throw txErr;
-      } finally {
-        client.release();
+      if ('errorStatus' in txResult) {
+        return sendPublishError(res, txResult.errorMessage, txResult.errorStatus, txResult.errorCode);
       }
+
+      if (txResult.mode === 'draft') {
+        await safeLogActivity(
+          'RESTORE_DRAFT',
+          String(revId),
+          `Loaded v${txResult.targetRev.version} into draft`,
+          actor,
+          `Restored snapshot #${revId} (v${txResult.targetRev.version}) into draft for review`
+        );
+        return sendPublishSuccess(res, {
+          message: `Loaded v${txResult.targetRev.version} into draft. Preview and click Publish to go live.`,
+          hasUnpublishedDraft: true,
+          draftPayload: txResult.restored,
+        });
+      }
+
+      const { row, targetRev, restored, nextVersion } = txResult;
+      await syncPageContentsSeo(restored.seoConfig, restored.title, actor);
+      await safeLogActivity('ROLLBACK', String(revId), `Rolled back to v${targetRev.version} → v${nextVersion}`, actor, `Published rollback from revision #${revId}`);
+      await recordPublishingOperation({
+        moduleType: 'SUSTAINABILITY_ESG',
+        entityId: String(row.id),
+        entitySlug: 'sustainability',
+        entityTitle: restored.title,
+        action: 'ROLLBACK',
+        status: 'PUBLISHED_TO_DATABASE',
+        performedBy: actor,
+      }).catch(() => {});
+
+      return sendPublishSuccess(res, {
+        message: `Rolled back live page to v${targetRev.version} (recorded as v${nextVersion}).`,
+        version: nextVersion,
+        hasUnpublishedDraft: false,
+      });
     } catch (error: any) {
       return sendPublishError(res, error);
     }
@@ -1135,7 +1208,6 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
       const data = req.body || {};
       const title = cleanText(data.title, '', 240);
       if (!title) {
@@ -1158,28 +1230,33 @@ export function setupEsgCmsRoutes(app: express.Express) {
         updatedAt: new Date(),
       };
 
-      let record;
       const editId = data.id ? parsePositiveRouteId(data.id) : null;
       if (data.id && !editId) {
         return sendPublishError(res, 'Invalid initiative ID.', 400, 'INVALID_ID');
       }
-      if (editId) {
-        const updated = await db
-          .update(sustainabilityInitiatives)
-          .set(payload)
-          .where(eq(sustainabilityInitiatives.id, editId))
-          .returning();
-        if (updated.length === 0) {
-          return sendPublishError(res, 'Initiative not found.', 404, 'NOT_FOUND');
+
+      const record = await withEsgSchemaSelfHeal(async () => {
+        if (editId) {
+          const updated = await db
+            .update(sustainabilityInitiatives)
+            .set(payload)
+            .where(eq(sustainabilityInitiatives.id, editId))
+            .returning();
+          return updated[0] || null;
         }
-        record = updated[0];
-        await safeLogActivity('EDIT_INITIATIVE', String(editId), title, actor, `Updated green initiative (${status})`);
-      } else {
         const inserted = await db
           .insert(sustainabilityInitiatives)
           .values({ ...payload, createdBy: actor })
           .returning();
-        record = inserted[0];
+        return inserted[0];
+      });
+
+      if (editId && !record) {
+        return sendPublishError(res, 'Initiative not found.', 404, 'NOT_FOUND');
+      }
+      if (editId) {
+        await safeLogActivity('EDIT_INITIATIVE', String(editId), title, actor, `Updated green initiative (${status})`);
+      } else {
         await safeLogActivity('CREATE_INITIATIVE', String(record.id), title, actor, `Created green initiative (${status})`);
       }
 
@@ -1194,11 +1271,12 @@ export function setupEsgCmsRoutes(app: express.Express) {
       const id = parsePositiveRouteId(req.params.id);
       if (!id) return sendPublishError(res, 'Invalid initiative ID.', 400, 'INVALID_ID');
       if (!hasActiveDatabase()) return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
-      await ensureSustainabilityTables();
-      const deleted = await db
-        .delete(sustainabilityInitiatives)
-        .where(eq(sustainabilityInitiatives.id, id))
-        .returning({ id: sustainabilityInitiatives.id, title: sustainabilityInitiatives.title });
+      const deleted = await withEsgSchemaSelfHeal(() =>
+        db
+          .delete(sustainabilityInitiatives)
+          .where(eq(sustainabilityInitiatives.id, id))
+          .returning({ id: sustainabilityInitiatives.id, title: sustainabilityInitiatives.title })
+      );
       if (deleted.length === 0) return sendPublishError(res, 'Initiative not found.', 404, 'NOT_FOUND');
       await safeLogActivity('DELETE_INITIATIVE', String(id), deleted[0].title, actorOf(req), 'Deleted green initiative');
       return sendPublishSuccess(res, { deletedId: id });
@@ -1213,7 +1291,6 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
       const data = req.body || {};
       const title = cleanText(data.title, '', 240);
       if (!title) {
@@ -1243,26 +1320,30 @@ export function setupEsgCmsRoutes(app: express.Express) {
         updatedAt: new Date(),
       };
 
-      let record;
       const editId = data.id ? parsePositiveRouteId(data.id) : null;
       if (data.id && !editId) {
         return sendPublishError(res, 'Invalid social project ID.', 400, 'INVALID_ID');
       }
-      if (editId) {
-        const updated = await db
-          .update(socialImpactProjects)
-          .set(payload)
-          .where(eq(socialImpactProjects.id, editId))
-          .returning();
-        if (updated.length === 0) return sendPublishError(res, 'Social project not found.', 404, 'NOT_FOUND');
-        record = updated[0];
-        await safeLogActivity('EDIT_SOCIAL_PROJECT', String(editId), title, actor, `Updated social project (${status})`);
-      } else {
+      const record = await withEsgSchemaSelfHeal(async () => {
+        if (editId) {
+          const updated = await db
+            .update(socialImpactProjects)
+            .set(payload)
+            .where(eq(socialImpactProjects.id, editId))
+            .returning();
+          return updated[0] || null;
+        }
         const inserted = await db
           .insert(socialImpactProjects)
           .values({ ...payload, createdBy: actor })
           .returning();
-        record = inserted[0];
+        return inserted[0];
+      });
+
+      if (editId && !record) return sendPublishError(res, 'Social project not found.', 404, 'NOT_FOUND');
+      if (editId) {
+        await safeLogActivity('EDIT_SOCIAL_PROJECT', String(editId), title, actor, `Updated social project (${status})`);
+      } else {
         await safeLogActivity('CREATE_SOCIAL_PROJECT', String(record.id), title, actor, `Created social project (${status})`);
       }
 
@@ -1277,11 +1358,12 @@ export function setupEsgCmsRoutes(app: express.Express) {
       const id = parsePositiveRouteId(req.params.id);
       if (!id) return sendPublishError(res, 'Invalid project ID.', 400, 'INVALID_ID');
       if (!hasActiveDatabase()) return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
-      await ensureSustainabilityTables();
-      const deleted = await db
-        .delete(socialImpactProjects)
-        .where(eq(socialImpactProjects.id, id))
-        .returning({ id: socialImpactProjects.id, title: socialImpactProjects.title });
+      const deleted = await withEsgSchemaSelfHeal(() =>
+        db
+          .delete(socialImpactProjects)
+          .where(eq(socialImpactProjects.id, id))
+          .returning({ id: socialImpactProjects.id, title: socialImpactProjects.title })
+      );
       if (deleted.length === 0) return sendPublishError(res, 'Social project not found.', 404, 'NOT_FOUND');
       await safeLogActivity('DELETE_SOCIAL_PROJECT', String(id), deleted[0].title, actorOf(req), 'Deleted social impact project');
       return sendPublishSuccess(res, { deletedId: id });
@@ -1296,7 +1378,6 @@ export function setupEsgCmsRoutes(app: express.Express) {
       if (!hasActiveDatabase()) {
         return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
       }
-      await ensureSustainabilityTables();
       const data = req.body || {};
       const label = cleanText(data.label, '', 160);
       const value = cleanText(data.value, '', 60);
@@ -1319,23 +1400,27 @@ export function setupEsgCmsRoutes(app: express.Express) {
         updatedAt: new Date(),
       };
 
-      let record;
       const editId = data.id ? parsePositiveRouteId(data.id) : null;
       if (data.id && !editId) {
         return sendPublishError(res, 'Invalid metric ID.', 400, 'INVALID_ID');
       }
+      const record = await withEsgSchemaSelfHeal(async () => {
+        if (editId) {
+          const updated = await db
+            .update(impactMetrics)
+            .set(payload)
+            .where(eq(impactMetrics.id, editId))
+            .returning();
+          return updated[0] || null;
+        }
+        const inserted = await db.insert(impactMetrics).values(payload).returning();
+        return inserted[0];
+      });
+
+      if (editId && !record) return sendPublishError(res, 'Metric not found.', 404, 'NOT_FOUND');
       if (editId) {
-        const updated = await db
-          .update(impactMetrics)
-          .set(payload)
-          .where(eq(impactMetrics.id, editId))
-          .returning();
-        if (updated.length === 0) return sendPublishError(res, 'Metric not found.', 404, 'NOT_FOUND');
-        record = updated[0];
         await safeLogActivity('EDIT_METRIC', String(editId), `${label}: ${value}`, actor, `Updated KPI metric (${status})`);
       } else {
-        const inserted = await db.insert(impactMetrics).values(payload).returning();
-        record = inserted[0];
         await safeLogActivity('CREATE_METRIC', String(record.id), `${label}: ${value}`, actor, `Created KPI metric (${status})`);
       }
 
@@ -1350,11 +1435,12 @@ export function setupEsgCmsRoutes(app: express.Express) {
       const id = parsePositiveRouteId(req.params.id);
       if (!id) return sendPublishError(res, 'Invalid metric ID.', 400, 'INVALID_ID');
       if (!hasActiveDatabase()) return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
-      await ensureSustainabilityTables();
-      const deleted = await db
-        .delete(impactMetrics)
-        .where(eq(impactMetrics.id, id))
-        .returning({ id: impactMetrics.id, label: impactMetrics.label });
+      const deleted = await withEsgSchemaSelfHeal(() =>
+        db
+          .delete(impactMetrics)
+          .where(eq(impactMetrics.id, id))
+          .returning({ id: impactMetrics.id, label: impactMetrics.label })
+      );
       if (deleted.length === 0) return sendPublishError(res, 'Metric not found.', 404, 'NOT_FOUND');
       await safeLogActivity('DELETE_METRIC', String(id), deleted[0].label, actorOf(req), 'Deleted impact metric');
       return sendPublishSuccess(res, { deletedId: id });
@@ -1386,24 +1472,29 @@ export function setupEsgCmsRoutes(app: express.Express) {
       return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
     }
 
-    const client = await activePool.connect();
     try {
-      await ensureSustainabilityTables();
-      await client.query('BEGIN');
-      for (let i = 0; i < orderedIds.length; i++) {
-        await client.query(
-          `UPDATE ${tableName} SET display_order = $1, updated_at = NOW() WHERE id = $2`,
-          [i + 1, orderedIds[i]]
-        );
-      }
-      await client.query('COMMIT');
+      await withEsgSchemaSelfHeal(async () => {
+        const client = await activePool.connect();
+        try {
+          await client.query('BEGIN');
+          for (let i = 0; i < orderedIds.length; i++) {
+            await client.query(
+              `UPDATE ${tableName} SET display_order = $1, updated_at = NOW() WHERE id = $2`,
+              [i + 1, orderedIds[i]]
+            );
+          }
+          await client.query('COMMIT');
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+      });
       await safeLogActivity('REORDER', type, `Reordered ${type} (${orderedIds.length})`, actorOf(req), `Updated display order for ${type}`);
       return sendPublishSuccess(res, { message: 'Order updated.', type, count: orderedIds.length });
     } catch (error: any) {
-      await client.query('ROLLBACK').catch(() => {});
       return sendPublishError(res, error);
-    } finally {
-      client.release();
     }
   });
 
@@ -1416,17 +1507,63 @@ export function setupEsgCmsRoutes(app: express.Express) {
         if (!hasActiveDatabase()) {
           return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
         }
-        await ensureSustainabilityTables();
-        await ensureSustainabilityDefaults();
-        await promoteDueScheduledSustainability();
+        const data = await withEsgSchemaSelfHeal(async () => {
+          await ensureSustainabilityDefaults();
+          await promoteDueScheduledSustainability();
 
-        const contentRecords = await db
-          .select()
-          .from(sustainabilityContent)
-          .orderBy(asc(sustainabilityContent.id))
-          .limit(1);
-        const row = contentRecords[0];
+          const contentRecords = await db
+            .select()
+            .from(sustainabilityContent)
+            .orderBy(asc(sustainabilityContent.id))
+            .limit(1);
+          const row = contentRecords[0];
 
+          if (isAuthorizedDraft) {
+            const [inits, socials, mets] = await Promise.all([
+              db
+                .select()
+                .from(sustainabilityInitiatives)
+                .where(ne(sustainabilityInitiatives.status, 'ARCHIVED'))
+                .orderBy(asc(sustainabilityInitiatives.displayOrder), asc(sustainabilityInitiatives.id)),
+              db
+                .select()
+                .from(socialImpactProjects)
+                .where(ne(socialImpactProjects.status, 'ARCHIVED'))
+                .orderBy(asc(socialImpactProjects.displayOrder), asc(socialImpactProjects.id)),
+              db
+                .select()
+                .from(impactMetrics)
+                .where(ne(impactMetrics.status, 'ARCHIVED'))
+                .orderBy(asc(impactMetrics.displayOrder), asc(impactMetrics.id)),
+            ]);
+            return { row, inits, socials, mets };
+          }
+
+          if (row?.status === 'UNPUBLISHED') {
+            return { row, inits: [] as any[], socials: [] as any[], mets: [] as any[] };
+          }
+
+          const [inits, socials, mets] = await Promise.all([
+            db
+              .select()
+              .from(sustainabilityInitiatives)
+              .where(eq(sustainabilityInitiatives.status, 'PUBLISHED'))
+              .orderBy(asc(sustainabilityInitiatives.displayOrder), asc(sustainabilityInitiatives.id)),
+            db
+              .select()
+              .from(socialImpactProjects)
+              .where(eq(socialImpactProjects.status, 'PUBLISHED'))
+              .orderBy(asc(socialImpactProjects.displayOrder), asc(socialImpactProjects.id)),
+            db
+              .select()
+              .from(impactMetrics)
+              .where(eq(impactMetrics.status, 'PUBLISHED'))
+              .orderBy(asc(impactMetrics.displayOrder), asc(impactMetrics.id)),
+          ]);
+          return { row, inits, socials, mets };
+        });
+
+        const { row, inits, socials, mets } = data;
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Pragma', 'no-cache');
 
@@ -1435,23 +1572,6 @@ export function setupEsgCmsRoutes(app: express.Express) {
             row?.draftPayload && typeof row.draftPayload === 'object'
               ? normalizeIncomingPayload(row.draftPayload, row)
               : rowToPayload(row);
-          const [inits, socials, mets] = await Promise.all([
-            db
-              .select()
-              .from(sustainabilityInitiatives)
-              .where(ne(sustainabilityInitiatives.status, 'ARCHIVED'))
-              .orderBy(asc(sustainabilityInitiatives.displayOrder), asc(sustainabilityInitiatives.id)),
-            db
-              .select()
-              .from(socialImpactProjects)
-              .where(ne(socialImpactProjects.status, 'ARCHIVED'))
-              .orderBy(asc(socialImpactProjects.displayOrder), asc(socialImpactProjects.id)),
-            db
-              .select()
-              .from(impactMetrics)
-              .where(ne(impactMetrics.status, 'ARCHIVED'))
-              .orderBy(asc(impactMetrics.displayOrder), asc(impactMetrics.id)),
-          ]);
           return res.status(200).json({
             success: true,
             previewMode: true,
@@ -1479,24 +1599,6 @@ export function setupEsgCmsRoutes(app: express.Express) {
             metrics: [],
           });
         }
-
-        const [inits, socials, mets] = await Promise.all([
-          db
-            .select()
-            .from(sustainabilityInitiatives)
-            .where(eq(sustainabilityInitiatives.status, 'PUBLISHED'))
-            .orderBy(asc(sustainabilityInitiatives.displayOrder), asc(sustainabilityInitiatives.id)),
-          db
-            .select()
-            .from(socialImpactProjects)
-            .where(eq(socialImpactProjects.status, 'PUBLISHED'))
-            .orderBy(asc(socialImpactProjects.displayOrder), asc(socialImpactProjects.id)),
-          db
-            .select()
-            .from(impactMetrics)
-            .where(eq(impactMetrics.status, 'PUBLISHED'))
-            .orderBy(asc(impactMetrics.displayOrder), asc(impactMetrics.id)),
-        ]);
 
         return res.status(200).json({
           success: true,

@@ -29,7 +29,9 @@ import {
   Search,
   HardHat,
   DraftingCompass,
-  Leaf
+  Leaf,
+  Play,
+  Maximize2
 } from 'lucide-react';
 import { FadeIn, StaggerContainer, StaggerItem, InteractiveCard } from './MotionReveal.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
@@ -61,6 +63,138 @@ export interface ServiceItem {
   processSteps: { title: string; desc: string }[];
   faqs: { q: string; a: string }[];
   ctaLabel: string;
+  coverImage?: string;
+  videoUrl?: string;
+  videoPoster?: string;
+  mediaAlt?: string;
+  imagePosition?: 'top' | 'center';
+}
+
+interface FieldExecutionMediaItem {
+  id: string;
+  title: string;
+  category: string;
+  caption: string;
+  src: string;
+  poster?: string;
+  type: 'image' | 'video';
+  alt: string;
+  imagePosition?: 'top' | 'center';
+}
+
+const SERVICE_FIELD_MEDIA_BY_SLUG: Record<
+  string,
+  {
+    coverImage: string;
+    videoUrl?: string;
+    videoPoster?: string;
+    mediaAlt: string;
+    imagePosition?: 'top' | 'center';
+  }
+> = {
+  'building-construction': {
+    coverImage: '/images/services/building-construction.webp',
+    mediaAlt: 'MADECC GROUP crew pouring reinforced concrete on an elevated building slab with steel rebar mesh and formwork',
+    imagePosition: 'center',
+  },
+  'general-contracting': {
+    coverImage: '/images/services/building-construction.webp',
+    mediaAlt: 'MADECC GROUP crew pouring reinforced concrete on an elevated building slab with steel rebar mesh and formwork',
+    imagePosition: 'center',
+  },
+  'structural-engineering': {
+    coverImage: '/images/services/building-construction.webp',
+    mediaAlt: 'Reinforced concrete slab rebar mesh, column starter bars, and edge formwork prepared for structural pour',
+    imagePosition: 'center',
+  },
+  'civil-engineering': {
+    coverImage: '/images/services/mep-plumbing-drainage-poster.webp',
+    videoUrl: '/videos/services/mep-plumbing-drainage.mp4',
+    videoPoster: '/images/services/mep-plumbing-drainage-poster.webp',
+    mediaAlt: 'Installed grey PVC subsurface drainage pipes laid in a concrete-block building trench',
+    imagePosition: 'center',
+  },
+  'civil-infrastructure-planning': {
+    coverImage: '/images/services/mep-plumbing-drainage-poster.webp',
+    videoUrl: '/videos/services/mep-plumbing-drainage.mp4',
+    videoPoster: '/images/services/mep-plumbing-drainage-poster.webp',
+    mediaAlt: 'Installed grey PVC subsurface drainage pipes laid in a concrete-block building trench',
+    imagePosition: 'center',
+  },
+  'construction-supervision': {
+    coverImage: '/images/services/site-supervision.webp',
+    mediaAlt: 'MADECC technician in branded white safety helmet and orange reflective vest inspecting stairwell formwork and rebar',
+    imagePosition: 'top',
+  },
+  'renovation': {
+    coverImage: '/images/services/stairwell-formwork.webp',
+    mediaAlt: 'Timber stairwell formwork adjustment and concrete-block masonry reinforcement during building execution',
+    imagePosition: 'top',
+  },
+};
+
+const FIELD_EXECUTION_SHOWCASE: FieldExecutionMediaItem[] = [
+  {
+    id: 'mep-drainage-video',
+    title: 'MEP Plumbing & Subsurface Drainage',
+    category: 'Site Video · Civil & MEP',
+    caption: 'Exterior PVC drainage lines trenched between concrete-block elevations, vertical riser stacks, and wall sleeve penetrations.',
+    src: '/videos/services/mep-plumbing-drainage.mp4',
+    poster: '/images/services/mep-plumbing-drainage-poster.webp',
+    type: 'video',
+    alt: 'Walkthrough video showing newly installed grey PVC drainage pipes, vertical risers, and block-wall sleeves',
+  },
+  {
+    id: 'concrete-slab-pour',
+    title: 'Reinforced Concrete Slab Casting',
+    category: 'Structural Execution · Building Construction',
+    caption: 'Active suspended slab pour showing steel rebar grid, column starter bars, electrical conduit sleeves, stairwell opening, and timber edge formwork.',
+    src: '/images/services/building-construction.webp',
+    type: 'image',
+    alt: 'Workers transporting and pouring fresh concrete across a reinforced steel slab deck with timber formwork',
+    imagePosition: 'center',
+  },
+  {
+    id: 'site-supervision-ppe',
+    title: 'Site Supervision & PPE Standards',
+    category: 'Quality & Safety · Field Inspection',
+    caption: 'MADECC technician in branded safety helmet and high-visibility vest inspecting formwork alignment and vertical reinforcement inside a masonry shaft.',
+    src: '/images/services/site-supervision.webp',
+    type: 'image',
+    alt: 'MADECC technician wearing white helmet and orange reflective vest checking timber formwork above starter bars',
+    imagePosition: 'top',
+  },
+  {
+    id: 'stairwell-formwork-masonry',
+    title: 'Formwork & Stairwell Masonry',
+    category: 'Construction & Rehabilitation',
+    caption: 'Custom timber ladder framing and bamboo shoring installed within hollow-block stairwell walls prior to structural concrete placement.',
+    src: '/images/services/stairwell-formwork.webp',
+    type: 'image',
+    alt: 'Technician adjusting wooden formwork framing inside a concrete-block stairwell shaft with rebar starters',
+    imagePosition: 'top',
+  },
+];
+
+function resolveFallbackServiceMedia(slugOrName?: string) {
+  const key = String(slugOrName || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (SERVICE_FIELD_MEDIA_BY_SLUG[key]) return SERVICE_FIELD_MEDIA_BY_SLUG[key];
+  if (key.includes('plumbing') || key.includes('drainage') || key.includes('civil') || key.includes('mep')) {
+    return SERVICE_FIELD_MEDIA_BY_SLUG['civil-engineering'];
+  }
+  if (key.includes('supervision') || key.includes('safety') || key.includes('inspection')) {
+    return SERVICE_FIELD_MEDIA_BY_SLUG['construction-supervision'];
+  }
+  if (key.includes('renovation') || key.includes('formwork') || key.includes('masonry')) {
+    return SERVICE_FIELD_MEDIA_BY_SLUG['renovation'];
+  }
+  if (key.includes('building') || key.includes('contracting') || key.includes('structural') || key.includes('concrete')) {
+    return SERVICE_FIELD_MEDIA_BY_SLUG['building-construction'];
+  }
+  return undefined;
 }
 
 const SERVICE_ICON_MAP: Record<string, any> = {
@@ -125,7 +259,8 @@ export const SERVICES_DATA: ServiceItem[] = [
       { q: 'Does MADECC GROUP handle turn-key residential construction?', a: 'Yes. We handle everything from land preparation, structural execution, finishing, to final occupancy certification.' },
       { q: 'What quality standards do you follow for concrete and rebar?', a: 'We strictly adhere to Eurocode / French BAEL standards, testing cement batches and cube compression strengths at accredited labs.' }
     ],
-    ctaLabel: 'Request Building Construction Quote'
+    ctaLabel: 'Request Building Construction Quote',
+    ...SERVICE_FIELD_MEDIA_BY_SLUG['building-construction']
   },
   {
     id: 'civil-engineering',
@@ -163,7 +298,8 @@ export const SERVICES_DATA: ServiceItem[] = [
     faqs: [
       { q: 'How do you handle difficult hillside terrain in Yaoundé/Bafoussam?', a: 'We engineer custom retaining walls (gabions, cantilever RC walls) and benching protocols to guarantee slope stability.' }
     ],
-    ctaLabel: 'Request Civil Engineering Quote'
+    ctaLabel: 'Request Civil Engineering Quote',
+    ...SERVICE_FIELD_MEDIA_BY_SLUG['civil-engineering']
   },
   {
     id: 'structural-engineering',
@@ -200,7 +336,8 @@ export const SERVICES_DATA: ServiceItem[] = [
     faqs: [
       { q: 'Why is a structural audit necessary for old buildings?', a: 'An audit confirms structural load capacity before adding extra floors or converting residential properties into commercial offices.' }
     ],
-    ctaLabel: 'Request Structural Engineering Service'
+    ctaLabel: 'Request Structural Engineering Service',
+    ...SERVICE_FIELD_MEDIA_BY_SLUG['structural-engineering']
   },
   {
     id: 'architectural-design',
@@ -375,7 +512,8 @@ export const SERVICES_DATA: ServiceItem[] = [
     faqs: [
       { q: 'Can MADECC supervise a contractor I hired myself?', a: 'Yes. We act as your independent engineer to ensure your contractor executes the work correctly.' }
     ],
-    ctaLabel: 'Request Site Supervision'
+    ctaLabel: 'Request Site Supervision',
+    ...SERVICE_FIELD_MEDIA_BY_SLUG['construction-supervision']
   },
   {
     id: 'consultancy',
@@ -442,7 +580,8 @@ export const SERVICES_DATA: ServiceItem[] = [
     faqs: [
       { q: 'Can I add a second storey to my existing bungalow?', a: 'Yes, after our structural engineer conducts a core test and foundation inspection to confirm load capacity.' }
     ],
-    ctaLabel: 'Request Renovation Quote'
+    ctaLabel: 'Request Renovation Quote',
+    ...SERVICE_FIELD_MEDIA_BY_SLUG['renovation']
   }
 ];
 
@@ -450,6 +589,7 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
   const { settings } = useSiteSettings();
   const { hero: cmsHero, getSection, isSectionEnabled, getCustomSections } = useCmsPage('services');
   const [selectedService, setSelectedService] = useState<ServiceItem | null>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<FieldExecutionMediaItem | null>(null);
   const [dbServicesList, setDbServicesList] = useState<ServiceItem[]>([]);
   const [dbServicesLoaded, setDbServicesLoaded] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'CONSTRUCTION' | 'WEBSITE'>('ALL');
@@ -473,27 +613,40 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
-          const mapped: ServiceItem[] = data.map((s: any) => ({
-            id: String(s.id),
-            slug: s.slug || `service-${s.id}`,
-            title: s.name,
-            category: s.category || 'Construction & Execution',
-            icon: SERVICE_ICON_MAP[s.icon] || Building2,
-            priceRange: s.priceRange || undefined,
-            shortDesc: s.shortDescription || s.description || '',
-            overview: s.fullDescription || s.overview || s.description || '',
-            whatWeDeliver: Array.isArray(s.whatWeDeliver) && s.whatWeDeliver.length > 0 ? s.whatWeDeliver : ['Professional site execution', 'Quality technical management', 'Full compliance certification'],
-            typicalProjects: Array.isArray(s.typicalProjects) && s.typicalProjects.length > 0 ? s.typicalProjects : ['Residential & Commercial Developments'],
-            deliverables: Array.isArray(s.deliverables) && s.deliverables.length > 0 ? s.deliverables : ['Execution drawings & quality report'],
-            processSteps: Array.isArray(s.processSteps) && s.processSteps.length > 0 ? s.processSteps : [
-              { title: 'Initial Assessment', desc: 'Site survey & scope definition.' },
-              { title: 'Technical Execution', desc: 'Engineering & construction works.' }
-            ],
-            faqs: Array.isArray(s.faqs) && s.faqs.length > 0 ? s.faqs : [
-              { q: 'How do I request a quote for this service?', a: 'Click the Request Quote button to fill out project location and budget details.' }
-            ],
-            ctaLabel: s.ctaText || `Request Quote for ${s.name}`
-          }));
+          const mapped: ServiceItem[] = data.map((s: any) => {
+            const fallbackMedia = resolveFallbackServiceMedia(s.slug || s.name);
+            const galleryArr = Array.isArray(s.gallery) ? s.gallery : [];
+            const dbVideo = galleryArr.find((u: any) => typeof u === 'string' && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(u));
+            const resolvedCover = (typeof s.coverImage === 'string' && s.coverImage.trim()) || fallbackMedia?.coverImage;
+            const resolvedVideo = dbVideo || fallbackMedia?.videoUrl;
+            const resolvedPoster = resolvedVideo ? (fallbackMedia?.videoPoster || resolvedCover) : undefined;
+            return {
+              id: String(s.id),
+              slug: s.slug || `service-${s.id}`,
+              title: s.name,
+              category: s.category || 'Construction & Execution',
+              icon: SERVICE_ICON_MAP[s.icon] || Building2,
+              priceRange: s.priceRange || undefined,
+              shortDesc: s.shortDescription || s.description || '',
+              overview: s.fullDescription || s.overview || s.description || '',
+              whatWeDeliver: Array.isArray(s.whatWeDeliver) && s.whatWeDeliver.length > 0 ? s.whatWeDeliver : ['Professional site execution', 'Quality technical management', 'Full compliance certification'],
+              typicalProjects: Array.isArray(s.typicalProjects) && s.typicalProjects.length > 0 ? s.typicalProjects : ['Residential & Commercial Developments'],
+              deliverables: Array.isArray(s.deliverables) && s.deliverables.length > 0 ? s.deliverables : ['Execution drawings & quality report'],
+              processSteps: Array.isArray(s.processSteps) && s.processSteps.length > 0 ? s.processSteps : [
+                { title: 'Initial Assessment', desc: 'Site survey & scope definition.' },
+                { title: 'Technical Execution', desc: 'Engineering & construction works.' }
+              ],
+              faqs: Array.isArray(s.faqs) && s.faqs.length > 0 ? s.faqs : [
+                { q: 'How do I request a quote for this service?', a: 'Click the Request Quote button to fill out project location and budget details.' }
+              ],
+              ctaLabel: s.ctaText || `Request Quote for ${s.name}`,
+              coverImage: resolvedCover,
+              videoUrl: resolvedVideo,
+              videoPoster: resolvedPoster,
+              mediaAlt: fallbackMedia?.mediaAlt || `${s.name} — MADECC GROUP`,
+              imagePosition: fallbackMedia?.imagePosition || 'center',
+            };
+          });
           setDbServicesList(mapped);
           setDbServicesLoaded(true);
         }
@@ -647,15 +800,41 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
               return (
                 <StaggerItem
                   key={service.id}
-                  className="bg-white rounded-3xl p-6 border border-slate-200/90 shadow-md hover:shadow-xl transition-all duration-300 flex flex-col justify-between group hover:border-amber-400"
+                  className="bg-white rounded-3xl overflow-hidden border border-slate-200/90 shadow-md hover:shadow-xl transition-all duration-300 flex flex-col justify-between group hover:border-amber-400"
                 >
                   <div>
+                    {service.coverImage && (
+                      <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-900">
+                        <img
+                          src={service.coverImage}
+                          alt={service.mediaAlt || service.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${
+                            service.imagePosition === 'top' ? 'object-top' : 'object-center'
+                          }`}
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent pointer-events-none" />
+                        {service.videoUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedService(service)}
+                            aria-label={`Play field video for ${service.title}`}
+                            className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/85 text-amber-400 text-xs font-semibold backdrop-blur-xs hover:bg-amber-500 hover:text-slate-950 transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>Site Video</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    <div className="p-6 pb-0">
                     <div className="flex items-center justify-between mb-4">
                       <div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center group-hover:bg-amber-500 group-hover:text-slate-950 transition-colors">
                         <IconComp className="w-6 h-6" />
                       </div>
-                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50 px-2.5 py-1 rounded-full border border-slate-100">
-                        {service.category.split('&')[0]}
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {service.category.split('&')[0].trim()}
                       </span>
                     </div>
 
@@ -675,19 +854,20 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
                         </div>
                       ))}
                     </div>
+                    </div>
                   </div>
 
-                  <div className="pt-4 border-t border-slate-100 space-y-2">
+                  <div className="px-6 pb-6 pt-4 mt-4 border-t border-slate-100 space-y-2">
                     <button
                       onClick={() => setSelectedService(service)}
-                      className="w-full py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-800 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 border border-slate-200"
+                      className="w-full py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-800 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 border border-slate-200 cursor-pointer"
                     >
                       <FileText className="w-3.5 h-3.5 text-amber-600" /> View Details & Deliverables
                     </button>
 
                     <button
                       onClick={() => handleSelectServiceForQuote(service.title)}
-                      className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs rounded-xl shadow-sm transition-all flex items-center justify-center gap-1.5"
+                      className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs rounded-xl shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       {service.ctaLabel} &rarr;
                     </button>
@@ -698,6 +878,144 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
           </StaggerContainer>
         </div>
         )}
+
+        {/* 2B. ON-SITE FIELD EXECUTION SHOWCASE */}
+        <FadeIn className="space-y-8">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 pb-6">
+            <div className="max-w-2xl">
+              <div className="text-xs font-semibold text-amber-700 mb-2">
+                Verified Field Documentation
+              </div>
+              <h2 className="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
+                Live Construction &amp; MEP Execution in the Field
+              </h2>
+              <p className="text-slate-600 text-sm sm:text-base mt-2 leading-relaxed">
+                Real job-site photography and walkthrough footage from active structural concrete, formwork, masonry, and subsurface plumbing works across Cameroon.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateToTab('request-a-quote')}
+              className="self-start md:self-auto px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Book a Site Assessment</span>
+              <ArrowRight className="w-3.5 h-3.5 text-amber-400" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Featured Vertical Site Video (9:16 preserved without cropping) */}
+            {(() => {
+              const videoItem = FIELD_EXECUTION_SHOWCASE[0];
+              return (
+                <article className="lg:col-span-5 bg-slate-950 rounded-3xl overflow-hidden border border-slate-800 shadow-xl flex flex-col">
+                  <div className="relative bg-black flex items-center justify-center flex-1 min-h-[380px]">
+                    <video
+                      src={videoItem.src}
+                      poster={videoItem.poster}
+                      controls
+                      playsInline
+                      muted
+                      preload="metadata"
+                      aria-label={videoItem.alt}
+                      className="w-full h-full max-h-[540px] object-contain"
+                    />
+                  </div>
+                  <div className="p-6 space-y-2 border-t border-slate-800">
+                    <div className="text-xs text-amber-400 font-medium">
+                      {videoItem.category}
+                    </div>
+                    <h3 className="text-lg font-bold text-white">
+                      {videoItem.title}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                      {videoItem.caption}
+                    </p>
+                  </div>
+                </article>
+              );
+            })()}
+
+            {/* Editorial Field Photography Grid */}
+            <div className="lg:col-span-7 flex flex-col gap-6">
+              {/* Landscape Slab Pour Hero Photo */}
+              {(() => {
+                const slabItem = FIELD_EXECUTION_SHOWCASE[1];
+                return (
+                  <article className="bg-white rounded-3xl overflow-hidden border border-slate-200 shadow-md group flex flex-col">
+                    <button
+                      type="button"
+                      onClick={() => setLightboxMedia(slabItem)}
+                      className="relative aspect-[4/3] w-full overflow-hidden bg-slate-900 text-left cursor-pointer"
+                    >
+                      <img
+                        src={slabItem.src}
+                        alt={slabItem.alt}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-103"
+                      />
+                      <span className="absolute top-3 right-3 w-9 h-9 rounded-lg bg-slate-950/75 text-white flex items-center justify-center opacity-90 group-hover:opacity-100 transition-opacity">
+                        <Maximize2 className="w-4 h-4" />
+                      </span>
+                    </button>
+                    <div className="p-5 sm:p-6 space-y-1.5">
+                      <div className="text-xs text-slate-500 font-medium">
+                        {slabItem.category}
+                      </div>
+                      <h3 className="text-lg font-bold text-slate-900">
+                        {slabItem.title}
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                        {slabItem.caption}
+                      </p>
+                    </div>
+                  </article>
+                );
+              })()}
+
+              {/* Two Portrait Site Execution Photos (3:4 preserved with object-top) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 flex-1">
+                {FIELD_EXECUTION_SHOWCASE.slice(2).map((photo) => (
+                  <article
+                    key={photo.id}
+                    className="bg-white rounded-3xl overflow-hidden border border-slate-200 shadow-md group flex flex-col"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setLightboxMedia(photo)}
+                      className="relative aspect-[3/4] w-full overflow-hidden bg-slate-900 text-left cursor-pointer"
+                    >
+                      <img
+                        src={photo.src}
+                        alt={photo.alt}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-103 ${
+                          photo.imagePosition === 'top' ? 'object-top' : 'object-center'
+                        }`}
+                      />
+                      <span className="absolute top-3 right-3 w-8 h-8 rounded-lg bg-slate-950/75 text-white flex items-center justify-center opacity-90 group-hover:opacity-100 transition-opacity">
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </span>
+                    </button>
+                    <div className="p-5 space-y-1.5 flex-1">
+                      <div className="text-xs text-slate-500 font-medium">
+                        {photo.category}
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        {photo.title}
+                      </h3>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {photo.caption}
+                      </p>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          </div>
+        </FadeIn>
 
         {/* 3. HOW WE WORK (PROCESS SECTION) */}
         {isSectionEnabled('process', true) && (
@@ -890,6 +1208,31 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
               {selectedService.overview}
             </p>
 
+            {(selectedService.videoUrl || selectedService.coverImage) && (
+              <div className="mb-6 rounded-2xl overflow-hidden bg-slate-950 border border-slate-200">
+                {selectedService.videoUrl ? (
+                  <video
+                    src={selectedService.videoUrl}
+                    poster={selectedService.videoPoster || selectedService.coverImage}
+                    controls
+                    playsInline
+                    muted
+                    preload="metadata"
+                    className="w-full max-h-[420px] object-contain mx-auto bg-black"
+                  />
+                ) : (
+                  <img
+                    src={selectedService.coverImage}
+                    alt={selectedService.mediaAlt || selectedService.title}
+                    referrerPolicy="no-referrer"
+                    className={`w-full max-h-[380px] object-cover ${
+                      selectedService.imagePosition === 'top' ? 'object-top' : 'object-center'
+                    }`}
+                  />
+                )}
+              </div>
+            )}
+
             <div className="space-y-6 text-xs sm:text-sm">
               <div>
                 <h4 className="font-bold text-slate-900 text-sm mb-2 flex items-center gap-1.5">
@@ -953,6 +1296,44 @@ export const Services: React.FC<ServicesProps> = ({ onNavigateToTab }) => {
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* FIELD PHOTO LIGHTBOX */}
+      {lightboxMedia && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setLightboxMedia(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxMedia.title}
+        >
+          <div
+            className="relative max-w-4xl w-full bg-slate-900 rounded-3xl overflow-hidden border border-slate-800 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxMedia(null)}
+              aria-label="Close photo preview"
+              className="absolute right-4 top-4 z-10 w-10 h-10 rounded-full bg-slate-950/80 hover:bg-slate-800 text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <div className="bg-black flex items-center justify-center">
+              <img
+                src={lightboxMedia.src}
+                alt={lightboxMedia.alt}
+                referrerPolicy="no-referrer"
+                className="max-h-[75vh] w-auto object-contain"
+              />
+            </div>
+            <div className="p-5 sm:p-6 border-t border-slate-800 space-y-1">
+              <div className="text-xs text-amber-400 font-medium">{lightboxMedia.category}</div>
+              <h3 className="text-lg font-bold text-white">{lightboxMedia.title}</h3>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{lightboxMedia.caption}</p>
+            </div>
           </div>
         </div>
       )}

@@ -2126,3 +2126,76 @@ export async function assignMediaToContentTarget(payload: {
   };
 }
 
+export interface RootMediaSyncChangeItem {
+  table: string;
+  recordId: number | string;
+  recordLabel: string;
+  field: string;
+  previousValue: string | null;
+  nextValue: string;
+  applied: boolean;
+}
+
+export interface RootMediaSyncTableSummaryItem {
+  table: string;
+  checked: number;
+  updated: number;
+  skippedReason?: string;
+}
+
+export interface RootMediaSyncReportData {
+  success: boolean;
+  databaseConnected: boolean;
+  dryRun: boolean;
+  triggeredBy: string;
+  message: string;
+  scannedPublicFiles: number;
+  publicFolders: Array<{ folder: string; count: number }>;
+  mediaLibraryNewlyRegistered: number;
+  mediaLibraryAlreadyRegistered: number;
+  totalUpdated: number;
+  tables: RootMediaSyncTableSummaryItem[];
+  changes: RootMediaSyncChangeItem[];
+  ranAt: string;
+  error?: string;
+}
+
+export async function fetchRootMediaSyncStatus(opts?: {
+  authToken?: string | null;
+}): Promise<RootMediaSyncReportData | null> {
+  try {
+    const headers: Record<string, string> = {};
+    if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+    const res = await fetch('/api/cms/media/sync-root-status', {
+      headers,
+      credentials: 'include',
+    });
+    const data = await res.json().catch(() => null);
+    return data as RootMediaSyncReportData | null;
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerRootMediaSyncToDb(opts?: {
+  dryRun?: boolean;
+  authToken?: string | null;
+  csrfHeaders?: Record<string, string>;
+}): Promise<RootMediaSyncReportData | null> {
+  try {
+    const csrf = opts?.csrfHeaders || (await getCsrfHeaders().catch(() => ({})));
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...csrf };
+    if (opts?.authToken) headers['Authorization'] = `Bearer ${opts.authToken}`;
+    const res = await fetch('/api/cms/media/sync-root-to-db', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: JSON.stringify({ dryRun: Boolean(opts?.dryRun) }),
+    });
+    const data = await res.json().catch(() => null);
+    return data as RootMediaSyncReportData | null;
+  } catch {
+    return null;
+  }
+}
+

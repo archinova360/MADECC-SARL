@@ -103,13 +103,13 @@
         }, true);
       })();
     </script>
-    <title>MADECC GROUP</title>
-    <meta name="description" content="A production-ready full-stack website and administrative platform for MADECC GROUP, a premier construction and project management company." />
-    <meta name="theme-color" content="#0a0a0b" />
+    <title>MADECC GROUP — Construction & Civil Engineering</title>
+    <meta name="description" content="MADECC GROUP delivers civil engineering, construction management, quantity surveying, cost estimation tools, and digital infrastructure solutions in Cameroon." />
+    <meta name="theme-color" content="#0f172a" />
     
     <!-- Open Graph / Social Media -->
-    <meta property="og:title" content="MADECC GROUP" />
-    <meta property="og:description" content="A production-ready full-stack website and administrative platform for MADECC GROUP, a premier construction and project management company." />
+    <meta property="og:title" content="MADECC GROUP — Construction & Civil Engineering" />
+    <meta property="og:description" content="MADECC GROUP delivers civil engineering, construction management, quantity surveying, cost estimation tools, and digital infrastructure solutions in Cameroon." />
     <meta property="og:url" content="https://madeccgroup.online/" />
     <meta property="og:type" content="website" />
     <meta property="og:image" content="https://madeccgroup.online/logo.webp" />
@@ -117,8 +117,8 @@
 
     <!-- Twitter Cards -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="MADECC GROUP" />
-    <meta name="twitter:description" content="A production-ready full-stack website and administrative platform for MADECC GROUP, a premier construction and project management company." />
+    <meta name="twitter:title" content="MADECC GROUP — Construction & Civil Engineering" />
+    <meta name="twitter:description" content="MADECC GROUP delivers civil engineering, construction management, quantity surveying, cost estimation tools, and digital infrastructure solutions in Cameroon." />
     <meta name="twitter:image" content="https://madeccgroup.online/logo.webp" />
 
     <!-- PWA & Mobile Web App Meta -->
@@ -153,15 +153,7 @@
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" />
     </noscript>
 
-    <!-- Preload Responsive Hero LCP Image matching HeroVideoPlayer srcSet -->
-    <link
-      rel="preload"
-      as="image"
-      href="https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=800&q=75&fm=webp"
-      imagesrcset="https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=480&q=70&fm=webp 480w, https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=768&q=75&fm=webp 768w, https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1200&q=80&fm=webp 1200w"
-      imagesizes="(max-width: 768px) 100vw, 1200px"
-      fetchpriority="high"
-    />
+    <!-- Hero LCP media is loaded dynamically from live Neon PostgreSQL / Cloudinary / Supabase / public/ -->
 
     <!-- Structured Data (JSON-LD) for LocalBusiness / GeneralContractor -->
     <script type="application/ld+json">
@@ -203,37 +195,13 @@
     </script>
 
     <style>html,body{background-color:#0a0a0b;color:#e2e8f0;margin:0}main{min-height:100vh}</style>
-    <!-- Google AdSense Account Config & Performance-Optimized Idle Loading (Eliminates main-thread blocking during initial paint) -->
+    <!-- Google AdSense Verification & Non-Blocking Async Tag (always discoverable on first crawl for AdSense approval) -->
     <meta name="google-adsense-account" content="ca-pub-7227721489757915" />
-    <script>
-      (function() {
-        var adsLoaded = false;
-        function loadAdSense() {
-          if (adsLoaded) return;
-          adsLoaded = true;
-          window.removeEventListener('scroll', loadAdSense);
-          window.removeEventListener('pointerdown', loadAdSense);
-          window.removeEventListener('touchstart', loadAdSense);
-          window.removeEventListener('keydown', loadAdSense);
-          var s = document.createElement('script');
-          s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7227721489757915';
-          s.crossOrigin = 'anonymous';
-          s.async = true;
-          document.head.appendChild(s);
-        }
-        window.addEventListener('scroll', loadAdSense, { passive: true, once: true });
-        window.addEventListener('pointerdown', loadAdSense, { passive: true, once: true });
-        window.addEventListener('touchstart', loadAdSense, { passive: true, once: true });
-        window.addEventListener('keydown', loadAdSense, { passive: true, once: true });
-        window.addEventListener('load', function() {
-          if ('requestIdleCallback' in window) {
-            window.requestIdleCallback(loadAdSense, { timeout: 8500 });
-          } else {
-            setTimeout(loadAdSense, 8500);
-          }
-        }, { once: true });
-      })();
-    </script>
+    <script
+      async
+      src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7227721489757915"
+      crossorigin="anonymous"
+    ></script>
   </head>
   <body>
     <div id="root"></div>

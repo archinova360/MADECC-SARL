@@ -247,10 +247,14 @@ export async function ensureCmsTables(force = false): Promise<void> {
         ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL;
         ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL;
 
+        ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS title TEXT;
+        ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS change_summary TEXT;
+        ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS author TEXT DEFAULT 'MADECC CMS Admin';
         ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
         ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS action_type TEXT DEFAULT 'PUBLISH';
         ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE;
         ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS is_published BOOLEAN DEFAULT false;
+        ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
       `);
 
       // 1b. Non-destructive backfill for null defaults on pre-existing legacy rows
@@ -259,26 +263,263 @@ export async function ensureCmsTables(force = false): Promise<void> {
         UPDATE page_contents SET review_status = 'NOT_REVIEWED' WHERE review_status IS NULL;
       `);
 
-      // 1c. Isolated additive columns on other existing CMS tables
+      // 1c. Ensure all core CMS content tables exist & apply isolated additive columns
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS categories (
+          id SERIAL PRIMARY KEY,
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE
+        );
+
+        CREATE TABLE IF NOT EXISTS projects (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          budget NUMERIC,
+          location TEXT NOT NULL DEFAULT '',
+          start_date TIMESTAMP WITHOUT TIME ZONE,
+          end_date TIMESTAMP WITHOUT TIME ZONE,
+          status TEXT NOT NULL DEFAULT 'planning',
+          category_id INTEGER,
+          image TEXT NOT NULL DEFAULT '',
+          image_alt TEXT,
+          gallery_images JSONB DEFAULT '[]'::jsonb,
+          publish_status TEXT NOT NULL DEFAULT 'PUBLISHED',
+          video_url TEXT,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS project_progress (
+          id SERIAL PRIMARY KEY,
+          project_id INTEGER NOT NULL,
+          milestone_name TEXT NOT NULL,
+          percentage INTEGER NOT NULL DEFAULT 0,
+          date TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
+          description TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending'
+        );
+
+        CREATE TABLE IF NOT EXISTS blog_posts (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          content TEXT NOT NULL DEFAULT '',
+          author_id INTEGER,
+          published_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
+          image TEXT NOT NULL DEFAULT '',
+          image_alt TEXT,
+          video_url TEXT,
+          summary TEXT NOT NULL DEFAULT '',
+          category TEXT NOT NULL DEFAULT 'Engineering',
+          status TEXT NOT NULL DEFAULT 'PUBLISHED'
+        );
+
+        CREATE TABLE IF NOT EXISTS reviews (
+          id SERIAL PRIMARY KEY,
+          author_name TEXT NOT NULL,
+          rating INTEGER NOT NULL DEFAULT 5,
+          text TEXT NOT NULL DEFAULT '',
+          approved BOOLEAN NOT NULL DEFAULT false,
+          approved_at TIMESTAMP WITHOUT TIME ZONE,
+          project_name TEXT,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS gallery_items (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          image_url TEXT NOT NULL DEFAULT '',
+          video_url TEXT,
+          category TEXT NOT NULL DEFAULT 'General',
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS hero_banners (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          subtitle TEXT,
+          image_url TEXT NOT NULL DEFAULT '',
+          video_url TEXT,
+          display_order INTEGER NOT NULL DEFAULT 0,
+          active BOOLEAN NOT NULL DEFAULT true
+        );
+
+        CREATE TABLE IF NOT EXISTS company_documents (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          file_url TEXT NOT NULL,
+          doc_type TEXT NOT NULL DEFAULT 'general',
+          version TEXT NOT NULL DEFAULT '1.0',
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS team_members (
+          id SERIAL PRIMARY KEY,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL,
+          specialization TEXT NOT NULL DEFAULT '',
+          image TEXT,
+          email TEXT,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS faq_categories (
+          id SERIAL PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          slug TEXT NOT NULL UNIQUE,
+          description TEXT,
+          icon TEXT DEFAULT 'HelpCircle',
+          display_order INTEGER NOT NULL DEFAULT 1,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS faqs (
+          id SERIAL PRIMARY KEY,
+          question TEXT NOT NULL,
+          answer TEXT NOT NULL,
+          category_id INTEGER,
+          category_name TEXT NOT NULL DEFAULT 'General',
+          tags JSON,
+          featured BOOLEAN NOT NULL DEFAULT false,
+          display_order INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'PUBLISHED',
+          author TEXT DEFAULT 'MADECC Editorial Team',
+          reviewer TEXT,
+          published_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now(),
+          seo_title TEXT,
+          seo_description TEXT,
+          related_service TEXT,
+          related_page TEXT,
+          created_by TEXT,
+          updated_by TEXT,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
+          updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS cms_activity_logs (
+          id SERIAL PRIMARY KEY,
+          module TEXT NOT NULL,
+          action TEXT NOT NULL,
+          record_id TEXT NOT NULL,
+          record_title TEXT NOT NULL,
+          performed_by TEXT NOT NULL,
+          details TEXT NOT NULL DEFAULT '',
+          timestamp TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS cms_content_revisions (
+          id SERIAL PRIMARY KEY,
+          module TEXT NOT NULL,
+          record_id INTEGER NOT NULL,
+          version_number INTEGER NOT NULL DEFAULT 1,
+          snapshot JSON NOT NULL,
+          created_by TEXT NOT NULL DEFAULT 'MADECC Admin',
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS audit_logs (
+          id SERIAL PRIMARY KEY,
+          user_id TEXT,
+          user_email TEXT,
+          action TEXT NOT NULL,
+          details TEXT NOT NULL DEFAULT '',
+          ip_address TEXT,
+          timestamp TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
+
+        ALTER TABLE categories ADD COLUMN IF NOT EXISTS slug TEXT;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS budget NUMERIC;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS start_date TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS end_date TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'planning';
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS category_id INTEGER;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS image_alt TEXT;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS gallery_images JSONB DEFAULT '[]'::jsonb;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS publish_status TEXT DEFAULT 'PUBLISHED';
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS video_url TEXT;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE project_progress ADD COLUMN IF NOT EXISTS milestone_name TEXT;
+        ALTER TABLE project_progress ADD COLUMN IF NOT EXISTS percentage INTEGER DEFAULT 0;
+        ALTER TABLE project_progress ADD COLUMN IF NOT EXISTS date TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+        ALTER TABLE project_progress ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '';
+        ALTER TABLE project_progress ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending';
+
+        ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS author_id INTEGER;
+        ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+        ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS image_alt TEXT;
+        ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS video_url TEXT;
+        ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS summary TEXT DEFAULT '';
+        ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'Engineering';
+        ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS approved BOOLEAN DEFAULT false;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS project_name TEXT;
+        ALTER TABLE reviews ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE gallery_items ADD COLUMN IF NOT EXISTS video_url TEXT;
+        ALTER TABLE gallery_items ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'General';
+        ALTER TABLE gallery_items ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE hero_banners ADD COLUMN IF NOT EXISTS subtitle TEXT;
+        ALTER TABLE hero_banners ADD COLUMN IF NOT EXISTS video_url TEXT;
+        ALTER TABLE hero_banners ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 0;
+        ALTER TABLE hero_banners ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true;
+
+        ALTER TABLE company_documents ADD COLUMN IF NOT EXISTS doc_type TEXT DEFAULT 'general';
+        ALTER TABLE company_documents ADD COLUMN IF NOT EXISTS version TEXT DEFAULT '1.0';
+        ALTER TABLE company_documents ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE team_members ADD COLUMN IF NOT EXISTS image TEXT;
+        ALTER TABLE team_members ADD COLUMN IF NOT EXISTS email TEXT;
+        ALTER TABLE team_members ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE faq_categories ADD COLUMN IF NOT EXISTS description TEXT;
+        ALTER TABLE faq_categories ADD COLUMN IF NOT EXISTS icon TEXT DEFAULT 'HelpCircle';
+        ALTER TABLE faq_categories ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 1;
+        ALTER TABLE faq_categories ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS category_id INTEGER;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS category_name TEXT DEFAULT 'General';
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS tags JSON;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT false;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 1;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS author TEXT DEFAULT 'MADECC Editorial Team';
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS reviewer TEXT;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS seo_title TEXT;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS seo_description TEXT;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS related_service TEXT;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS related_page TEXT;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS created_by TEXT;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS updated_by TEXT;
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+        ALTER TABLE faqs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE cms_activity_logs ADD COLUMN IF NOT EXISTS module TEXT DEFAULT 'CMS';
+        ALTER TABLE cms_activity_logs ADD COLUMN IF NOT EXISTS action TEXT DEFAULT 'UPDATE';
+        ALTER TABLE cms_activity_logs ADD COLUMN IF NOT EXISTS record_id TEXT DEFAULT '';
+        ALTER TABLE cms_activity_logs ADD COLUMN IF NOT EXISTS record_title TEXT DEFAULT '';
+        ALTER TABLE cms_activity_logs ADD COLUMN IF NOT EXISTS performed_by TEXT DEFAULT 'MADECC Admin';
+        ALTER TABLE cms_activity_logs ADD COLUMN IF NOT EXISTS details TEXT DEFAULT '';
+        ALTER TABLE cms_activity_logs ADD COLUMN IF NOT EXISTS timestamp TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE cms_content_revisions ADD COLUMN IF NOT EXISTS version_number INTEGER DEFAULT 1;
+        ALTER TABLE cms_content_revisions ADD COLUMN IF NOT EXISTS snapshot JSON;
+        ALTER TABLE cms_content_revisions ADD COLUMN IF NOT EXISTS created_by TEXT DEFAULT 'MADECC Admin';
+        ALTER TABLE cms_content_revisions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+        ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_id TEXT;
+        ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_email TEXT;
+        ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS ip_address TEXT;
+        ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS details TEXT DEFAULT '';
+        ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS timestamp TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+      `);
+
       await client.query(`
         DO $$
         BEGIN
-          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'projects') THEN
-            ALTER TABLE projects ADD COLUMN IF NOT EXISTS image_alt TEXT;
-            ALTER TABLE projects ADD COLUMN IF NOT EXISTS gallery_images JSONB DEFAULT '[]'::jsonb;
-            ALTER TABLE projects ADD COLUMN IF NOT EXISTS publish_status TEXT DEFAULT 'PUBLISHED';
-          END IF;
-
-          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'blog_posts') THEN
-            ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS image_alt TEXT;
-            ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
-          END IF;
-
-          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'page_content_revisions') THEN
-            ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
-            ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE;
-            ALTER TABLE page_content_revisions ADD COLUMN IF NOT EXISTS action_type TEXT DEFAULT 'PUBLISH';
-          END IF;
 
           IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'media_library') THEN
             ALTER TABLE media_library ADD COLUMN IF NOT EXISTS description TEXT;
@@ -488,6 +729,108 @@ export async function ensureCmsTables(force = false): Promise<void> {
         status TEXT NOT NULL DEFAULT 'PUBLISHED',
         updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
       );
+
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS file_fingerprint TEXT;
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS bucket_name TEXT;
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS object_path TEXT;
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS public_id TEXT;
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS resource_type TEXT;
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS file_url TEXT;
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS owner_user_id INTEGER;
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS owner_email TEXT;
+      ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITHOUT TIME ZONE;
+
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS doc_type TEXT DEFAULT 'Legal Document';
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS summary TEXT;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS content_html TEXT DEFAULT '';
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'DRAFT';
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS effective_date TEXT;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS last_updated_date TEXT;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS review_status TEXT DEFAULT 'REVIEW_REQUIRED';
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS legal_review_warning TEXT DEFAULT 'Requires review by qualified legal counsel before treating as final statutory text.';
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS requires_professional_review BOOLEAN DEFAULT true;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS draft_data JSONB;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS published_data JSONB;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS scheduled_publish_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS updated_by TEXT DEFAULT 'MADECC Admin';
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+      ALTER TABLE legal_documents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+      ALTER TABLE legal_document_revisions ADD COLUMN IF NOT EXISTS change_summary TEXT;
+      ALTER TABLE legal_document_revisions ADD COLUMN IF NOT EXISTS author TEXT DEFAULT 'MADECC Admin';
+      ALTER TABLE legal_document_revisions ADD COLUMN IF NOT EXISTS is_published BOOLEAN DEFAULT false;
+      ALTER TABLE legal_document_revisions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS grammar_issues_count INTEGER DEFAULT 0;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS readability_score INTEGER DEFAULT 0;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS repeated_phrases_count INTEGER DEFAULT 0;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS hype_flags_count INTEGER DEFAULT 0;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS fact_check_issues JSONB DEFAULT '[]'::jsonb;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS report_json JSONB DEFAULT '{}'::jsonb;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS reviewer_notes TEXT;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS reviewed_by TEXT;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+      ALTER TABLE content_reviews ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS target_title TEXT;
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS from_status TEXT;
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS to_status TEXT;
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS version INTEGER;
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS scheduled_for TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS success BOOLEAN DEFAULT true;
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS error_message TEXT;
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS performed_by TEXT DEFAULT 'MADECC Admin';
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS details TEXT;
+      ALTER TABLE publication_history ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS mode TEXT DEFAULT 'non_intrusive_banner';
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS timezone TEXT DEFAULT 'Africa/Douala';
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS start_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS end_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS estimated_completion TEXT;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS affected_scope TEXT;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS allow_admin_bypass BOOLEAN DEFAULT true;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS require_manual_confirm BOOLEAN DEFAULT false;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS full_site_advisory BOOLEAN DEFAULT false;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS subscribers_json JSONB DEFAULT '[]'::jsonb;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS last_smtp_dispatch_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS last_smtp_status TEXT;
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS created_by TEXT DEFAULT 'MADECC Admin';
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS updated_by TEXT DEFAULT 'MADECC Admin';
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+      ALTER TABLE maintenance_schedules ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'NOTICE';
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS priority INTEGER DEFAULT 1;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS display_location TEXT DEFAULT 'site_wide_banner';
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS target_pages JSONB DEFAULT '[]'::jsonb;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS cta_text TEXT;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS cta_link TEXT;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS dismissible BOOLEAN DEFAULT true;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT false;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS publish_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS expire_at TIMESTAMP WITHOUT TIME ZONE;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS timezone TEXT DEFAULT 'Africa/Douala';
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS notify_subscribers_smtp BOOLEAN DEFAULT false;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS last_smtp_status TEXT;
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS created_by TEXT DEFAULT 'MADECC Admin';
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+      ALTER TABLE visitor_announcements ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
+
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS page_group TEXT DEFAULT 'public';
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS meta_description TEXT;
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS robots_index BOOLEAN DEFAULT true;
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS robots_follow BOOLEAN DEFAULT true;
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS include_in_sitemap BOOLEAN DEFAULT true;
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS priority TEXT DEFAULT '0.8';
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS changefreq TEXT DEFAULT 'weekly';
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS is_system_route BOOLEAN DEFAULT false;
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
+      ALTER TABLE site_routes_config ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now();
     `);
 
     // 3. Seed Legal Documents idempotently (DRAFT status with legal review warning until admin publishes/approves)
@@ -564,7 +907,23 @@ export async function ensureCmsTables(force = false): Promise<void> {
       );
     }
 
-      // 6. Verify page_contents schema matches Drizzle select columns before setting ensured flag
+      // 6. Verify page_contents schema matches Drizzle select columns, auto-healing any missing columns
+      const colTypes: Record<string, string> = {
+        id: 'SERIAL',
+        slug: "TEXT NOT NULL DEFAULT ''",
+        title: "TEXT NOT NULL DEFAULT 'Untitled'",
+        page_group: "TEXT DEFAULT 'public'",
+        status: "TEXT NOT NULL DEFAULT 'PUBLISHED'",
+        review_status: "TEXT DEFAULT 'NOT_REVIEWED'",
+        hero_config: 'JSON',
+        sections: 'JSON',
+        seo: 'JSON',
+        draft_data: 'JSON',
+        published_data: 'JSON',
+        version: 'INTEGER NOT NULL DEFAULT 1',
+        scheduled_publish_at: 'TIMESTAMP WITHOUT TIME ZONE',
+        last_publish_error: 'TEXT',
+      };
       const colCheck = await client.query(`
         SELECT column_name
         FROM information_schema.columns
@@ -572,25 +931,10 @@ export async function ensureCmsTables(force = false): Promise<void> {
           AND table_name = 'page_contents'
       `);
       const presentCols = new Set(colCheck.rows.map((r: any) => String(r.column_name)));
-      const requiredCols = [
-        'id',
-        'slug',
-        'title',
-        'page_group',
-        'status',
-        'review_status',
-        'hero_config',
-        'sections',
-        'seo',
-        'draft_data',
-        'published_data',
-        'version',
-        'scheduled_publish_at',
-        'last_publish_error',
-      ];
-      const missingCols = requiredCols.filter((c) => !presentCols.has(c));
-      if (missingCols.length > 0) {
-        throw new Error(`page_contents schema missing required columns: ${missingCols.join(', ')}`);
+      const missingCols = Object.keys(colTypes).filter((c) => !presentCols.has(c));
+      for (const col of missingCols) {
+        if (col === 'id') continue;
+        await client.query(`ALTER TABLE page_contents ADD COLUMN IF NOT EXISTS ${col} ${colTypes[col]};`);
       }
 
       cmsTablesEnsured = true;

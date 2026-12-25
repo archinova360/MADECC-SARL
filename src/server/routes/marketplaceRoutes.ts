@@ -19,10 +19,22 @@ import {
   parseSafeNumeric,
   sendPublishError,
   sendPublishSuccess,
+  withSchemaSelfHeal,
 } from '../publishingContract.ts';
-import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
+import { ensurePublishingTables, recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
+import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
 import { sendEmail } from '../mailService.ts';
 import { logAudit } from '../../lib/audit.ts';
+
+function withMarketplaceSelfHeal<T>(operation: () => T): Promise<Awaited<T>> {
+  return withSchemaSelfHeal(operation, async (force) => {
+    await Promise.all([
+      ensureSalesTables(force),
+      ensurePublishingTables(force),
+      ensureCmsTables(force),
+    ]);
+  });
+}
 
 const LICENCE_MAX_ACTIVATIONS: Record<string, number> = {
   NONE: 0,
@@ -59,12 +71,11 @@ export const DEFAULT_MARKETPLACE_CATEGORIES = [
 export async function issueLicensesAndCountSalesForVerifiedOrder(orderId: number): Promise<any[]> {
   const activePool = getOrInitPool();
   if (!activePool) return [];
-  await ensureSalesTables();
-
-  const orderRes = await activePool.query('SELECT * FROM sales_orders WHERE id = $1 LIMIT 1', [orderId]);
-  if (orderRes.rows.length === 0) return [];
-  const order = orderRes.rows[0];
-  if (order.payment_status !== 'VERIFIED_PAID') return [];
+  return withMarketplaceSelfHeal(async () => {
+    const orderRes = await activePool.query('SELECT * FROM sales_orders WHERE id = $1 LIMIT 1', [orderId]);
+    if (orderRes.rows.length === 0) return [];
+    const order = orderRes.rows[0];
+    if (order.payment_status !== 'VERIFIED_PAID') return [];
 
   // Assign official receipt number once
   if (!order.receipt_number) {
@@ -147,7 +158,8 @@ export async function issueLicensesAndCountSalesForVerifiedOrder(orderId: number
     }
   }
 
-  return issued;
+    return issued;
+  });
 }
 
 /**
@@ -172,10 +184,8 @@ export async function evaluateCouponCode(params: {
   if (!activePool) {
     return { valid: false, code: cleanCode, discountAmount: 0, message: 'Database unavailable to verify coupon.' };
   }
-  await ensureSalesTables();
-  const res = await activePool.query(
-    'SELECT * FROM marketplace_coupons WHERE UPPER(code) = $1 LIMIT 1',
-    [cleanCode]
+  const res = await withMarketplaceSelfHeal(() =>
+    activePool.query('SELECT * FROM marketplace_coupons WHERE UPPER(code) = $1 LIMIT 1', [cleanCode])
   );
   if (res.rows.length === 0) {
     return { valid: false, code: cleanCode, discountAmount: 0, message: `Coupon "${cleanCode}" was not found.` };
@@ -262,9 +272,8 @@ export async function getMarketplaceStoreSettings(): Promise<Record<string, any>
   const activePool = getOrInitPool();
   if (!activePool) return defaults;
   try {
-    await ensureSalesTables();
-    const res = await activePool.query(
-      `SELECT value FROM marketplace_store_settings WHERE key = 'general' LIMIT 1`
+    const res = await withMarketplaceSelfHeal(() =>
+      activePool.query(`SELECT value FROM marketplace_store_settings WHERE key = 'general' LIMIT 1`)
     );
     if (res.rows.length > 0 && res.rows[0].value && typeof res.rows[0].value === 'object') {
       return { ...defaults, ...res.rows[0].value };
@@ -278,13 +287,14 @@ export async function getMarketplaceStoreSettings(): Promise<Record<string, any>
 async function verifyScopedCustomerOrder(orderReference: string, accessToken: string) {
   const activePool = getOrInitPool();
   if (!activePool) return null;
-  await ensureSalesTables();
   const ref = String(orderReference || '').trim();
   const tok = String(accessToken || '').trim();
   if (!ref || !tok) return null;
-  const res = await activePool.query(
-    'SELECT * FROM sales_orders WHERE UPPER(order_reference) = UPPER($1) AND access_token = $2 LIMIT 1',
-    [ref, tok]
+  const res = await withMarketplaceSelfHeal(() =>
+    activePool.query(
+      'SELECT * FROM sales_orders WHERE UPPER(order_reference) = UPPER($1) AND access_token = $2 LIMIT 1',
+      [ref, tok]
+    )
   );
   return res.rows[0] || null;
 }
@@ -292,16 +302,18 @@ async function verifyScopedCustomerOrder(orderReference: string, accessToken: st
 async function recalculateProductRating(productId: number) {
   const activePool = getOrInitPool();
   if (!activePool) return;
-  await activePool.query(
-    `UPDATE sales_products
-     SET rating_avg = COALESCE((
-           SELECT ROUND(AVG(rating)::numeric, 2) FROM marketplace_reviews WHERE product_id = $1 AND status = 'APPROVED'
-         ), 0),
-         rating_count = COALESCE((
-           SELECT COUNT(*)::int FROM marketplace_reviews WHERE product_id = $1 AND status = 'APPROVED'
-         ), 0)
-     WHERE id = $1`,
-    [productId]
+  await withMarketplaceSelfHeal(() =>
+    activePool.query(
+      `UPDATE sales_products
+       SET rating_avg = COALESCE((
+             SELECT ROUND(AVG(rating)::numeric, 2) FROM marketplace_reviews WHERE product_id = $1 AND status = 'APPROVED'
+           ), 0),
+           rating_count = COALESCE((
+             SELECT COUNT(*)::int FROM marketplace_reviews WHERE product_id = $1 AND status = 'APPROVED'
+           ), 0)
+       WHERE id = $1`,
+      [productId]
+    )
   );
 }
 
@@ -316,15 +328,16 @@ export function setupMarketplaceRoutes(app: express.Express) {
       if (!activePool) {
         return sendPublishSuccess(res, { categories: DEFAULT_MARKETPLACE_CATEGORIES });
       }
-      await ensureSalesTables();
-      const rows = await activePool.query(
-        `SELECT mc.*, COALESCE(pc.cnt, 0)::int AS product_count
-         FROM marketplace_categories mc
-         LEFT JOIN (
-           SELECT category, COUNT(*)::int AS cnt FROM sales_products WHERE status = 'PUBLISHED' GROUP BY category
-         ) pc ON LOWER(pc.category) = LOWER(mc.name)
-         WHERE mc.is_active = TRUE
-         ORDER BY mc.display_order ASC, mc.name ASC`
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `SELECT mc.*, COALESCE(pc.cnt, 0)::int AS product_count
+           FROM marketplace_categories mc
+           LEFT JOIN (
+             SELECT category, COUNT(*)::int AS cnt FROM sales_products WHERE status = 'PUBLISHED' GROUP BY category
+           ) pc ON LOWER(pc.category) = LOWER(mc.name)
+           WHERE mc.is_active = TRUE
+           ORDER BY mc.display_order ASC, mc.name ASC`
+        )
       );
       return sendPublishSuccess(res, {
         categories: rows.rows.map((r: any) => ({
@@ -379,13 +392,14 @@ export function setupMarketplaceRoutes(app: express.Express) {
       if (!productId) return sendPublishError(res, 'Invalid product ID.', 400);
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { reviews: [], average: 0, count: 0 });
-      await ensureSalesTables();
-      const rows = await activePool.query(
-        `SELECT id, product_id, customer_name, rating, title, comment, verified_purchase, created_at
-         FROM marketplace_reviews
-         WHERE product_id = $1 AND status = 'APPROVED'
-         ORDER BY created_at DESC LIMIT 100`,
-        [productId]
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `SELECT id, product_id, customer_name, rating, title, comment, verified_purchase, created_at
+           FROM marketplace_reviews
+           WHERE product_id = $1 AND status = 'APPROVED'
+           ORDER BY created_at DESC LIMIT 100`,
+          [productId]
+        )
       );
       const count = rows.rows.length;
       const average = count > 0
@@ -417,13 +431,14 @@ export function setupMarketplaceRoutes(app: express.Express) {
       if (!productId) return sendPublishError(res, 'Invalid product ID.', 400);
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { versions: [] });
-      await ensureSalesTables();
-      const rows = await activePool.query(
-        `SELECT id, version, release_notes, file_name, file_size_mb, file_sha256, is_latest, created_at
-         FROM marketplace_product_versions
-         WHERE product_id = $1
-         ORDER BY created_at DESC LIMIT 30`,
-        [productId]
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `SELECT id, version, release_notes, file_name, file_size_mb, file_sha256, is_latest, created_at
+           FROM marketplace_product_versions
+           WHERE product_id = $1
+           ORDER BY created_at DESC LIMIT 30`,
+          [productId]
+        )
       );
       return sendPublishSuccess(res, {
         versions: rows.rows.map((r: any) => ({
@@ -467,44 +482,51 @@ export function setupMarketplaceRoutes(app: express.Express) {
       }
 
       const activePool = getOrInitPool()!;
-      const purchased = await activePool.query(
-        'SELECT id FROM sales_order_items WHERE order_id = $1 AND product_id = $2 LIMIT 1',
-        [order.id, productId]
-      );
-      if (purchased.rows.length === 0) {
-        return sendPublishError(res, 'This order does not contain the selected product.', 403);
-      }
+      const outcome = await withMarketplaceSelfHeal(async () => {
+        const purchased = await activePool.query(
+          'SELECT id FROM sales_order_items WHERE order_id = $1 AND product_id = $2 LIMIT 1',
+          [order.id, productId]
+        );
+        if (purchased.rows.length === 0) {
+          return { errorStatus: 403, errorMessage: 'This order does not contain the selected product.' };
+        }
 
-      const dup = await activePool.query(
-        'SELECT id FROM marketplace_reviews WHERE product_id = $1 AND order_id = $2 LIMIT 1',
-        [productId, order.id]
-      );
-      if (dup.rows.length > 0) {
-        return sendPublishError(res, 'You have already submitted a review for this product from this order.', 409);
-      }
+        const dup = await activePool.query(
+          'SELECT id FROM marketplace_reviews WHERE product_id = $1 AND order_id = $2 LIMIT 1',
+          [productId, order.id]
+        );
+        if (dup.rows.length > 0) {
+          return { errorStatus: 409, errorMessage: 'You have already submitted a review for this product from this order.' };
+        }
 
-      const ins = await activePool.query(
-        `INSERT INTO marketplace_reviews (
-          product_id, order_id, order_reference, customer_name, customer_email,
-          rating, title, comment, verified_purchase, status
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,'PENDING')
-        RETURNING id, rating, title, comment, status, verified_purchase, created_at`,
-        [
-          productId,
-          order.id,
-          order.order_reference,
-          order.customer_name,
-          order.customer_email,
-          cleanRating,
-          title ? String(title).trim().slice(0, 120) : null,
-          String(comment).trim().slice(0, 1500),
-        ]
-      );
+        const ins = await activePool.query(
+          `INSERT INTO marketplace_reviews (
+            product_id, order_id, order_reference, customer_name, customer_email,
+            rating, title, comment, verified_purchase, status
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,'PENDING')
+          RETURNING id, rating, title, comment, status, verified_purchase, created_at`,
+          [
+            productId,
+            order.id,
+            order.order_reference,
+            order.customer_name,
+            order.customer_email,
+            cleanRating,
+            title ? String(title).trim().slice(0, 120) : null,
+            String(comment).trim().slice(0, 1500),
+          ]
+        );
+        return { review: ins.rows[0] };
+      });
+
+      if (outcome.errorStatus) {
+        return sendPublishError(res, outcome.errorMessage!, outcome.errorStatus);
+      }
 
       return sendPublishSuccess(
         res,
         {
-          review: ins.rows[0],
+          review: outcome.review,
           message: 'Thank you! Your verified buyer review has been submitted for moderation.',
         },
         201
@@ -525,37 +547,46 @@ export function setupMarketplaceRoutes(app: express.Express) {
       if (!key) return sendPublishError(res, 'licenseKey is required.', 400);
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      await ensureSalesTables();
 
-      const rows = await activePool.query(
-        'SELECT * FROM marketplace_licenses WHERE UPPER(license_key) = $1 LIMIT 1',
-        [key]
-      );
-      if (rows.rows.length === 0) {
+      const outcome = await withMarketplaceSelfHeal(async () => {
+        const rows = await activePool.query(
+          'SELECT * FROM marketplace_licenses WHERE UPPER(license_key) = $1 LIMIT 1',
+          [key]
+        );
+        if (rows.rows.length === 0) {
+          return { notFound: true as const };
+        }
+        const lic = rows.rows[0];
+        const isExpired = lic.expires_at && new Date(lic.expires_at).getTime() < Date.now();
+        const effectiveStatus = isExpired && lic.status === 'ACTIVE' ? 'EXPIRED' : lic.status;
+        const domains: string[] = Array.isArray(lic.active_domains) ? lic.active_domains : [];
+
+        await activePool.query(
+          'UPDATE marketplace_licenses SET last_validated_at = now(), status = $1 WHERE id = $2',
+          [effectiveStatus, lic.id]
+        );
+
+        const valid = effectiveStatus === 'ACTIVE' && (!domain || domains.includes(domain));
+        return {
+          notFound: false as const,
+          payload: {
+            valid,
+            status: effectiveStatus,
+            licenceType: lic.licence_type,
+            productId: lic.product_id,
+            productTitle: lic.product_title,
+            maxActivations: lic.max_activations,
+            activationsUsed: domains.length,
+            domainActivated: domain ? domains.includes(domain) : undefined,
+            expiresAt: lic.expires_at,
+          },
+        };
+      });
+
+      if (outcome.notFound) {
         return res.status(404).json({ success: false, valid: false, code: 'LICENSE_NOT_FOUND', error: 'Licence key not found.' });
       }
-      const lic = rows.rows[0];
-      const isExpired = lic.expires_at && new Date(lic.expires_at).getTime() < Date.now();
-      const effectiveStatus = isExpired && lic.status === 'ACTIVE' ? 'EXPIRED' : lic.status;
-      const domains: string[] = Array.isArray(lic.active_domains) ? lic.active_domains : [];
-
-      await activePool.query(
-        'UPDATE marketplace_licenses SET last_validated_at = now(), status = $1 WHERE id = $2',
-        [effectiveStatus, lic.id]
-      );
-
-      const valid = effectiveStatus === 'ACTIVE' && (!domain || domains.includes(domain));
-      return sendPublishSuccess(res, {
-        valid,
-        status: effectiveStatus,
-        licenceType: lic.licence_type,
-        productId: lic.product_id,
-        productTitle: lic.product_title,
-        maxActivations: lic.max_activations,
-        activationsUsed: domains.length,
-        domainActivated: domain ? domains.includes(domain) : undefined,
-        expiresAt: lic.expires_at,
-      });
+      return sendPublishSuccess(res, outcome.payload!);
     } catch (err: any) {
       return sendPublishError(res, err);
     }
@@ -574,52 +605,60 @@ export function setupMarketplaceRoutes(app: express.Express) {
       }
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      await ensureSalesTables();
 
-      const rows = await activePool.query(
-        'SELECT * FROM marketplace_licenses WHERE UPPER(license_key) = $1 LIMIT 1',
-        [key]
-      );
-      if (rows.rows.length === 0) return sendPublishError(res, 'Licence key not found.', 404);
-      const lic = rows.rows[0];
+      const scopedOrder =
+        orderReference || accessToken ? await verifyScopedCustomerOrder(orderReference, accessToken) : null;
 
-      // Require owner verification if orderReference/accessToken provided or verify matching order token
-      if (orderReference || accessToken) {
-        const order = await verifyScopedCustomerOrder(orderReference, accessToken);
-        if (!order || order.id !== lic.order_id) {
-          return sendPublishError(res, 'Licence key does not belong to the verified order.', 403);
+      const outcome = await withMarketplaceSelfHeal(async () => {
+        const rows = await activePool.query(
+          'SELECT * FROM marketplace_licenses WHERE UPPER(license_key) = $1 LIMIT 1',
+          [key]
+        );
+        if (rows.rows.length === 0) return { errorStatus: 404, errorMessage: 'Licence key not found.' };
+        const lic = rows.rows[0];
+
+        if (orderReference || accessToken) {
+          if (!scopedOrder || scopedOrder.id !== lic.order_id) {
+            return { errorStatus: 403, errorMessage: 'Licence key does not belong to the verified order.' };
+          }
         }
-      }
-      if (lic.status !== 'ACTIVE') {
-        return sendPublishError(res, `Licence is ${lic.status} and cannot be activated.`, 403);
-      }
-      if (lic.expires_at && new Date(lic.expires_at).getTime() < Date.now()) {
-        await activePool.query(`UPDATE marketplace_licenses SET status = 'EXPIRED' WHERE id = $1`, [lic.id]);
-        return sendPublishError(res, 'Licence has expired.', 403);
-      }
+        if (lic.status !== 'ACTIVE') {
+          return { errorStatus: 403, errorMessage: `Licence is ${lic.status} and cannot be activated.` };
+        }
+        if (lic.expires_at && new Date(lic.expires_at).getTime() < Date.now()) {
+          await activePool.query(`UPDATE marketplace_licenses SET status = 'EXPIRED' WHERE id = $1`, [lic.id]);
+          return { errorStatus: 403, errorMessage: 'Licence has expired.' };
+        }
 
-      const domains: string[] = Array.isArray(lic.active_domains) ? [...lic.active_domains] : [];
-      if (!domains.includes(domain)) {
-        if (domains.length >= Number(lic.max_activations || 1)) {
-          return sendPublishError(
-            res,
-            `Activation limit reached (${domains.length}/${lic.max_activations}). Deactivate an existing domain first.`,
-            409
+        const domains: string[] = Array.isArray(lic.active_domains) ? [...lic.active_domains] : [];
+        if (!domains.includes(domain)) {
+          if (domains.length >= Number(lic.max_activations || 1)) {
+            return {
+              errorStatus: 409,
+              errorMessage: `Activation limit reached (${domains.length}/${lic.max_activations}). Deactivate an existing domain first.`,
+            };
+          }
+          domains.push(domain);
+          await activePool.query(
+            `UPDATE marketplace_licenses SET active_domains = $1::jsonb, last_validated_at = now(), updated_at = now() WHERE id = $2`,
+            [JSON.stringify(domains), lic.id]
           );
         }
-        domains.push(domain);
-        await activePool.query(
-          `UPDATE marketplace_licenses SET active_domains = $1::jsonb, last_validated_at = now(), updated_at = now() WHERE id = $2`,
-          [JSON.stringify(domains), lic.id]
-        );
-      }
 
-      return sendPublishSuccess(res, {
-        message: `Domain "${domain}" activated successfully.`,
-        activeDomains: domains,
-        activationsUsed: domains.length,
-        maxActivations: lic.max_activations,
+        return {
+          payload: {
+            message: `Domain "${domain}" activated successfully.`,
+            activeDomains: domains,
+            activationsUsed: domains.length,
+            maxActivations: lic.max_activations,
+          },
+        };
       });
+
+      if (outcome.errorStatus) {
+        return sendPublishError(res, outcome.errorMessage!, outcome.errorStatus);
+      }
+      return sendPublishSuccess(res, outcome.payload!);
     } catch (err: any) {
       return sendPublishError(res, err);
     }
@@ -634,22 +673,30 @@ export function setupMarketplaceRoutes(app: express.Express) {
         return sendPublishError(res, 'Verified orderReference and accessToken are required to deactivate a domain.', 403);
       }
       const activePool = getOrInitPool()!;
-      const rows = await activePool.query(
-        'SELECT * FROM marketplace_licenses WHERE UPPER(license_key) = $1 AND order_id = $2 LIMIT 1',
-        [key, order.id]
-      );
-      if (rows.rows.length === 0) return sendPublishError(res, 'Licence not found for this order.', 404);
-      const domains = (Array.isArray(rows.rows[0].active_domains) ? rows.rows[0].active_domains : []).filter(
-        (d: string) => d.toLowerCase() !== domain
-      );
-      await activePool.query(
-        `UPDATE marketplace_licenses SET active_domains = $1::jsonb, updated_at = now() WHERE id = $2`,
-        [JSON.stringify(domains), rows.rows[0].id]
-      );
-      return sendPublishSuccess(res, {
-        message: `Domain "${domain}" deactivated.`,
-        activeDomains: domains,
+      const outcome = await withMarketplaceSelfHeal(async () => {
+        const rows = await activePool.query(
+          'SELECT * FROM marketplace_licenses WHERE UPPER(license_key) = $1 AND order_id = $2 LIMIT 1',
+          [key, order.id]
+        );
+        if (rows.rows.length === 0) return { errorStatus: 404, errorMessage: 'Licence not found for this order.' };
+        const domains = (Array.isArray(rows.rows[0].active_domains) ? rows.rows[0].active_domains : []).filter(
+          (d: string) => d.toLowerCase() !== domain
+        );
+        await activePool.query(
+          `UPDATE marketplace_licenses SET active_domains = $1::jsonb, updated_at = now() WHERE id = $2`,
+          [JSON.stringify(domains), rows.rows[0].id]
+        );
+        return {
+          payload: {
+            message: `Domain "${domain}" deactivated.`,
+            activeDomains: domains,
+          },
+        };
       });
+      if (outcome.errorStatus) {
+        return sendPublishError(res, outcome.errorMessage!, outcome.errorStatus);
+      }
+      return sendPublishSuccess(res, outcome.payload!);
     } catch (err: any) {
       return sendPublishError(res, err);
     }
@@ -672,45 +719,47 @@ export function setupMarketplaceRoutes(app: express.Express) {
       }
 
       const activePool = getOrInitPool()!;
-      const [itemsRes, licensesRes, ticketsRes, refundsRes, paymentsRes, versionsRes] = await Promise.all([
-        activePool.query(
-          `SELECT oi.id, oi.product_id, oi.product_title, oi.product_sku, oi.product_format,
-                  oi.unit_price, oi.quantity, oi.total_price, oi.download_count, oi.last_downloaded_at,
-                  oi.licence_type, COALESCE(oi.download_limit, p.download_limit, 5) AS download_limit,
-                  p.version AS latest_version, p.file_sha256, p.cover_image, p.digital_file_name, p.digital_file_size_mb
-           FROM sales_order_items oi
-           LEFT JOIN sales_products p ON p.id = oi.product_id
-           WHERE oi.order_id = $1`,
-          [order.id]
-        ),
-        activePool.query(
-          `SELECT id, license_key, product_id, product_title, licence_type, max_activations, active_domains, status, expires_at, created_at
-           FROM marketplace_licenses WHERE order_id = $1 ORDER BY id ASC`,
-          [order.id]
-        ),
-        activePool.query(
-          `SELECT id, ticket_ref, product_id, subject, message, status, admin_reply, replied_at, created_at
-           FROM marketplace_support_tickets WHERE UPPER(order_reference) = UPPER($1) ORDER BY created_at DESC`,
-          [order.order_reference]
-        ),
-        activePool.query(
-          `SELECT id, amount_xaf, reason, status, admin_notes, resolved_at, created_at
-           FROM marketplace_refund_requests WHERE order_id = $1 ORDER BY created_at DESC`,
-          [order.id]
-        ),
-        activePool.query(
-          `SELECT id, amount, currency, payment_method, transaction_reference, status, rejection_reason, verified_at, created_at
-           FROM sales_payments WHERE order_id = $1 ORDER BY created_at DESC`,
-          [order.id]
-        ),
-        activePool.query(
-          `SELECT v.id, v.product_id, v.version, v.release_notes, v.file_name, v.file_size_mb, v.created_at
-           FROM marketplace_product_versions v
-           WHERE v.product_id IN (SELECT product_id FROM sales_order_items WHERE order_id = $1 AND product_id IS NOT NULL)
-           ORDER BY v.created_at DESC LIMIT 20`,
-          [order.id]
-        ),
-      ]);
+      const [itemsRes, licensesRes, ticketsRes, refundsRes, paymentsRes, versionsRes] = await withMarketplaceSelfHeal(() =>
+        Promise.all([
+          activePool.query(
+            `SELECT oi.id, oi.product_id, oi.product_title, oi.product_sku, oi.product_format,
+                    oi.unit_price, oi.quantity, oi.total_price, oi.download_count, oi.last_downloaded_at,
+                    oi.licence_type, COALESCE(oi.download_limit, p.download_limit, 5) AS download_limit,
+                    p.version AS latest_version, p.file_sha256, p.cover_image, p.digital_file_name, p.digital_file_size_mb
+             FROM sales_order_items oi
+             LEFT JOIN sales_products p ON p.id = oi.product_id
+             WHERE oi.order_id = $1`,
+            [order.id]
+          ),
+          activePool.query(
+            `SELECT id, license_key, product_id, product_title, licence_type, max_activations, active_domains, status, expires_at, created_at
+             FROM marketplace_licenses WHERE order_id = $1 ORDER BY id ASC`,
+            [order.id]
+          ),
+          activePool.query(
+            `SELECT id, ticket_ref, product_id, subject, message, status, admin_reply, replied_at, created_at
+             FROM marketplace_support_tickets WHERE UPPER(order_reference) = UPPER($1) ORDER BY created_at DESC`,
+            [order.order_reference]
+          ),
+          activePool.query(
+            `SELECT id, amount_xaf, reason, status, admin_notes, resolved_at, created_at
+             FROM marketplace_refund_requests WHERE order_id = $1 ORDER BY created_at DESC`,
+            [order.id]
+          ),
+          activePool.query(
+            `SELECT id, amount, currency, payment_method, transaction_reference, status, rejection_reason, verified_at, created_at
+             FROM sales_payments WHERE order_id = $1 ORDER BY created_at DESC`,
+            [order.id]
+          ),
+          activePool.query(
+            `SELECT v.id, v.product_id, v.version, v.release_notes, v.file_name, v.file_size_mb, v.created_at
+             FROM marketplace_product_versions v
+             WHERE v.product_id IN (SELECT product_id FROM sales_order_items WHERE order_id = $1 AND product_id IS NOT NULL)
+             ORDER BY v.created_at DESC LIMIT 20`,
+            [order.id]
+          ),
+        ])
+      );
 
       return sendPublishSuccess(res, {
         order: {
@@ -759,20 +808,22 @@ export function setupMarketplaceRoutes(app: express.Express) {
       }
       const activePool = getOrInitPool()!;
       const ticketRef = `SUP-${Date.now().toString(36).toUpperCase().slice(-6)}`;
-      const ins = await activePool.query(
-        `INSERT INTO marketplace_support_tickets (
-          ticket_ref, order_reference, product_id, customer_name, customer_email, subject, message, status
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,'OPEN')
-        RETURNING *`,
-        [
-          ticketRef,
-          order.order_reference,
-          parseSafeInt(productId, null),
-          order.customer_name,
-          order.customer_email,
-          String(subject).trim().slice(0, 160),
-          String(message).trim().slice(0, 3000),
-        ]
+      const ins = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `INSERT INTO marketplace_support_tickets (
+            ticket_ref, order_reference, product_id, customer_name, customer_email, subject, message, status
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,'OPEN')
+          RETURNING *`,
+          [
+            ticketRef,
+            order.order_reference,
+            parseSafeInt(productId, null),
+            order.customer_name,
+            order.customer_email,
+            String(subject).trim().slice(0, 160),
+            String(message).trim().slice(0, 3000),
+          ]
+        )
       );
       return sendPublishSuccess(res, { ticket: ins.rows[0], message: `Support ticket ${ticketRef} opened.` }, 201);
     } catch (err: any) {
@@ -794,29 +845,35 @@ export function setupMarketplaceRoutes(app: express.Express) {
         return sendPublishError(res, 'Please provide a clear refund reason (at least 10 characters).', 400);
       }
       const activePool = getOrInitPool()!;
-      const openDup = await activePool.query(
-        `SELECT id FROM marketplace_refund_requests WHERE order_id = $1 AND status IN ('OPEN','UNDER_REVIEW') LIMIT 1`,
-        [order.id]
-      );
-      if (openDup.rows.length > 0) {
+      const outcome = await withMarketplaceSelfHeal(async () => {
+        const openDup = await activePool.query(
+          `SELECT id FROM marketplace_refund_requests WHERE order_id = $1 AND status IN ('OPEN','UNDER_REVIEW') LIMIT 1`,
+          [order.id]
+        );
+        if (openDup.rows.length > 0) {
+          return { conflict: true as const };
+        }
+        const ins = await activePool.query(
+          `INSERT INTO marketplace_refund_requests (
+            order_id, order_reference, customer_email, customer_name, amount_xaf, reason, status
+          ) VALUES ($1,$2,$3,$4,$5,$6,'OPEN')
+          RETURNING *`,
+          [
+            order.id,
+            order.order_reference,
+            order.customer_email,
+            order.customer_name,
+            order.grand_total,
+            String(reason).trim().slice(0, 2000),
+          ]
+        );
+        await activePool.query(`UPDATE sales_orders SET refund_status = 'REQUESTED' WHERE id = $1`, [order.id]);
+        return { conflict: false as const, refund: ins.rows[0] };
+      });
+      if (outcome.conflict) {
         return sendPublishError(res, 'A refund request for this order is already open.', 409);
       }
-      const ins = await activePool.query(
-        `INSERT INTO marketplace_refund_requests (
-          order_id, order_reference, customer_email, customer_name, amount_xaf, reason, status
-        ) VALUES ($1,$2,$3,$4,$5,$6,'OPEN')
-        RETURNING *`,
-        [
-          order.id,
-          order.order_reference,
-          order.customer_email,
-          order.customer_name,
-          order.grand_total,
-          String(reason).trim().slice(0, 2000),
-        ]
-      );
-      await activePool.query(`UPDATE sales_orders SET refund_status = 'REQUESTED' WHERE id = $1`, [order.id]);
-      return sendPublishSuccess(res, { refund: ins.rows[0], message: 'Refund request submitted for finance review.' }, 201);
+      return sendPublishSuccess(res, { refund: outcome.refund, message: 'Refund request submitted for finance review.' }, 201);
     } catch (err: any) {
       return sendPublishError(res, err);
     }
@@ -859,64 +916,75 @@ export function setupMarketplaceRoutes(app: express.Express) {
     }
 
     try {
-      await ensureSalesTables();
-      // Idempotency guard: unique event_id prevents double-crediting on webhook retries
-      const dup = await activePool.query(
-        'SELECT id, status FROM marketplace_webhook_events WHERE event_id = $1 LIMIT 1',
-        [eventId]
-      );
-      if (dup.rows.length > 0) {
-        return sendPublishSuccess(res, { deduplicated: true, eventId, status: dup.rows[0].status });
-      }
-
-      await activePool.query(
-        `INSERT INTO marketplace_webhook_events (provider, event_id, event_type, order_reference, signature_valid, status, payload_summary)
-         VALUES ($1,$2,$3,$4,TRUE,'PROCESSING',$5::jsonb)`,
-        [provider, eventId, eventType, orderRef || null, JSON.stringify({ eventType, orderRef })]
-      );
-
-      const isPaidEvent =
-        (provider === 'FLUTTERWAVE' && body.event === 'charge.completed' && body.data?.status === 'successful') ||
-        (provider === 'STRIPE' && (body.type === 'checkout.session.completed' || body.type === 'payment_intent.succeeded')) ||
-        ((provider === 'MTN_MOMO' || provider === 'ORANGE_MONEY' || provider === 'PAYPAL') &&
-          String(body.status || '').toUpperCase() === 'PAID');
-
-      let unlocked = false;
-      if (isPaidEvent && orderRef) {
-        const orderRes = await activePool.query(
-          'SELECT * FROM sales_orders WHERE UPPER(order_reference) = UPPER($1) LIMIT 1',
-          [orderRef]
+      const outcome = await withMarketplaceSelfHeal(async () => {
+        // Idempotency guard: unique event_id prevents double-crediting on webhook retries
+        const dup = await activePool.query(
+          'SELECT id, status FROM marketplace_webhook_events WHERE event_id = $1 LIMIT 1',
+          [eventId]
         );
-        if (orderRes.rows.length > 0) {
-          const order = orderRes.rows[0];
-          const paidAmount = Number(
-            body.data?.amount ?? (body.data?.object?.amount_total ? body.data.object.amount_total : body.amount ?? 0)
+        if (dup.rows.length > 0) {
+          return { deduplicated: true as const, status: dup.rows[0].status };
+        }
+
+        await activePool.query(
+          `INSERT INTO marketplace_webhook_events (provider, event_id, event_type, order_reference, signature_valid, status, payload_summary)
+           VALUES ($1,$2,$3,$4,TRUE,'PROCESSING',$5::jsonb)`,
+          [provider, eventId, eventType, orderRef || null, JSON.stringify({ eventType, orderRef })]
+        );
+
+        const isPaidEvent =
+          (provider === 'FLUTTERWAVE' && body.event === 'charge.completed' && body.data?.status === 'successful') ||
+          (provider === 'STRIPE' && (body.type === 'checkout.session.completed' || body.type === 'payment_intent.succeeded')) ||
+          ((provider === 'MTN_MOMO' || provider === 'ORANGE_MONEY' || provider === 'PAYPAL') &&
+            String(body.status || '').toUpperCase() === 'PAID');
+
+        let unlocked = false;
+        let verifiedOrderId: number | null = null;
+        if (isPaidEvent && orderRef) {
+          const orderRes = await activePool.query(
+            'SELECT * FROM sales_orders WHERE UPPER(order_reference) = UPPER($1) LIMIT 1',
+            [orderRef]
           );
-          // Amount verification: never unlock if paid amount is less than server grand_total!
-          if (paidAmount >= Number(order.grand_total)) {
-            await activePool.query(
-              `UPDATE sales_orders
-               SET payment_status = 'VERIFIED_PAID',
-                   order_status = CASE WHEN delivery_method = 'DIGITAL_DOWNLOAD' THEN 'COMPLETED' ELSE 'PROCESSING' END,
-                   payment_provider = $1,
-                   provider_reference = $2,
-                   paid_at = COALESCE(paid_at, now()),
-                   updated_at = now()
-               WHERE id = $3`,
-              [provider, eventId, order.id]
+          if (orderRes.rows.length > 0) {
+            const order = orderRes.rows[0];
+            const paidAmount = Number(
+              body.data?.amount ?? (body.data?.object?.amount_total ? body.data.object.amount_total : body.amount ?? 0)
             );
-            await issueLicensesAndCountSalesForVerifiedOrder(order.id);
-            unlocked = true;
+            // Amount verification: never unlock if paid amount is less than server grand_total!
+            if (paidAmount >= Number(order.grand_total)) {
+              await activePool.query(
+                `UPDATE sales_orders
+                 SET payment_status = 'VERIFIED_PAID',
+                     order_status = CASE WHEN delivery_method = 'DIGITAL_DOWNLOAD' THEN 'COMPLETED' ELSE 'PROCESSING' END,
+                     payment_provider = $1,
+                     provider_reference = $2,
+                     paid_at = COALESCE(paid_at, now()),
+                     updated_at = now()
+                 WHERE id = $3`,
+                [provider, eventId, order.id]
+              );
+              verifiedOrderId = order.id;
+              unlocked = true;
+            }
           }
         }
+
+        await activePool.query(
+          `UPDATE marketplace_webhook_events SET status = $1, processed_at = now() WHERE event_id = $2`,
+          [unlocked ? 'PROCESSED_PAID' : 'PROCESSED_NOOP', eventId]
+        );
+
+        return { deduplicated: false as const, unlocked, verifiedOrderId };
+      });
+
+      if (outcome.deduplicated) {
+        return sendPublishSuccess(res, { deduplicated: true, eventId, status: outcome.status });
+      }
+      if (outcome.verifiedOrderId) {
+        await issueLicensesAndCountSalesForVerifiedOrder(outcome.verifiedOrderId);
       }
 
-      await activePool.query(
-        `UPDATE marketplace_webhook_events SET status = $1, processed_at = now() WHERE event_id = $2`,
-        [unlocked ? 'PROCESSED_PAID' : 'PROCESSED_NOOP', eventId]
-      );
-
-      return sendPublishSuccess(res, { eventId, unlocked });
+      return sendPublishSuccess(res, { eventId, unlocked: outcome.unlocked });
     } catch (err: any) {
       return sendPublishError(res, err);
     }
@@ -957,7 +1025,6 @@ export function setupMarketplaceRoutes(app: express.Express) {
         });
       }
 
-      await ensureSalesTables();
       const [
         revRes,
         prodRes,
@@ -968,46 +1035,48 @@ export function setupMarketplaceRoutes(app: express.Express) {
         ticketRes,
         topProdRes,
         catRevRes,
-      ] = await Promise.all([
-        activePool.query(`
-          SELECT
-            COALESCE(SUM(CASE WHEN payment_status = 'VERIFIED_PAID' AND COALESCE(refund_status,'NONE') <> 'REFUNDED' THEN grand_total ELSE 0 END), 0)::bigint AS revenue,
-            COALESCE(SUM(CASE WHEN payment_status = 'VERIFIED_PAID' THEN COALESCE(discount_amount,0) ELSE 0 END), 0)::bigint AS discounts,
-            COALESCE(SUM(CASE WHEN payment_status = 'VERIFIED_PAID' THEN COALESCE(tax_amount,0) ELSE 0 END), 0)::bigint AS taxes,
-            COUNT(*) FILTER (WHERE payment_status = 'VERIFIED_PAID')::int AS paid_orders,
-            COUNT(*) FILTER (WHERE payment_status IN ('UNPAID','AWAITING_VERIFICATION'))::int AS pending_orders,
-            COUNT(DISTINCT LOWER(customer_email)) FILTER (WHERE payment_status = 'VERIFIED_PAID')::int AS unique_customers
-          FROM sales_orders
-        `),
-        activePool.query(`
-          SELECT
-            COUNT(*) FILTER (WHERE status = 'PUBLISHED')::int AS published,
-            COUNT(*) FILTER (WHERE status <> 'PUBLISHED')::int AS drafts
-          FROM sales_products
-        `),
-        activePool.query(`SELECT COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active FROM marketplace_licenses`),
-        activePool.query(`SELECT COUNT(*)::int AS total FROM sales_download_logs`),
-        activePool.query(`SELECT COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending FROM marketplace_reviews`),
-        activePool.query(`SELECT COUNT(*) FILTER (WHERE status IN ('OPEN','UNDER_REVIEW'))::int AS open_cnt FROM marketplace_refund_requests`),
-        activePool.query(`SELECT COUNT(*) FILTER (WHERE status IN ('OPEN','IN_PROGRESS'))::int AS open_cnt FROM marketplace_support_tickets`),
-        activePool.query(`
-          SELECT oi.product_id, oi.product_title, SUM(oi.quantity)::int AS units_sold, SUM(oi.total_price)::bigint AS revenue_xaf
-          FROM sales_order_items oi
-          JOIN sales_orders so ON so.id = oi.order_id
-          WHERE so.payment_status = 'VERIFIED_PAID' AND COALESCE(so.refund_status,'NONE') <> 'REFUNDED'
-          GROUP BY oi.product_id, oi.product_title
-          ORDER BY revenue_xaf DESC LIMIT 10
-        `),
-        activePool.query(`
-          SELECT COALESCE(p.category, 'Uncategorized') AS category, SUM(oi.quantity)::int AS units_sold, SUM(oi.total_price)::bigint AS revenue_xaf
-          FROM sales_order_items oi
-          JOIN sales_orders so ON so.id = oi.order_id
-          LEFT JOIN sales_products p ON p.id = oi.product_id
-          WHERE so.payment_status = 'VERIFIED_PAID' AND COALESCE(so.refund_status,'NONE') <> 'REFUNDED'
-          GROUP BY COALESCE(p.category, 'Uncategorized')
-          ORDER BY revenue_xaf DESC
-        `),
-      ]);
+      ] = await withMarketplaceSelfHeal(() =>
+        Promise.all([
+          activePool.query(`
+            SELECT
+              COALESCE(SUM(CASE WHEN payment_status = 'VERIFIED_PAID' AND COALESCE(refund_status,'NONE') <> 'REFUNDED' THEN grand_total ELSE 0 END), 0)::bigint AS revenue,
+              COALESCE(SUM(CASE WHEN payment_status = 'VERIFIED_PAID' THEN COALESCE(discount_amount,0) ELSE 0 END), 0)::bigint AS discounts,
+              COALESCE(SUM(CASE WHEN payment_status = 'VERIFIED_PAID' THEN COALESCE(tax_amount,0) ELSE 0 END), 0)::bigint AS taxes,
+              COUNT(*) FILTER (WHERE payment_status = 'VERIFIED_PAID')::int AS paid_orders,
+              COUNT(*) FILTER (WHERE payment_status IN ('UNPAID','AWAITING_VERIFICATION'))::int AS pending_orders,
+              COUNT(DISTINCT LOWER(customer_email)) FILTER (WHERE payment_status = 'VERIFIED_PAID')::int AS unique_customers
+            FROM sales_orders
+          `),
+          activePool.query(`
+            SELECT
+              COUNT(*) FILTER (WHERE status = 'PUBLISHED')::int AS published,
+              COUNT(*) FILTER (WHERE status <> 'PUBLISHED')::int AS drafts
+            FROM sales_products
+          `),
+          activePool.query(`SELECT COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active FROM marketplace_licenses`),
+          activePool.query(`SELECT COUNT(*)::int AS total FROM sales_download_logs`),
+          activePool.query(`SELECT COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending FROM marketplace_reviews`),
+          activePool.query(`SELECT COUNT(*) FILTER (WHERE status IN ('OPEN','UNDER_REVIEW'))::int AS open_cnt FROM marketplace_refund_requests`),
+          activePool.query(`SELECT COUNT(*) FILTER (WHERE status IN ('OPEN','IN_PROGRESS'))::int AS open_cnt FROM marketplace_support_tickets`),
+          activePool.query(`
+            SELECT oi.product_id, oi.product_title, SUM(oi.quantity)::int AS units_sold, SUM(oi.total_price)::bigint AS revenue_xaf
+            FROM sales_order_items oi
+            JOIN sales_orders so ON so.id = oi.order_id
+            WHERE so.payment_status = 'VERIFIED_PAID' AND COALESCE(so.refund_status,'NONE') <> 'REFUNDED'
+            GROUP BY oi.product_id, oi.product_title
+            ORDER BY revenue_xaf DESC LIMIT 10
+          `),
+          activePool.query(`
+            SELECT COALESCE(p.category, 'Uncategorized') AS category, SUM(oi.quantity)::int AS units_sold, SUM(oi.total_price)::bigint AS revenue_xaf
+            FROM sales_order_items oi
+            JOIN sales_orders so ON so.id = oi.order_id
+            LEFT JOIN sales_products p ON p.id = oi.product_id
+            WHERE so.payment_status = 'VERIFIED_PAID' AND COALESCE(so.refund_status,'NONE') <> 'REFUNDED'
+            GROUP BY COALESCE(p.category, 'Uncategorized')
+            ORDER BY revenue_xaf DESC
+          `),
+        ])
+      );
 
       const r = revRes.rows[0] || {};
       return sendPublishSuccess(res, {
@@ -1042,8 +1111,9 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { categories: DEFAULT_MARKETPLACE_CATEGORIES });
-      await ensureSalesTables();
-      const rows = await activePool.query('SELECT * FROM marketplace_categories ORDER BY display_order ASC, name ASC');
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query('SELECT * FROM marketplace_categories ORDER BY display_order ASC, name ASC')
+      );
       return sendPublishSuccess(res, { categories: rows.rows });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -1054,24 +1124,25 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      await ensureSalesTables();
       const { name, description, icon, displayOrder, isActive } = req.body || {};
       if (!name?.trim()) return sendPublishError(res, 'Category name is required.', 400);
       const slug = String(req.body?.slug || name)
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/(^-|-$)/g, '');
-      const ins = await activePool.query(
-        `INSERT INTO marketplace_categories (name, slug, description, icon, display_order, is_active)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-        [
-          String(name).trim(),
-          slug,
-          description ? String(description).trim() : null,
-          icon || 'BookOpen',
-          parseSafeInt(displayOrder, 15) ?? 15,
-          isActive !== false,
-        ]
+      const ins = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `INSERT INTO marketplace_categories (name, slug, description, icon, display_order, is_active)
+           VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+          [
+            String(name).trim(),
+            slug,
+            description ? String(description).trim() : null,
+            icon || 'BookOpen',
+            parseSafeInt(displayOrder, 15) ?? 15,
+            isActive !== false,
+          ]
+        )
       );
       return sendPublishSuccess(res, { category: ins.rows[0] }, 201);
     } catch (err: any) {
@@ -1085,7 +1156,9 @@ export function setupMarketplaceRoutes(app: express.Express) {
       if (!id) return sendPublishError(res, 'Invalid category ID.', 400);
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      await activePool.query('DELETE FROM marketplace_categories WHERE id = $1', [id]);
+      await withMarketplaceSelfHeal(() =>
+        activePool.query('DELETE FROM marketplace_categories WHERE id = $1', [id])
+      );
       return sendPublishSuccess(res, { deletedId: id });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -1097,8 +1170,9 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { coupons: [] });
-      await ensureSalesTables();
-      const rows = await activePool.query('SELECT * FROM marketplace_coupons ORDER BY created_at DESC');
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query('SELECT * FROM marketplace_coupons ORDER BY created_at DESC')
+      );
       return sendPublishSuccess(res, { coupons: rows.rows });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -1109,7 +1183,6 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      await ensureSalesTables();
       const b = req.body || {};
       const code = String(b.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
       if (!code || code.length < 3) return sendPublishError(res, 'Coupon code (min 3 alphanumeric chars) is required.', 400);
@@ -1118,25 +1191,27 @@ export function setupMarketplaceRoutes(app: express.Express) {
       if (discountValue <= 0 || (discountType === 'PERCENT' && discountValue > 100)) {
         return sendPublishError(res, 'Invalid discount value.', 400);
       }
-      const ins = await activePool.query(
-        `INSERT INTO marketplace_coupons (
-          code, description, discount_type, discount_value, min_order_xaf, max_discount_xaf,
-          max_uses, starts_at, expires_at, applicable_categories, is_active, created_by
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12) RETURNING *`,
-        [
-          code,
-          b.description ? String(b.description).trim() : null,
-          discountType,
-          discountValue,
-          parseSafeInt(b.minOrderXaf, 0) ?? 0,
-          parseSafeInt(b.maxDiscountXaf, null),
-          parseSafeInt(b.maxUses, null),
-          parseOptionalTimestamp(b.startsAt),
-          parseOptionalTimestamp(b.expiresAt),
-          JSON.stringify(normalizeStringArray(b.applicableCategories)),
-          b.isActive !== false,
-          req.dbUser?.email || 'Admin',
-        ]
+      const ins = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `INSERT INTO marketplace_coupons (
+            code, description, discount_type, discount_value, min_order_xaf, max_discount_xaf,
+            max_uses, starts_at, expires_at, applicable_categories, is_active, created_by
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12) RETURNING *`,
+          [
+            code,
+            b.description ? String(b.description).trim() : null,
+            discountType,
+            discountValue,
+            parseSafeInt(b.minOrderXaf, 0) ?? 0,
+            parseSafeInt(b.maxDiscountXaf, null),
+            parseSafeInt(b.maxUses, null),
+            parseOptionalTimestamp(b.startsAt),
+            parseOptionalTimestamp(b.expiresAt),
+            JSON.stringify(normalizeStringArray(b.applicableCategories)),
+            b.isActive !== false,
+            req.dbUser?.email || 'Admin',
+          ]
+        )
       );
       return sendPublishSuccess(res, { coupon: ins.rows[0] }, 201);
     } catch (err: any) {
@@ -1151,9 +1226,11 @@ export function setupMarketplaceRoutes(app: express.Express) {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
       const isActive = Boolean(req.body?.isActive);
-      const upd = await activePool.query(
-        'UPDATE marketplace_coupons SET is_active = $1 WHERE id = $2 RETURNING *',
-        [isActive, id]
+      const upd = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          'UPDATE marketplace_coupons SET is_active = $1 WHERE id = $2 RETURNING *',
+          [isActive, id]
+        )
       );
       if (upd.rows.length === 0) return sendPublishError(res, 'Coupon not found.', 404);
       return sendPublishSuccess(res, { coupon: upd.rows[0] });
@@ -1168,7 +1245,9 @@ export function setupMarketplaceRoutes(app: express.Express) {
       if (!id) return sendPublishError(res, 'Invalid coupon ID.', 400);
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      await activePool.query('DELETE FROM marketplace_coupons WHERE id = $1', [id]);
+      await withMarketplaceSelfHeal(() =>
+        activePool.query('DELETE FROM marketplace_coupons WHERE id = $1', [id])
+      );
       return sendPublishSuccess(res, { deletedId: id });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -1180,8 +1259,9 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { licenses: [] });
-      await ensureSalesTables();
-      const rows = await activePool.query('SELECT * FROM marketplace_licenses ORDER BY created_at DESC LIMIT 200');
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query('SELECT * FROM marketplace_licenses ORDER BY created_at DESC LIMIT 200')
+      );
       return sendPublishSuccess(res, { licenses: rows.rows });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -1198,24 +1278,26 @@ export function setupMarketplaceRoutes(app: express.Express) {
       const safeStatus = ['ACTIVE', 'SUSPENDED', 'REVOKED', 'EXPIRED'].includes(String(status || '').toUpperCase())
         ? String(status).toUpperCase()
         : null;
-      const upd = await activePool.query(
-        `UPDATE marketplace_licenses
-         SET status = COALESCE($1, status),
-             max_activations = COALESCE($2, max_activations),
-             expires_at = CASE WHEN $3::boolean THEN $4::timestamp ELSE expires_at END,
-             active_domains = CASE WHEN $5::boolean THEN '[]'::jsonb ELSE active_domains END,
-             notes = COALESCE($6, notes),
-             updated_at = now()
-         WHERE id = $7 RETURNING *`,
-        [
-          safeStatus,
-          maxActivations !== undefined ? parseSafeInt(maxActivations, 1) : null,
-          expiresAt !== undefined,
-          parseOptionalTimestamp(expiresAt),
-          Boolean(clearDomains),
-          notes !== undefined ? String(notes) : null,
-          id,
-        ]
+      const upd = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `UPDATE marketplace_licenses
+           SET status = COALESCE($1, status),
+               max_activations = COALESCE($2, max_activations),
+               expires_at = CASE WHEN $3::boolean THEN $4::timestamp ELSE expires_at END,
+               active_domains = CASE WHEN $5::boolean THEN '[]'::jsonb ELSE active_domains END,
+               notes = COALESCE($6, notes),
+               updated_at = now()
+           WHERE id = $7 RETURNING *`,
+          [
+            safeStatus,
+            maxActivations !== undefined ? parseSafeInt(maxActivations, 1) : null,
+            expiresAt !== undefined,
+            parseOptionalTimestamp(expiresAt),
+            Boolean(clearDomains),
+            notes !== undefined ? String(notes) : null,
+            id,
+          ]
+        )
       );
       if (upd.rows.length === 0) return sendPublishError(res, 'Licence not found.', 404);
       await logAudit(req.dbUser?.uid || 'admin', req.dbUser?.email || 'Admin', 'UPDATE_LICENSE', `Updated licence #${id} (${safeStatus || 'fields'})`).catch(() => {});
@@ -1232,48 +1314,50 @@ export function setupMarketplaceRoutes(app: express.Express) {
       if (!productId) return sendPublishError(res, 'Invalid product ID.', 400);
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      await ensureSalesTables();
 
       const { version, releaseNotes, fileUrl, fileName, fileSizeMb, fileSha256 } = req.body || {};
       if (!version?.trim()) return sendPublishError(res, 'Version string (e.g. 1.2.0) is required.', 400);
 
-      await activePool.query('UPDATE marketplace_product_versions SET is_latest = FALSE WHERE product_id = $1', [productId]);
-      const ins = await activePool.query(
-        `INSERT INTO marketplace_product_versions (
-          product_id, version, release_notes, file_url, file_name, file_size_mb, file_sha256, is_latest, released_by
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE,$8) RETURNING *`,
-        [
-          productId,
-          String(version).trim(),
-          releaseNotes ? String(releaseNotes).trim() : null,
-          fileUrl ? String(fileUrl).trim() : null,
-          fileName ? String(fileName).trim() : null,
-          parseSafeNumeric(fileSizeMb, null),
-          fileSha256 ? String(fileSha256).trim() : null,
-          req.dbUser?.email || 'Admin',
-        ]
-      );
+      const ins = await withMarketplaceSelfHeal(async () => {
+        await activePool.query('UPDATE marketplace_product_versions SET is_latest = FALSE WHERE product_id = $1', [productId]);
+        const inserted = await activePool.query(
+          `INSERT INTO marketplace_product_versions (
+            product_id, version, release_notes, file_url, file_name, file_size_mb, file_sha256, is_latest, released_by
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE,$8) RETURNING *`,
+          [
+            productId,
+            String(version).trim(),
+            releaseNotes ? String(releaseNotes).trim() : null,
+            fileUrl ? String(fileUrl).trim() : null,
+            fileName ? String(fileName).trim() : null,
+            parseSafeNumeric(fileSizeMb, null),
+            fileSha256 ? String(fileSha256).trim() : null,
+            req.dbUser?.email || 'Admin',
+          ]
+        );
 
-      await activePool.query(
-        `UPDATE sales_products
-         SET version = $1,
-             changelog = COALESCE($2, changelog),
-             digital_file_url = COALESCE($3, digital_file_url),
-             digital_file_name = COALESCE($4, digital_file_name),
-             digital_file_size_mb = COALESCE($5, digital_file_size_mb),
-             file_sha256 = COALESCE($6, file_sha256),
-             updated_at = now()
-         WHERE id = $7`,
-        [
-          String(version).trim(),
-          releaseNotes ? String(releaseNotes).trim() : null,
-          fileUrl ? String(fileUrl).trim() : null,
-          fileName ? String(fileName).trim() : null,
-          parseSafeNumeric(fileSizeMb, null),
-          fileSha256 ? String(fileSha256).trim() : null,
-          productId,
-        ]
-      );
+        await activePool.query(
+          `UPDATE sales_products
+           SET version = $1,
+               changelog = COALESCE($2, changelog),
+               digital_file_url = COALESCE($3, digital_file_url),
+               digital_file_name = COALESCE($4, digital_file_name),
+               digital_file_size_mb = COALESCE($5, digital_file_size_mb),
+               file_sha256 = COALESCE($6, file_sha256),
+               updated_at = now()
+           WHERE id = $7`,
+          [
+            String(version).trim(),
+            releaseNotes ? String(releaseNotes).trim() : null,
+            fileUrl ? String(fileUrl).trim() : null,
+            fileName ? String(fileName).trim() : null,
+            parseSafeNumeric(fileSizeMb, null),
+            fileSha256 ? String(fileSha256).trim() : null,
+            productId,
+          ]
+        );
+        return inserted;
+      });
 
       await recordPublishingOperation({
         moduleType: 'product',
@@ -1282,7 +1366,7 @@ export function setupMarketplaceRoutes(app: express.Express) {
         action: 'UPDATE_PUBLISHED',
         status: 'PUBLISHED_TO_DATABASE',
         performedBy: req.dbUser?.email || 'Admin',
-      });
+      }).catch(() => {});
 
       return sendPublishSuccess(res, { version: ins.rows[0], message: `Released version ${version}.` }, 201);
     } catch (err: any) {
@@ -1295,12 +1379,13 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { reviews: [] });
-      await ensureSalesTables();
-      const rows = await activePool.query(
-        `SELECT r.*, p.title AS product_title
-         FROM marketplace_reviews r
-         LEFT JOIN sales_products p ON p.id = r.product_id
-         ORDER BY r.created_at DESC LIMIT 200`
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `SELECT r.*, p.title AS product_title
+           FROM marketplace_reviews r
+           LEFT JOIN sales_products p ON p.id = r.product_id
+           ORDER BY r.created_at DESC LIMIT 200`
+        )
       );
       return sendPublishSuccess(res, { reviews: rows.rows });
     } catch (err: any) {
@@ -1318,9 +1403,11 @@ export function setupMarketplaceRoutes(app: express.Express) {
       }
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      const upd = await activePool.query(
-        `UPDATE marketplace_reviews SET status = $1, moderated_by = $2, moderated_at = now() WHERE id = $3 RETURNING *`,
-        [status, req.dbUser?.email || 'Admin', id]
+      const upd = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `UPDATE marketplace_reviews SET status = $1, moderated_by = $2, moderated_at = now() WHERE id = $3 RETURNING *`,
+          [status, req.dbUser?.email || 'Admin', id]
+        )
       );
       if (upd.rows.length === 0) return sendPublishError(res, 'Review not found.', 404);
       await recalculateProductRating(upd.rows[0].product_id);
@@ -1335,8 +1422,9 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { refunds: [] });
-      await ensureSalesTables();
-      const rows = await activePool.query('SELECT * FROM marketplace_refund_requests ORDER BY created_at DESC LIMIT 100');
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query('SELECT * FROM marketplace_refund_requests ORDER BY created_at DESC LIMIT 100')
+      );
       return sendPublishSuccess(res, { refunds: rows.rows });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -1353,25 +1441,29 @@ export function setupMarketplaceRoutes(app: express.Express) {
       }
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      const upd = await activePool.query(
-        `UPDATE marketplace_refund_requests
-         SET status = $1, admin_notes = COALESCE($2, admin_notes), resolved_by = $3, resolved_at = now()
-         WHERE id = $4 RETURNING *`,
-        [status, req.body?.adminNotes ? String(req.body.adminNotes) : null, req.dbUser?.email || 'Admin', id]
-      );
-      if (upd.rows.length === 0) return sendPublishError(res, 'Refund request not found.', 404);
-      const ref = upd.rows[0];
-      if (ref.order_id) {
-        await activePool.query('UPDATE sales_orders SET refund_status = $1 WHERE id = $2', [status, ref.order_id]);
-        if (status === 'REFUNDED') {
-          // Revoke issued licences when an order is refunded
-          await activePool.query(
-            `UPDATE marketplace_licenses SET status = 'REVOKED', notes = 'Revoked due to order refund', updated_at = now() WHERE order_id = $1`,
-            [ref.order_id]
-          );
+      const outcome = await withMarketplaceSelfHeal(async () => {
+        const upd = await activePool.query(
+          `UPDATE marketplace_refund_requests
+           SET status = $1, admin_notes = COALESCE($2, admin_notes), resolved_by = $3, resolved_at = now()
+           WHERE id = $4 RETURNING *`,
+          [status, req.body?.adminNotes ? String(req.body.adminNotes) : null, req.dbUser?.email || 'Admin', id]
+        );
+        if (upd.rows.length === 0) return { notFound: true as const };
+        const ref = upd.rows[0];
+        if (ref.order_id) {
+          await activePool.query('UPDATE sales_orders SET refund_status = $1 WHERE id = $2', [status, ref.order_id]);
+          if (status === 'REFUNDED') {
+            // Revoke issued licences when an order is refunded
+            await activePool.query(
+              `UPDATE marketplace_licenses SET status = 'REVOKED', notes = 'Revoked due to order refund', updated_at = now() WHERE order_id = $1`,
+              [ref.order_id]
+            );
+          }
         }
-      }
-      return sendPublishSuccess(res, { refund: ref });
+        return { notFound: false as const, refund: ref };
+      });
+      if (outcome.notFound) return sendPublishError(res, 'Refund request not found.', 404);
+      return sendPublishSuccess(res, { refund: outcome.refund });
     } catch (err: any) {
       return sendPublishError(res, err);
     }
@@ -1382,8 +1474,9 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { tickets: [] });
-      await ensureSalesTables();
-      const rows = await activePool.query('SELECT * FROM marketplace_support_tickets ORDER BY created_at DESC LIMIT 150');
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query('SELECT * FROM marketplace_support_tickets ORDER BY created_at DESC LIMIT 150')
+      );
       return sendPublishSuccess(res, { tickets: rows.rows });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -1400,11 +1493,13 @@ export function setupMarketplaceRoutes(app: express.Express) {
         ? String(req.body.status).toUpperCase()
         : 'RESOLVED';
       const reply = req.body?.adminReply ? String(req.body.adminReply).trim() : null;
-      const upd = await activePool.query(
-        `UPDATE marketplace_support_tickets
-         SET status = $1, admin_reply = COALESCE($2, admin_reply), replied_by = $3, replied_at = now(), updated_at = now()
-         WHERE id = $4 RETURNING *`,
-        [status, reply, req.dbUser?.email || 'Admin', id]
+      const upd = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `UPDATE marketplace_support_tickets
+           SET status = $1, admin_reply = COALESCE($2, admin_reply), replied_by = $3, replied_at = now(), updated_at = now()
+           WHERE id = $4 RETURNING *`,
+          [status, reply, req.dbUser?.email || 'Admin', id]
+        )
       );
       if (upd.rows.length === 0) return sendPublishError(res, 'Ticket not found.', 404);
       const t = upd.rows[0];
@@ -1423,12 +1518,13 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishSuccess(res, { logs: [] });
-      await ensureSalesTables();
-      const rows = await activePool.query(
-        `SELECT l.*, p.title AS product_title
-         FROM sales_download_logs l
-         LEFT JOIN sales_products p ON p.id = l.product_id
-         ORDER BY l.timestamp DESC LIMIT 200`
+      const rows = await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `SELECT l.*, p.title AS product_title
+           FROM sales_download_logs l
+           LEFT JOIN sales_products p ON p.id = l.product_id
+           ORDER BY l.timestamp DESC LIMIT 200`
+        )
       );
       return sendPublishSuccess(res, { logs: rows.rows });
     } catch (err: any) {
@@ -1446,7 +1542,6 @@ export function setupMarketplaceRoutes(app: express.Express) {
     try {
       const activePool = getOrInitPool();
       if (!activePool) return sendPublishError(res, 'Database unavailable.', 503);
-      await ensureSalesTables();
       const prev = await getMarketplaceStoreSettings();
       const incoming = normalizeJsonField<Record<string, any>>(req.body || {}, {});
       const taxRate = Math.min(50, Math.max(0, Number(incoming.taxRatePercent ?? prev.taxRatePercent ?? 0)));
@@ -1462,11 +1557,13 @@ export function setupMarketplaceRoutes(app: express.Express) {
         invoiceFooter: String(incoming.invoiceFooter || prev.invoiceFooter).slice(0, 240),
         autoIssueLicensesOnVerifiedPayment: incoming.autoIssueLicensesOnVerifiedPayment !== false,
       };
-      await activePool.query(
-        `INSERT INTO marketplace_store_settings (key, value, updated_by, updated_at)
-         VALUES ('general', $1::jsonb, $2, now())
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-        [JSON.stringify(next), req.dbUser?.email || 'Admin']
+      await withMarketplaceSelfHeal(() =>
+        activePool.query(
+          `INSERT INTO marketplace_store_settings (key, value, updated_by, updated_at)
+           VALUES ('general', $1::jsonb, $2, now())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+          [JSON.stringify(next), req.dbUser?.email || 'Admin']
+        )
       );
       return sendPublishSuccess(res, { settings: next, message: 'Marketplace settings saved.' });
     } catch (err: any) {

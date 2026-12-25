@@ -58,6 +58,8 @@ import {
   verifyMediaHealthUrls,
   fetchMediaAssignmentTargets,
   assignMediaToContentTarget,
+  fetchRootMediaSyncStatus,
+  triggerRootMediaSyncToDb,
   isPreviewableClientMedia,
   formatBytes,
   formatEta,
@@ -69,6 +71,7 @@ import {
   MediaStorageOverviewData,
   MediaHealthReportData,
   MediaAssignmentTargetGroup,
+  RootMediaSyncReportData,
 } from '../lib/directMediaUpload.ts';
 
 interface CmsMediaLibraryProps {
@@ -201,6 +204,9 @@ export default function CmsMediaLibrary({
     tags: string;
   } | null>(null);
   const [isImportingProjectAsset, setIsImportingProjectAsset] = useState(false);
+  const [rootSyncReport, setRootSyncReport] = useState<RootMediaSyncReportData | null>(null);
+  const [rootSyncLoading, setRootSyncLoading] = useState(false);
+  const [rootSyncApplying, setRootSyncApplying] = useState(false);
   const [healthReport, setHealthReport] = useState<MediaHealthReportData | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthProbing, setHealthProbing] = useState(false);
@@ -557,9 +563,52 @@ export default function CmsMediaLibrary({
     }
   };
 
+  const loadRootSyncPreview = async () => {
+    setRootSyncLoading(true);
+    try {
+      const token = await getAuthToken();
+      const report = await fetchRootMediaSyncStatus({ authToken: token });
+      if (report) setRootSyncReport(report);
+    } catch (err) {
+      console.error('Failed to check root media sync status:', err);
+    } finally {
+      setRootSyncLoading(false);
+    }
+  };
+
+  const handleApplyRootMediaSync = async () => {
+    setRootSyncApplying(true);
+    try {
+      const token = await getAuthToken();
+      const csrfHeaders = await getCsrfHeaders().catch(() => ({}));
+      const report = await triggerRootMediaSyncToDb({
+        dryRun: false,
+        authToken: token,
+        csrfHeaders,
+      });
+      if (!report) {
+        showNotice('error', 'Could not reach the root media sync endpoint.');
+        return;
+      }
+      setRootSyncReport(report);
+      if (!report.databaseConnected || !report.success) {
+        showNotice('error', report.message || report.error || 'PostgreSQL database is not connected.');
+        return;
+      }
+      showNotice('success', report.message);
+      void loadProjectAssets();
+      void fetchMedia();
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Root media sync failed.');
+    } finally {
+      setRootSyncApplying(false);
+    }
+  };
+
   useEffect(() => {
     if (libraryViewTab === 'project_folders') {
       void loadProjectAssets();
+      void loadRootSyncPreview();
     }
   }, [libraryViewTab, projectFolderFilter, projectTypeFilter, projectSearch]);
 
@@ -1650,7 +1699,7 @@ export default function CmsMediaLibrary({
         )}
       </div>
 
-      {/* Project Folders Local Media Browser (public/, public/assets/, public/images/, public/screenshots/, uploads/) */}
+      {/* Project Folders Local Media Browser (public/, public/assets/, public/images/, public/videos/, public/screenshots/, uploads/) */}
       {libraryViewTab === 'project_folders' && (
         <div className="mt-4 rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-4" id="madecc-project-folders-browser">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1661,26 +1710,80 @@ export default function CmsMediaLibrary({
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 Automatically scans <span className="font-mono text-slate-200">public/images</span>,{' '}
+                <span className="font-mono text-slate-200">public/videos</span>,{' '}
                 <span className="font-mono text-slate-200">public/assets</span>,{' '}
                 <span className="font-mono text-slate-200">public/screenshots</span>, and{' '}
-                <span className="font-mono text-slate-200">uploads/</span> on disk so you can browse, register metadata, or insert portable root-relative paths directly.
+                <span className="font-mono text-slate-200">uploads/</span> on disk so you can browse, register metadata, or sync portable root-relative paths into PostgreSQL.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-mono text-slate-400">
                 {projectAssetsTotal} scanned · {projectRegisteredCount} in DB
               </span>
               <button
                 type="button"
-                onClick={() => void loadProjectAssets()}
-                disabled={projectAssetsLoading}
+                onClick={() => {
+                  void loadProjectAssets();
+                  void loadRootSyncPreview();
+                }}
+                disabled={projectAssetsLoading || rootSyncLoading}
                 className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${projectAssetsLoading ? 'animate-spin text-amber-400' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${projectAssetsLoading || rootSyncLoading ? 'animate-spin text-amber-400' : ''}`} />
                 Rescan Folders
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleApplyRootMediaSync()}
+                disabled={rootSyncApplying || rootSyncLoading}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+              >
+                <Database className={`w-3.5 h-3.5 ${rootSyncApplying ? 'animate-pulse' : ''}`} />
+                {rootSyncApplying ? 'Syncing to PostgreSQL...' : 'Sync Root Media to PostgreSQL'}
               </button>
             </div>
           </div>
+
+          {rootSyncReport && (
+            <div
+              className={`rounded-lg border p-3 text-xs space-y-2 ${
+                !rootSyncReport.databaseConnected
+                  ? 'bg-red-950/30 border-red-800/60 text-red-200'
+                  : rootSyncReport.changes.length > 0
+                    ? 'bg-amber-950/25 border-amber-700/50 text-amber-100'
+                    : 'bg-emerald-950/25 border-emerald-800/50 text-emerald-200'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  <Database className="w-4 h-4 shrink-0" />
+                  <span>{rootSyncReport.message}</span>
+                </div>
+                {rootSyncReport.databaseConnected && (
+                  <span className="text-[11px] font-mono opacity-80 shrink-0">
+                    {rootSyncReport.dryRun
+                      ? `${rootSyncReport.totalUpdated} pending DB updates · ${rootSyncReport.mediaLibraryNewlyRegistered} unregistered`
+                      : `${rootSyncReport.totalUpdated} DB updates applied`}
+                  </span>
+                )}
+              </div>
+              {rootSyncReport.changes.length > 0 && (
+                <div className="max-h-32 overflow-y-auto bg-slate-950/60 rounded border border-slate-800/80 p-2 space-y-1 font-mono text-[11px]">
+                  {rootSyncReport.changes.slice(0, 12).map((ch, idx) => (
+                    <div key={`${ch.table}-${ch.recordId}-${ch.field}-${idx}`} className="truncate text-slate-300">
+                      <span className="text-amber-400">{ch.table}</span> ({ch.recordLabel}) · {ch.field} →{' '}
+                      <span className="text-emerald-400">{ch.nextValue}</span>
+                    </div>
+                  ))}
+                  {rootSyncReport.changes.length > 12 && (
+                    <div className="text-slate-400">
+                      ...and {rootSyncReport.changes.length - 12} more pending updates across content tables.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
             <div className="sm:col-span-6 relative">

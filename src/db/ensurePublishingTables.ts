@@ -2,6 +2,7 @@ import { getOrInitPool } from './index.ts';
 import { normalizeJsonField, type PublishingStatus } from '../server/publishingContract.ts';
 
 let publishingTablesReady = false;
+let publishingEnsureInFlight: Promise<void> | null = null;
 
 export interface PublishingOperationRecord {
   id: number;
@@ -62,84 +63,134 @@ const memoryDeployments: NetlifyDeploymentRecord[] = [];
 let memoryOpSeq = 1;
 let memoryDeploySeq = 1;
 
-export async function ensurePublishingTables(): Promise<void> {
+export async function ensurePublishingTables(force = false): Promise<void> {
   const activePool = getOrInitPool();
   if (!activePool) return;
-  if (publishingTablesReady) return;
+  if (publishingTablesReady && !force) return;
+  if (publishingEnsureInFlight && !force) return publishingEnsureInFlight;
 
-  try {
-    await activePool.query(`
-      CREATE TABLE IF NOT EXISTS publishing_operations (
-        id SERIAL PRIMARY KEY,
-        module_type TEXT NOT NULL,
-        entity_id TEXT,
-        entity_slug TEXT,
-        entity_title TEXT NOT NULL,
-        action TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'DRAFT',
-        from_status TEXT,
-        requires_deploy BOOLEAN NOT NULL DEFAULT FALSE,
-        netlify_deploy_id TEXT,
-        payload_snapshot JSONB,
-        error_code TEXT,
-        error_message TEXT,
-        retry_count INTEGER NOT NULL DEFAULT 0,
-        scheduled_for TIMESTAMP WITHOUT TIME ZONE,
-        performed_by TEXT NOT NULL,
-        verified_live BOOLEAN NOT NULL DEFAULT FALSE,
-        verified_url TEXT,
-        verified_at TIMESTAMP WITHOUT TIME ZONE,
-        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
-        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
-      );
-    `);
+  const run = async () => {
+    try {
+      await activePool.query(`
+        CREATE TABLE IF NOT EXISTS publishing_operations (
+          id SERIAL PRIMARY KEY,
+          module_type TEXT NOT NULL,
+          entity_id TEXT,
+          entity_slug TEXT,
+          entity_title TEXT NOT NULL,
+          action TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'DRAFT',
+          from_status TEXT,
+          requires_deploy BOOLEAN NOT NULL DEFAULT FALSE,
+          netlify_deploy_id TEXT,
+          payload_snapshot JSONB,
+          error_code TEXT,
+          error_message TEXT,
+          retry_count INTEGER NOT NULL DEFAULT 0,
+          scheduled_for TIMESTAMP WITHOUT TIME ZONE,
+          performed_by TEXT NOT NULL,
+          verified_live BOOLEAN NOT NULL DEFAULT FALSE,
+          verified_url TEXT,
+          verified_at TIMESTAMP WITHOUT TIME ZONE,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
+          updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now()
+        );
 
-    await activePool.query(`
-      CREATE INDEX IF NOT EXISTS idx_publishing_ops_status ON publishing_operations(status);
-      CREATE INDEX IF NOT EXISTS idx_publishing_ops_module ON publishing_operations(module_type);
-      CREATE INDEX IF NOT EXISTS idx_publishing_ops_created ON publishing_operations(created_at DESC);
-    `);
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS entity_id TEXT;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS entity_slug TEXT;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS from_status TEXT;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS requires_deploy BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS netlify_deploy_id TEXT;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS payload_snapshot JSONB;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS error_code TEXT;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS error_message TEXT;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS scheduled_for TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS verified_live BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS verified_url TEXT;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS verified_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now();
+        ALTER TABLE publishing_operations ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now();
+      `);
 
-    await activePool.query(`
-      CREATE TABLE IF NOT EXISTS netlify_deployments (
-        id SERIAL PRIMARY KEY,
-        deploy_id TEXT,
-        site_id TEXT,
-        idempotency_key TEXT UNIQUE,
-        trigger_type TEXT NOT NULL DEFAULT 'API_BUILD',
-        target_scope TEXT NOT NULL DEFAULT 'full_site',
-        status TEXT NOT NULL DEFAULT 'DEPLOYMENT_PENDING',
-        netlify_state TEXT,
-        deploy_url TEXT,
-        ssl_url TEXT,
-        admin_url TEXT,
-        branch TEXT,
-        commit_ref TEXT,
-        title TEXT NOT NULL,
-        error_message TEXT,
-        log_summary TEXT,
-        files_count INTEGER,
-        triggered_by TEXT NOT NULL,
-        verified_live BOOLEAN NOT NULL DEFAULT FALSE,
-        verified_at TIMESTAMP WITHOUT TIME ZONE,
-        verified_http_status INTEGER,
-        rollback_from_deploy_id TEXT,
-        metadata JSONB,
-        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
-        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
-        completed_at TIMESTAMP WITHOUT TIME ZONE
-      );
-    `);
+      await activePool.query(`
+        CREATE INDEX IF NOT EXISTS idx_publishing_ops_status ON publishing_operations(status);
+        CREATE INDEX IF NOT EXISTS idx_publishing_ops_module ON publishing_operations(module_type);
+        CREATE INDEX IF NOT EXISTS idx_publishing_ops_created ON publishing_operations(created_at DESC);
+      `);
 
-    await activePool.query(`
-      CREATE INDEX IF NOT EXISTS idx_netlify_deploys_deploy_id ON netlify_deployments(deploy_id);
-      CREATE INDEX IF NOT EXISTS idx_netlify_deploys_created ON netlify_deployments(created_at DESC);
-    `);
+      await activePool.query(`
+        CREATE TABLE IF NOT EXISTS netlify_deployments (
+          id SERIAL PRIMARY KEY,
+          deploy_id TEXT,
+          site_id TEXT,
+          idempotency_key TEXT UNIQUE,
+          trigger_type TEXT NOT NULL DEFAULT 'API_BUILD',
+          target_scope TEXT NOT NULL DEFAULT 'full_site',
+          status TEXT NOT NULL DEFAULT 'DEPLOYMENT_PENDING',
+          netlify_state TEXT,
+          deploy_url TEXT,
+          ssl_url TEXT,
+          admin_url TEXT,
+          branch TEXT,
+          commit_ref TEXT,
+          title TEXT NOT NULL,
+          error_message TEXT,
+          log_summary TEXT,
+          files_count INTEGER,
+          triggered_by TEXT NOT NULL,
+          verified_live BOOLEAN NOT NULL DEFAULT FALSE,
+          verified_at TIMESTAMP WITHOUT TIME ZONE,
+          verified_http_status INTEGER,
+          rollback_from_deploy_id TEXT,
+          metadata JSONB,
+          created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
+          updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now(),
+          completed_at TIMESTAMP WITHOUT TIME ZONE
+        );
 
-    publishingTablesReady = true;
-  } catch (err: any) {
-    console.error('[ENSURE_PUBLISHING_TABLES_ERROR]', err?.message || err);
-  }
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS deploy_id TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS site_id TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS trigger_type TEXT NOT NULL DEFAULT 'API_BUILD';
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS target_scope TEXT NOT NULL DEFAULT 'full_site';
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS netlify_state TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS deploy_url TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS ssl_url TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS admin_url TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS branch TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS commit_ref TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS error_message TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS log_summary TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS files_count INTEGER;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS verified_live BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS verified_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS verified_http_status INTEGER;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS rollback_from_deploy_id TEXT;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS metadata JSONB;
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now();
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT now();
+        ALTER TABLE netlify_deployments ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITHOUT TIME ZONE;
+      `);
+
+      await activePool.query(`
+        CREATE INDEX IF NOT EXISTS idx_netlify_deploys_deploy_id ON netlify_deployments(deploy_id);
+        CREATE INDEX IF NOT EXISTS idx_netlify_deploys_created ON netlify_deployments(created_at DESC);
+      `);
+
+      publishingTablesReady = true;
+    } catch (err: any) {
+      publishingTablesReady = false;
+      console.error('[ENSURE_PUBLISHING_TABLES_ERROR]', err?.message || err);
+      if (force) throw err;
+    }
+  };
+
+  publishingEnsureInFlight = run().finally(() => {
+    publishingEnsureInFlight = null;
+  });
+
+  return publishingEnsureInFlight;
 }
 
 function mapOperationRow(row: any): PublishingOperationRecord {

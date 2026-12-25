@@ -32,13 +32,28 @@ import {
   parsePositiveRouteId,
   sendPublishError,
   sendPublishSuccess,
+  withSchemaSelfHeal,
 } from '../publishingContract.ts';
+import { ensureCmsTables } from '../../db/ensureCmsTables.ts';
+import { ensureWebsiteDevelopmentServices } from '../../db/ensureWebServices.ts';
+import { ensureSalesTables } from '../../db/ensureSalesTables.ts';
 import {
   getAllManagedPages,
   publishPage,
   transitionPageWorkflow,
 } from '../services/pageContentService.ts';
 import { logAudit } from '../../lib/audit.ts';
+
+async function withPublishingHubSelfHeal<T>(operation: () => T): Promise<Awaited<T>> {
+  return withSchemaSelfHeal(operation, async (force) => {
+    await Promise.all([
+      ensurePublishingTables(force),
+      ensureCmsTables(force),
+      ensureWebsiteDevelopmentServices(force),
+      ensureSalesTables(force),
+    ]);
+  });
+}
 
 /**
  * Dependency map describing how each publishing module updates the live website.
@@ -122,7 +137,6 @@ export function setupPublishingHubRoutes(app: express.Express) {
   // 1. Unified Publishing Hub Overview (real live DB metrics + Netlify config readiness)
   app.get('/api/admin/publishing/overview', requireStaffOrAdmin, async (_req: AuthRequest, res) => {
     try {
-      await ensurePublishingTables();
       const netlifyConfig = getNetlifyConfigStatus();
       const dbConnected = hasActiveDatabase();
 
@@ -144,60 +158,65 @@ export function setupPublishingHubRoutes(app: express.Express) {
         productsScheduled: 0,
       };
 
-      let legacyHistory: any[] = [];
-      const queryWarnings: string[] = [];
-      if (dbConnected) {
-        const track = async <T>(label: string, p: Promise<T>, fallback: T): Promise<T> => {
-          try {
-            return await p;
-          } catch (e: any) {
-            queryWarnings.push(`${label}: ${e?.code || e?.message || 'query failed'}`);
-            return fallback;
-          }
-        };
+      const { legacyHistory, queryWarnings, operations, storedDeploys } = await withPublishingHubSelfHeal(async () => {
+        let hist: any[] = [];
+        const warnings: string[] = [];
+        if (dbConnected) {
+          const track = async <T>(label: string, p: Promise<T>, fallback: T): Promise<T> => {
+            try {
+              return await p;
+            } catch (e: any) {
+              warnings.push(`${label}: ${e?.code || e?.message || 'query failed'}`);
+              return fallback;
+            }
+          };
 
-        const [
-          pagesRows,
-          blogRows,
-          projRows,
-          srvRows,
-          bannerRows,
-          galRows,
-          legalRows,
-          prodRows,
-          histRows,
-        ] = await Promise.all([
-          getAllManagedPages(),
-          track('blog_posts', db.select({ status: blogPosts.status }).from(blogPosts), []),
-          track('projects', db.select({ publishStatus: projects.publishStatus }).from(projects), []),
-          track('services', db.select({ status: services.status }).from(services), []),
-          track('hero_banners', db.select({ active: heroBanners.active }).from(heroBanners), []),
-          track('gallery_items', db.select({ id: galleryItems.id }).from(galleryItems), []),
-          track('legal_documents', db.select({ status: legalDocuments.status }).from(legalDocuments), []),
-          track('sales_products', db.select({ status: salesProducts.status }).from(salesProducts), []),
-          track('publication_history', db.select().from(publicationHistory).orderBy(desc(publicationHistory.createdAt)).limit(25), []),
+          const [
+            pagesRows,
+            blogRows,
+            projRows,
+            srvRows,
+            bannerRows,
+            galRows,
+            legalRows,
+            prodRows,
+            histRows,
+          ] = await Promise.all([
+            getAllManagedPages(),
+            track('blog_posts', db.select({ status: blogPosts.status }).from(blogPosts), []),
+            track('projects', db.select({ publishStatus: projects.publishStatus }).from(projects), []),
+            track('services', db.select({ status: services.status }).from(services), []),
+            track('hero_banners', db.select({ active: heroBanners.active }).from(heroBanners), []),
+            track('gallery_items', db.select({ id: galleryItems.id }).from(galleryItems), []),
+            track('legal_documents', db.select({ status: legalDocuments.status }).from(legalDocuments), []),
+            track('sales_products', db.select({ status: salesProducts.status }).from(salesProducts), []),
+            track('publication_history', db.select().from(publicationHistory).orderBy(desc(publicationHistory.createdAt)).limit(25), []),
+          ]);
+
+          counts.pagesPublished = pagesRows.filter((r: any) => r.status === 'PUBLISHED').length;
+          counts.pagesDraft = pagesRows.filter((r: any) => ['DRAFT', 'PENDING_REVIEW', 'APPROVED'].includes(r.status)).length;
+          counts.pagesScheduled = pagesRows.filter((r: any) => r.status === 'SCHEDULED').length;
+          counts.blogsPublished = blogRows.filter((r: any) => !r.status || r.status === 'PUBLISHED').length;
+          counts.blogsDraft = blogRows.filter((r: any) => r.status && r.status !== 'PUBLISHED').length;
+          counts.projectsPublished = projRows.filter((r: any) => !r.publishStatus || r.publishStatus === 'PUBLISHED').length;
+          counts.projectsDraft = projRows.filter((r: any) => r.publishStatus && r.publishStatus !== 'PUBLISHED').length;
+          counts.servicesPublished = srvRows.filter((r: any) => r.status === 'PUBLISHED').length;
+          counts.servicesDraft = srvRows.filter((r: any) => r.status !== 'PUBLISHED').length;
+          counts.bannersActive = bannerRows.filter((r: any) => r.active !== false).length;
+          counts.galleryTotal = galRows.length;
+          counts.legalPublished = legalRows.filter((r: any) => r.status === 'PUBLISHED').length;
+          counts.productsPublished = prodRows.filter((r: any) => r.status === 'PUBLISHED').length;
+          counts.productsDraft = prodRows.filter((r: any) => ['DRAFT', 'IN_REVIEW'].includes(r.status)).length;
+          counts.productsScheduled = prodRows.filter((r: any) => r.status === 'SCHEDULED').length;
+          hist = histRows;
+        }
+
+        const [ops, deploys] = await Promise.all([
+          listPublishingOperations({ limit: 50 }),
+          listStoredDeployments(15),
         ]);
-
-        counts.pagesPublished = pagesRows.filter((r: any) => r.status === 'PUBLISHED').length;
-        counts.pagesDraft = pagesRows.filter((r: any) => ['DRAFT', 'PENDING_REVIEW', 'APPROVED'].includes(r.status)).length;
-        counts.pagesScheduled = pagesRows.filter((r: any) => r.status === 'SCHEDULED').length;
-        counts.blogsPublished = blogRows.filter((r: any) => !r.status || r.status === 'PUBLISHED').length;
-        counts.blogsDraft = blogRows.filter((r: any) => r.status && r.status !== 'PUBLISHED').length;
-        counts.projectsPublished = projRows.filter((r: any) => !r.publishStatus || r.publishStatus === 'PUBLISHED').length;
-        counts.projectsDraft = projRows.filter((r: any) => r.publishStatus && r.publishStatus !== 'PUBLISHED').length;
-        counts.servicesPublished = srvRows.filter((r: any) => r.status === 'PUBLISHED').length;
-        counts.servicesDraft = srvRows.filter((r: any) => r.status !== 'PUBLISHED').length;
-        counts.bannersActive = bannerRows.filter((r: any) => r.active !== false).length;
-        counts.galleryTotal = galRows.length;
-        counts.legalPublished = legalRows.filter((r: any) => r.status === 'PUBLISHED').length;
-        counts.productsPublished = prodRows.filter((r: any) => r.status === 'PUBLISHED').length;
-        counts.productsDraft = prodRows.filter((r: any) => ['DRAFT', 'IN_REVIEW'].includes(r.status)).length;
-        counts.productsScheduled = prodRows.filter((r: any) => r.status === 'SCHEDULED').length;
-        legacyHistory = histRows;
-      }
-
-      const operations = await listPublishingOperations({ limit: 50 });
-      const storedDeploys = await listStoredDeployments(15);
+        return { legacyHistory: hist, queryWarnings: warnings, operations: ops, storedDeploys: deploys };
+      });
 
       const queueSummary = {
         pending: operations.filter((o) => ['PENDING_PUBLICATION', 'DEPLOYMENT_PENDING', 'PUBLISHING'].includes(o.status)).length,
@@ -230,7 +249,9 @@ export function setupPublishingHubRoutes(app: express.Express) {
       const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
       const limit = Number(req.query.limit) || 80;
 
-      const operations = await listPublishingOperations({ moduleType, status, search, limit });
+      const operations = await withPublishingHubSelfHeal(() =>
+        listPublishingOperations({ moduleType, status, search, limit })
+      );
       return sendPublishSuccess(res, { operations, total: operations.length });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -248,14 +269,16 @@ export function setupPublishingHubRoutes(app: express.Express) {
         });
       }
 
-      const [pagesRows, blogRows, projRows, srvRows, prodRows, failedOps] = await Promise.all([
-        getAllManagedPages(),
-        db.select().from(blogPosts).catch(() => []),
-        db.select().from(projects).catch(() => []),
-        db.select().from(services).catch(() => []),
-        db.select().from(salesProducts).catch(() => []),
-        listPublishingOperations({ status: 'DEPLOYMENT_FAILED', limit: 30 }),
-      ]);
+      const [pagesRows, blogRows, projRows, srvRows, prodRows, failedOps] = await withPublishingHubSelfHeal(() =>
+        Promise.all([
+          getAllManagedPages(),
+          db.select().from(blogPosts).catch(() => []),
+          db.select().from(projects).catch(() => []),
+          db.select().from(services).catch(() => []),
+          db.select().from(salesProducts).catch(() => []),
+          listPublishingOperations({ status: 'DEPLOYMENT_FAILED', limit: 30 }),
+        ])
+      );
 
       const items: any[] = [];
       for (const p of pagesRows) {
@@ -359,94 +382,106 @@ export function setupPublishingHubRoutes(app: express.Express) {
       const now = new Date();
       let entityTitle = String(slug || id || 'Record');
 
-      if (moduleType === 'page') {
-        const pageSlug = String(slug || '').trim();
-        if (!pageSlug) return sendPublishError(res, 'Page slug is required.', 400);
-        if (cleanAction === 'PUBLISH') {
-          const result = await publishPage(pageSlug, {}, actor, req.dbUser?.email);
-          entityTitle = result.page.title;
+      const outcome = await withPublishingHubSelfHeal(async () => {
+        let resolvedTitle = String(slug || id || 'Record');
+
+        if (moduleType === 'page') {
+          const pageSlug = String(slug || '').trim();
+          if (!pageSlug) return { errorStatus: 400, errorMsg: 'Page slug is required.' };
+          if (cleanAction === 'PUBLISH') {
+            const result = await publishPage(pageSlug, {}, actor, req.dbUser?.email);
+            resolvedTitle = result.page.title;
+          } else {
+            const wfAction = cleanAction === 'ARCHIVE' ? 'archive' : 'unpublish';
+            const result = await transitionPageWorkflow(pageSlug, wfAction, {}, actor, req.dbUser?.email);
+            resolvedTitle = result.page.title;
+          }
+        } else if (moduleType === 'blog') {
+          const numId = parsePositiveRouteId(id);
+          if (!numId) return { errorStatus: 400, errorMsg: 'Valid blog ID is required.' };
+          const updated = await db
+            .update(blogPosts)
+            .set({ status: targetStatus })
+            .where(eq(blogPosts.id, numId))
+            .returning();
+          if (updated.length === 0) return { errorStatus: 404, errorMsg: 'Blog post not found.' };
+          resolvedTitle = updated[0].title;
+        } else if (moduleType === 'project') {
+          const numId = parsePositiveRouteId(id);
+          if (!numId) return { errorStatus: 400, errorMsg: 'Valid project ID is required.' };
+          const updated = await db
+            .update(projects)
+            .set({ publishStatus: targetStatus })
+            .where(eq(projects.id, numId))
+            .returning();
+          if (updated.length === 0) return { errorStatus: 404, errorMsg: 'Project not found.' };
+          resolvedTitle = updated[0].title;
+        } else if (moduleType === 'service') {
+          const numId = parsePositiveRouteId(id);
+          if (!numId) return { errorStatus: 400, errorMsg: 'Valid service ID is required.' };
+          const updated = await db
+            .update(services)
+            .set({ status: targetStatus, updatedAt: now })
+            .where(eq(services.id, numId))
+            .returning();
+          if (updated.length === 0) return { errorStatus: 404, errorMsg: 'Service not found.' };
+          resolvedTitle = updated[0].name;
+        } else if (moduleType === 'product') {
+          const numId = parsePositiveRouteId(id);
+          if (!numId) return { errorStatus: 400, errorMsg: 'Valid product ID is required.' };
+          const activePool = getOrInitPool()!;
+          const updated = await activePool.query(
+            `UPDATE sales_products
+             SET status = $1,
+                 published_at = CASE WHEN $1 = 'PUBLISHED' THEN COALESCE(published_at, now()) ELSE published_at END,
+                 published_by = CASE WHEN $1 = 'PUBLISHED' THEN $2 ELSE published_by END,
+                 updated_at = now()
+             WHERE id = $3
+             RETURNING id, title, slug, status`,
+            [targetStatus, actor, numId]
+          );
+          if (updated.rows.length === 0) return { errorStatus: 404, errorMsg: 'Product not found.' };
+          resolvedTitle = updated.rows[0].title;
         } else {
-          const wfAction = cleanAction === 'ARCHIVE' ? 'archive' : 'unpublish';
-          const result = await transitionPageWorkflow(pageSlug, wfAction, {}, actor, req.dbUser?.email);
-          entityTitle = result.page.title;
+          return { errorStatus: 400, errorMsg: `Unsupported moduleType "${moduleType}".` };
         }
-      } else if (moduleType === 'blog') {
-        const numId = parsePositiveRouteId(id);
-        if (!numId) return sendPublishError(res, 'Valid blog ID is required.', 400);
-        const updated = await db
-          .update(blogPosts)
-          .set({ status: targetStatus })
-          .where(eq(blogPosts.id, numId))
-          .returning();
-        if (updated.length === 0) return sendPublishError(res, 'Blog post not found.', 404);
-        entityTitle = updated[0].title;
-      } else if (moduleType === 'project') {
-        const numId = parsePositiveRouteId(id);
-        if (!numId) return sendPublishError(res, 'Valid project ID is required.', 400);
-        const updated = await db
-          .update(projects)
-          .set({ publishStatus: targetStatus })
-          .where(eq(projects.id, numId))
-          .returning();
-        if (updated.length === 0) return sendPublishError(res, 'Project not found.', 404);
-        entityTitle = updated[0].title;
-      } else if (moduleType === 'service') {
-        const numId = parsePositiveRouteId(id);
-        if (!numId) return sendPublishError(res, 'Valid service ID is required.', 400);
-        const updated = await db
-          .update(services)
-          .set({ status: targetStatus, updatedAt: now })
-          .where(eq(services.id, numId))
-          .returning();
-        if (updated.length === 0) return sendPublishError(res, 'Service not found.', 404);
-        entityTitle = updated[0].name;
-      } else if (moduleType === 'product') {
-        const numId = parsePositiveRouteId(id);
-        if (!numId) return sendPublishError(res, 'Valid product ID is required.', 400);
-        const activePool = getOrInitPool()!;
-        const updated = await activePool.query(
-          `UPDATE sales_products
-           SET status = $1,
-               published_at = CASE WHEN $1 = 'PUBLISHED' THEN COALESCE(published_at, now()) ELSE published_at END,
-               published_by = CASE WHEN $1 = 'PUBLISHED' THEN $2 ELSE published_by END,
-               updated_at = now()
-           WHERE id = $3
-           RETURNING id, title, slug, status`,
-          [targetStatus, actor, numId]
-        );
-        if (updated.rows.length === 0) return sendPublishError(res, 'Product not found.', 404);
-        entityTitle = updated.rows[0].title;
-      } else {
-        return sendPublishError(res, `Unsupported moduleType "${moduleType}".`, 400);
+
+        const opStatus =
+          cleanAction === 'PUBLISH'
+            ? 'PUBLISHED_TO_DATABASE'
+            : cleanAction === 'ARCHIVE'
+              ? 'ARCHIVED'
+              : 'DRAFT';
+
+        const op = await recordPublishingOperation({
+          moduleType,
+          entityId: id ? String(id) : null,
+          entitySlug: slug ? String(slug) : null,
+          entityTitle: resolvedTitle,
+          action: cleanAction,
+          status: opStatus,
+          requiresDeploy: false,
+          performedBy: actor,
+        }).catch(() => null);
+
+        return { errorStatus: null, resolvedTitle, opStatus, op };
+      });
+
+      if (outcome.errorStatus) {
+        return sendPublishError(res, outcome.errorMsg, outcome.errorStatus);
       }
 
-      const opStatus =
-        cleanAction === 'PUBLISH'
-          ? 'PUBLISHED_TO_DATABASE'
-          : cleanAction === 'ARCHIVE'
-            ? 'ARCHIVED'
-            : 'DRAFT';
-
-      const op = await recordPublishingOperation({
-        moduleType,
-        entityId: id ? String(id) : null,
-        entitySlug: slug ? String(slug) : null,
-        entityTitle,
-        action: cleanAction,
-        status: opStatus,
-        requiresDeploy: false,
-        performedBy: actor,
-      });
+      entityTitle = outcome.resolvedTitle;
 
       await logAudit(req.dbUser?.uid || 'admin', actor, `PUBLISHING_${cleanAction}`, `${moduleType}: ${entityTitle}`).catch(() => {});
 
       return sendPublishSuccess(res, {
-        status: opStatus,
+        status: outcome.opStatus,
         message:
           cleanAction === 'PUBLISH'
             ? `"${entityTitle}" published to Neon PostgreSQL database.`
             : `"${entityTitle}" status changed to ${targetStatus}.`,
-        operation: op,
+        operation: outcome.op,
       });
     } catch (err: any) {
       return sendPublishError(res, err);
@@ -462,8 +497,9 @@ export function setupPublishingHubRoutes(app: express.Express) {
       if (!activePool) {
         return sendPublishError(res, 'Database unavailable — cannot retry stored operation.', 503);
       }
-      await ensurePublishingTables();
-      const found = await activePool.query('SELECT * FROM publishing_operations WHERE id = $1 LIMIT 1', [opId]);
+      const found = await withPublishingHubSelfHeal(() =>
+        activePool.query('SELECT * FROM publishing_operations WHERE id = $1 LIMIT 1', [opId])
+      );
       if (found.rows.length === 0) {
         return sendPublishError(res, 'Publishing operation not found.', 404);
       }
@@ -475,9 +511,11 @@ export function setupPublishingHubRoutes(app: express.Express) {
           triggeredBy: req.dbUser?.email || 'Admin',
           idempotencyKey: `retry-op-${opId}-${Date.now()}`,
         });
-        await activePool.query(
-          `UPDATE publishing_operations SET retry_count = retry_count + 1, updated_at = now(), status = $1, error_message = $2 WHERE id = $3`,
-          [result.ok ? 'DEPLOYMENT_PENDING' : 'DEPLOYMENT_FAILED', result.ok ? null : result.message, opId]
+        await withPublishingHubSelfHeal(() =>
+          activePool.query(
+            `UPDATE publishing_operations SET retry_count = retry_count + 1, updated_at = now(), status = $1, error_message = $2 WHERE id = $3`,
+            [result.ok ? 'DEPLOYMENT_PENDING' : 'DEPLOYMENT_FAILED', result.ok ? null : result.message, opId]
+          )
         );
         if (!result.ok) {
           return sendPublishError(res, result.message, result.status, result.code);
@@ -485,9 +523,11 @@ export function setupPublishingHubRoutes(app: express.Express) {
         return sendPublishSuccess(res, { message: result.message, deployment: result.deployment }, 202);
       }
 
-      await activePool.query(
-        `UPDATE publishing_operations SET retry_count = retry_count + 1, status = 'PENDING_PUBLICATION', error_message = NULL, updated_at = now() WHERE id = $1`,
-        [opId]
+      await withPublishingHubSelfHeal(() =>
+        activePool.query(
+          `UPDATE publishing_operations SET retry_count = retry_count + 1, status = 'PENDING_PUBLICATION', error_message = NULL, updated_at = now() WHERE id = $1`,
+          [opId]
+        )
       );
       return sendPublishSuccess(res, {
         message: 'Operation marked for retry. Use quick-action Publish to re-run database publication.',
@@ -501,7 +541,7 @@ export function setupPublishingHubRoutes(app: express.Express) {
   app.get('/api/admin/netlify/status', requireStaffOrAdmin, async (_req: AuthRequest, res) => {
     try {
       const config = getNetlifyConfigStatus();
-      const storedDeployments = await listStoredDeployments(25);
+      const storedDeployments = await withPublishingHubSelfHeal(() => listStoredDeployments(25));
       const live = config.canUseApi ? await listLiveNetlifyDeploys(15) : { configured: false, ok: false, deploys: [] };
       return sendPublishSuccess(res, {
         config,

@@ -53,25 +53,17 @@ export const VisitorMaintenanceNotice: React.FC = () => {
 
   const fetchMaintenanceStatus = async () => {
     try {
-      const res = await fetch('/api/maintenance/status');
+      const res = await fetch('/api/maintenance/status', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         if (data.success && data.maintenance) {
           setMaintenance(data.maintenance);
-          localStorage.setItem('madecc_maintenance_state', JSON.stringify(data.maintenance));
           return;
         }
       }
+      setMaintenance(null);
     } catch {
-      // Fallback to localStorage if offline
-    }
-    try {
-      const cached = localStorage.getItem('madecc_maintenance_state');
-      if (cached) {
-        setMaintenance(JSON.parse(cached));
-      }
-    } catch {
-      // Ignore
+      // Leave current state untouched when temporarily offline; never display stale fake maintenance banners
     }
   };
 

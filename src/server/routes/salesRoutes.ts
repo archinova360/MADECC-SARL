@@ -36,13 +36,24 @@ import {
   normalizeStringArray,
   parseOptionalTimestamp,
   parseSafeInt,
+  sendPublishError,
+  withSchemaSelfHeal,
 } from '../publishingContract.ts';
-import { recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
+import { ensurePublishingTables, recordPublishingOperation } from '../../db/ensurePublishingTables.ts';
 import {
   evaluateCouponCode,
   getMarketplaceStoreSettings,
   issueLicensesAndCountSalesForVerifiedOrder,
 } from './marketplaceRoutes.ts';
+
+function withSalesSelfHeal<T>(operation: () => T): Promise<Awaited<T>> {
+  return withSchemaSelfHeal(operation, async (force) => {
+    await Promise.all([
+      ensureSalesTables(force),
+      ensurePublishingTables(force),
+    ]);
+  });
+}
 
 function stripPrivateProductFields(row: any) {
   if (!row || typeof row !== 'object') return row;
@@ -1095,7 +1106,7 @@ export function setupSalesRoutes(app: express.Express) {
   // Dashboard Overview Metrics
   app.get('/api/admin/sales/dashboard-metrics', requireStaffOrAdmin, async (req, res) => {
     try {
-      if (!db) {
+      if (!hasActiveDatabase()) {
         return res.json({
           success: true,
           metrics: {
@@ -1111,11 +1122,13 @@ export function setupSalesRoutes(app: express.Express) {
         });
       }
 
-      const [ordersRes, paymentsRes, productsRes] = await Promise.all([
-        db.select().from(salesOrders),
-        db.select().from(salesPayments),
-        db.select().from(salesProducts)
-      ]);
+      const [ordersRes, _paymentsRes, productsRes] = await withSalesSelfHeal(() =>
+        Promise.all([
+          db.select().from(salesOrders),
+          db.select().from(salesPayments),
+          db.select().from(salesProducts)
+        ])
+      );
 
       const totalOrders = ordersRes.length;
       const pendingVerificationCount = ordersRes.filter((o: any) => o.paymentStatus === 'AWAITING_VERIFICATION').length;
@@ -1144,7 +1157,7 @@ export function setupSalesRoutes(app: express.Express) {
       });
     } catch (err: any) {
       console.error('[ADMIN_SALES_METRICS_ERROR]', err);
-      res.status(500).json({ success: false, error: err.message });
+      return sendPublishError(res, err);
     }
   });
 
@@ -1155,14 +1168,13 @@ export function setupSalesRoutes(app: express.Express) {
       if (!activePool) {
         return res.json({ success: true, products: [] });
       }
-      await ensureSalesTables();
-      const rows = await activePool.query(
-        'SELECT * FROM sales_products ORDER BY display_order ASC, created_at DESC'
+      const rows = await withSalesSelfHeal(() =>
+        activePool.query('SELECT * FROM sales_products ORDER BY display_order ASC, created_at DESC')
       );
       const products = rows.rows.map((r: any) => mapRawDbProduct(r, true));
       res.json({ success: true, products });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      return sendPublishError(res, err);
     }
   });
 
@@ -1207,46 +1219,15 @@ export function setupSalesRoutes(app: express.Express) {
   // Create Product
   app.post('/api/admin/sales/products', requireStaffOrAdmin, async (req: any, res) => {
     try {
+      if (!hasActiveDatabase()) {
+        return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
+      }
       const data = req.body;
       if (!data.title?.trim() || !data.sku?.trim() || data.price === undefined || data.price === null || data.price === '') {
         return res.status(400).json({ success: false, error: 'Title, SKU, and price are required' });
       }
 
       const targetSku = data.sku.trim().toUpperCase();
-
-      // Check if SKU already exists
-      try {
-        const existingSku = await db.select({ id: salesProducts.id }).from(salesProducts).where(eq(salesProducts.sku, targetSku)).limit(1);
-        if (existingSku.length > 0) {
-          return res.status(409).json({
-            success: false,
-            error: `A publication with SKU "${targetSku}" already exists. Please choose a different SKU or click "Auto SKU".`
-          });
-        }
-      } catch (skuErr: any) {
-        console.warn('[SKU_CHECK_WARN] Ensuring sales tables schema:', skuErr.message);
-        await ensureSalesTables();
-      }
-
-      // Generate clean, collision-free slug with iterative safety loop
-      let baseSlug = (data.slug || data.title)
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/(^-|-$)/g, '');
-      if (!baseSlug) baseSlug = `pub-${Date.now().toString(36)}`;
-
-      let slug = baseSlug;
-      let counter = 1;
-      while (true) {
-        try {
-          const collision = await db.select({ id: salesProducts.id }).from(salesProducts).where(eq(salesProducts.slug, slug)).limit(1);
-          if (collision.length === 0) break;
-        } catch (_) {
-          break;
-        }
-        slug = `${baseSlug}-${Date.now().toString(36).slice(-4)}${counter > 1 ? `-${counter}` : ''}`;
-        counter++;
-      }
 
       const cleanPrice = sanitizeInt(data.price, 0) || 0;
       const cleanComparePrice = sanitizeInt(data.compareAtPrice, null);
@@ -1256,95 +1237,121 @@ export function setupSalesRoutes(app: express.Express) {
       const cleanDisplayOrder = sanitizeInt(data.displayOrder, 1);
       const cleanFileSizeMb = sanitizeNumeric(data.digitalFileSizeMb, null);
 
-      const productValues = {
-        sku: targetSku,
-        title: data.title.trim(),
-        slug,
-        description: data.description?.trim() || `Official educational textbook and curriculum reference published by ${data.publisher || 'KRR Group & MADECC Publishing, Yaoundé'}.`,
-        shortDescription: data.shortDescription?.trim() || '',
-        category: data.category || 'Civil Engineering Textbooks',
-        yearLevel: data.yearLevel || 'General',
-        subject: data.subject || 'Civil Engineering',
-        format: data.format || 'DIGITAL',
-        price: cleanPrice,
-        compareAtPrice: cleanComparePrice,
-        coverImage: data.coverImage?.trim() || '/logo.png',
-        previewPdfUrl: data.previewPdfUrl?.trim() || null,
-        digitalFileUrl: data.digitalFileUrl?.trim() || null,
-        digitalFileName: data.digitalFileName?.trim() || null,
-        digitalFileSizeMb: cleanFileSizeMb,
-        stockQuantity: cleanStock,
-        trackInventory: Boolean(data.trackInventory),
-        isbn: data.isbn ? data.isbn.trim() : null,
-        author: data.author?.trim() || 'KRR Engineering Editorial Board',
-        publisher: data.publisher?.trim() || 'KRR Group & MADECC Publishing, Yaoundé',
-        publicationYear: cleanPubYear,
-        pagesCount: cleanPages,
-        language: data.language?.trim() || 'English & French',
-        status: data.status || 'PUBLISHED',
-        featured: Boolean(data.featured),
-        tags: Array.isArray(data.tags) ? data.tags : [],
-        displayOrder: cleanDisplayOrder
-      };
+      const createResult = await withSalesSelfHeal(async () => {
+        const existingSku = await db.select({ id: salesProducts.id }).from(salesProducts).where(eq(salesProducts.sku, targetSku)).limit(1);
+        if (existingSku.length > 0) {
+          return { conflictSku: true as const };
+        }
 
-      let inserted;
-      try {
-        inserted = await db.insert(salesProducts).values(productValues).returning();
-      } catch (insertErr: any) {
-        console.warn('[ADMIN_CREATE_PRODUCT] First attempt failed, ensuring schema and retrying:', insertErr.message);
-        await ensureSalesTables();
-        inserted = await db.insert(salesProducts).values(productValues).returning();
+        let baseSlug = (data.slug || data.title)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '');
+        if (!baseSlug) baseSlug = `pub-${Date.now().toString(36)}`;
+
+        let slug = baseSlug;
+        let counter = 1;
+        while (true) {
+          const collision = await db.select({ id: salesProducts.id }).from(salesProducts).where(eq(salesProducts.slug, slug)).limit(1);
+          if (collision.length === 0) break;
+          slug = `${baseSlug}-${Date.now().toString(36).slice(-4)}${counter > 1 ? `-${counter}` : ''}`;
+          counter++;
+        }
+
+        const productValues = {
+          sku: targetSku,
+          title: data.title.trim(),
+          slug,
+          description: data.description?.trim() || `Official educational textbook and curriculum reference published by ${data.publisher || 'KRR Group & MADECC Publishing, Yaoundé'}.`,
+          shortDescription: data.shortDescription?.trim() || '',
+          category: data.category || 'Civil Engineering Textbooks',
+          yearLevel: data.yearLevel || 'General',
+          subject: data.subject || 'Civil Engineering',
+          format: data.format || 'DIGITAL',
+          price: cleanPrice,
+          compareAtPrice: cleanComparePrice,
+          coverImage: data.coverImage?.trim() || '/logo.png',
+          previewPdfUrl: data.previewPdfUrl?.trim() || null,
+          digitalFileUrl: data.digitalFileUrl?.trim() || null,
+          digitalFileName: data.digitalFileName?.trim() || null,
+          digitalFileSizeMb: cleanFileSizeMb,
+          stockQuantity: cleanStock,
+          trackInventory: Boolean(data.trackInventory),
+          isbn: data.isbn ? data.isbn.trim() : null,
+          author: data.author?.trim() || 'KRR Engineering Editorial Board',
+          publisher: data.publisher?.trim() || 'KRR Group & MADECC Publishing, Yaoundé',
+          publicationYear: cleanPubYear,
+          pagesCount: cleanPages,
+          language: data.language?.trim() || 'English & French',
+          status: data.status || 'PUBLISHED',
+          featured: Boolean(data.featured),
+          tags: Array.isArray(data.tags) ? data.tags : [],
+          displayOrder: cleanDisplayOrder
+        };
+
+        const inserted = await db.insert(salesProducts).values(productValues).returning();
+
+        // Persist extended Digital Bookshop Marketplace fields (strictly additive columns)
+        const activePool = getOrInitPool();
+        if (activePool && inserted?.[0]?.id) {
+          const safeProductStatus = String(data.status || 'PUBLISHED').toUpperCase();
+          await activePool.query(
+            `UPDATE sales_products SET
+              product_type = $1,
+              version = $2,
+              changelog = $3,
+              compatibility = $4,
+              tech_specs = $5::jsonb,
+              screenshots = $6::jsonb,
+              live_demo_url = $7,
+              licence_required = $8,
+              default_licence_type = $9,
+              licence_options = $10::jsonb,
+              update_policy = $11,
+              download_limit = $12,
+              file_sha256 = $13,
+              scheduled_publish_at = $14,
+              published_at = CASE WHEN $15 = 'PUBLISHED' THEN COALESCE(published_at, now()) ELSE published_at END,
+              published_by = CASE WHEN $15 = 'PUBLISHED' THEN $16 ELSE published_by END
+             WHERE id = $17`,
+            [
+              String(data.productType || 'DIGITAL_BOOK').toUpperCase().slice(0, 40),
+              String(data.version || '1.0.0').trim().slice(0, 32),
+              data.changelog ? String(data.changelog).trim() : null,
+              data.compatibility ? String(data.compatibility).trim().slice(0, 240) : null,
+              JSON.stringify(normalizeJsonField(data.techSpecs, {})),
+              JSON.stringify(normalizeStringArray(data.screenshots)),
+              data.liveDemoUrl ? String(data.liveDemoUrl).trim() : null,
+              Boolean(data.licenceRequired),
+              String(data.defaultLicenceType || (data.licenceRequired ? 'SINGLE_SITE' : 'NONE')).toUpperCase().slice(0, 32),
+              JSON.stringify(normalizeJsonField(data.licenceOptions, [])),
+              String(data.updatePolicy || '12 months free updates').trim().slice(0, 160),
+              Math.max(1, Math.min(100, parseSafeInt(data.downloadLimit, 5) ?? 5)),
+              data.fileSha256 ? String(data.fileSha256).trim().slice(0, 128) : null,
+              parseOptionalTimestamp(data.scheduledPublishAt),
+              safeProductStatus,
+              req.dbUser?.email || 'Admin',
+              inserted[0].id,
+            ]
+          ).catch((e: any) => console.warn('[PRODUCT_EXT_FIELDS_WARN]', e?.message || e));
+        }
+
+        return { product: inserted[0] };
+      });
+
+      if ('conflictSku' in createResult) {
+        return res.status(409).json({
+          success: false,
+          error: `A publication with SKU "${targetSku}" already exists. Please choose a different SKU or click "Auto SKU".`
+        });
       }
 
-      // Persist extended Digital Bookshop Marketplace fields (strictly additive columns)
-      const activePool = getOrInitPool();
-      if (activePool && inserted?.[0]?.id) {
-        const safeProductStatus = String(data.status || 'PUBLISHED').toUpperCase();
-        await activePool.query(
-          `UPDATE sales_products SET
-            product_type = $1,
-            version = $2,
-            changelog = $3,
-            compatibility = $4,
-            tech_specs = $5::jsonb,
-            screenshots = $6::jsonb,
-            live_demo_url = $7,
-            licence_required = $8,
-            default_licence_type = $9,
-            licence_options = $10::jsonb,
-            update_policy = $11,
-            download_limit = $12,
-            file_sha256 = $13,
-            scheduled_publish_at = $14,
-            published_at = CASE WHEN $15 = 'PUBLISHED' THEN COALESCE(published_at, now()) ELSE published_at END,
-            published_by = CASE WHEN $15 = 'PUBLISHED' THEN $16 ELSE published_by END
-           WHERE id = $17`,
-          [
-            String(data.productType || 'DIGITAL_BOOK').toUpperCase().slice(0, 40),
-            String(data.version || '1.0.0').trim().slice(0, 32),
-            data.changelog ? String(data.changelog).trim() : null,
-            data.compatibility ? String(data.compatibility).trim().slice(0, 240) : null,
-            JSON.stringify(normalizeJsonField(data.techSpecs, {})),
-            JSON.stringify(normalizeStringArray(data.screenshots)),
-            data.liveDemoUrl ? String(data.liveDemoUrl).trim() : null,
-            Boolean(data.licenceRequired),
-            String(data.defaultLicenceType || (data.licenceRequired ? 'SINGLE_SITE' : 'NONE')).toUpperCase().slice(0, 32),
-            JSON.stringify(normalizeJsonField(data.licenceOptions, [])),
-            String(data.updatePolicy || '12 months free updates').trim().slice(0, 160),
-            Math.max(1, Math.min(100, parseSafeInt(data.downloadLimit, 5) ?? 5)),
-            data.fileSha256 ? String(data.fileSha256).trim().slice(0, 128) : null,
-            parseOptionalTimestamp(data.scheduledPublishAt),
-            safeProductStatus,
-            req.dbUser?.email || 'Admin',
-            inserted[0].id,
-          ]
-        ).catch((e: any) => console.warn('[PRODUCT_EXT_FIELDS_WARN]', e?.message || e));
-      }
+      const createdProduct = createResult.product;
 
       await recordPublishingOperation({
         moduleType: 'product',
-        entityId: inserted[0]?.id,
-        entitySlug: inserted[0]?.slug,
+        entityId: createdProduct?.id,
+        entitySlug: createdProduct?.slug,
         entityTitle: data.title.trim(),
         action: String(data.status || 'PUBLISHED').toUpperCase() === 'PUBLISHED' ? 'PUBLISH' : 'SAVE_DRAFT',
         status:
@@ -1353,7 +1360,7 @@ export function setupSalesRoutes(app: express.Express) {
             : String(data.status || 'DRAFT').toUpperCase(),
         scheduledFor: data.scheduledPublishAt || null,
         performedBy: req.dbUser?.email || 'Admin',
-      });
+      }).catch(() => {});
 
       // Safe Audit Log
       try {
@@ -1367,7 +1374,7 @@ export function setupSalesRoutes(app: express.Express) {
         console.warn('[AUDIT_LOG_WARN]', auditErr.message);
       }
 
-      res.json({ success: true, product: inserted[0] });
+      res.json({ success: true, product: createdProduct });
     } catch (err: any) {
       console.error('[ADMIN_CREATE_PRODUCT_ERROR]', err);
       res.status(500).json({ success: false, error: formatFriendlySalesError(err) });
@@ -1377,23 +1384,11 @@ export function setupSalesRoutes(app: express.Express) {
   // Edit Product
   app.put('/api/admin/sales/products/:id', requireStaffOrAdmin, async (req: any, res) => {
     try {
+      if (!hasActiveDatabase()) {
+        return sendPublishError(res, 'Database unavailable.', 503, 'DATABASE_NOT_CONFIGURED');
+      }
       const id = parseInt(req.params.id, 10);
       const data = req.body;
-
-      if (data.sku) {
-        const targetSku = data.sku.trim().toUpperCase();
-        try {
-          const existingSku = await db.select({ id: salesProducts.id }).from(salesProducts).where(eq(salesProducts.sku, targetSku)).limit(1);
-          if (existingSku.length > 0 && existingSku[0].id !== id) {
-            return res.status(409).json({
-              success: false,
-              error: `Another publication already has SKU "${targetSku}". Please enter a unique SKU.`
-            });
-          }
-        } catch (_) {
-          await ensureSalesTables();
-        }
-      }
 
       const cleanPrice = sanitizeInt(data.price, 0) || 0;
       const cleanComparePrice = sanitizeInt(data.compareAtPrice, null);
@@ -1434,89 +1429,103 @@ export function setupSalesRoutes(app: express.Express) {
         updatedAt: new Date()
       };
 
-      let updated;
-      try {
-        updated = await db.update(salesProducts).set(updateValues).where(eq(salesProducts.id, id)).returning();
-      } catch (updateErr: any) {
-        console.warn('[ADMIN_UPDATE_PRODUCT] First attempt failed, ensuring schema and retrying:', updateErr.message);
-        await ensureSalesTables();
-        updated = await db.update(salesProducts).set(updateValues).where(eq(salesProducts.id, id)).returning();
+      const updateResult = await withSalesSelfHeal(async () => {
+        if (data.sku) {
+          const targetSku = data.sku.trim().toUpperCase();
+          const existingSku = await db.select({ id: salesProducts.id }).from(salesProducts).where(eq(salesProducts.sku, targetSku)).limit(1);
+          if (existingSku.length > 0 && existingSku[0].id !== id) {
+            return { conflictSku: targetSku };
+          }
+        }
+
+        const updated = await db.update(salesProducts).set(updateValues).where(eq(salesProducts.id, id)).returning();
+
+        // Persist extended Digital Bookshop Marketplace fields when supplied
+        const activePoolUpd = getOrInitPool();
+        if (activePoolUpd && updated?.[0]?.id) {
+          const hasExt =
+            data.productType !== undefined ||
+            data.version !== undefined ||
+            data.changelog !== undefined ||
+            data.compatibility !== undefined ||
+            data.techSpecs !== undefined ||
+            data.screenshots !== undefined ||
+            data.liveDemoUrl !== undefined ||
+            data.licenceRequired !== undefined ||
+            data.defaultLicenceType !== undefined ||
+            data.downloadLimit !== undefined ||
+            data.updatePolicy !== undefined ||
+            data.fileSha256 !== undefined ||
+            data.scheduledPublishAt !== undefined;
+          if (hasExt) {
+            await activePoolUpd.query(
+              `UPDATE sales_products SET
+                product_type = COALESCE($1, product_type),
+                version = COALESCE($2, version),
+                changelog = CASE WHEN $3::boolean THEN $4 ELSE changelog END,
+                compatibility = CASE WHEN $5::boolean THEN $6 ELSE compatibility END,
+                tech_specs = CASE WHEN $7::boolean THEN $8::jsonb ELSE tech_specs END,
+                screenshots = CASE WHEN $9::boolean THEN $10::jsonb ELSE screenshots END,
+                live_demo_url = CASE WHEN $11::boolean THEN $12 ELSE live_demo_url END,
+                licence_required = CASE WHEN $13::boolean THEN $14 ELSE licence_required END,
+                default_licence_type = COALESCE($15, default_licence_type),
+                update_policy = COALESCE($16, update_policy),
+                download_limit = COALESCE($17, download_limit),
+                file_sha256 = CASE WHEN $18::boolean THEN $19 ELSE file_sha256 END,
+                scheduled_publish_at = CASE WHEN $20::boolean THEN $21::timestamp ELSE scheduled_publish_at END
+               WHERE id = $22`,
+              [
+                data.productType !== undefined ? String(data.productType).toUpperCase().slice(0, 40) : null,
+                data.version !== undefined ? String(data.version).trim().slice(0, 32) : null,
+                data.changelog !== undefined,
+                data.changelog ? String(data.changelog).trim() : null,
+                data.compatibility !== undefined,
+                data.compatibility ? String(data.compatibility).trim().slice(0, 240) : null,
+                data.techSpecs !== undefined,
+                JSON.stringify(normalizeJsonField(data.techSpecs, {})),
+                data.screenshots !== undefined,
+                JSON.stringify(normalizeStringArray(data.screenshots)),
+                data.liveDemoUrl !== undefined,
+                data.liveDemoUrl ? String(data.liveDemoUrl).trim() : null,
+                data.licenceRequired !== undefined,
+                Boolean(data.licenceRequired),
+                data.defaultLicenceType !== undefined ? String(data.defaultLicenceType).toUpperCase().slice(0, 32) : null,
+                data.updatePolicy !== undefined ? String(data.updatePolicy).trim().slice(0, 160) : null,
+                data.downloadLimit !== undefined ? Math.max(1, Math.min(100, parseSafeInt(data.downloadLimit, 5) ?? 5)) : null,
+                data.fileSha256 !== undefined,
+                data.fileSha256 ? String(data.fileSha256).trim().slice(0, 128) : null,
+                data.scheduledPublishAt !== undefined,
+                parseOptionalTimestamp(data.scheduledPublishAt),
+                id,
+              ]
+            ).catch((e: any) => console.warn('[PRODUCT_UPD_EXT_WARN]', e?.message || e));
+          }
+        }
+
+        return { product: updated[0] };
+      });
+
+      if ('conflictSku' in updateResult) {
+        return res.status(409).json({
+          success: false,
+          error: `Another publication already has SKU "${updateResult.conflictSku}". Please enter a unique SKU.`
+        });
       }
 
-      // Persist extended Digital Bookshop Marketplace fields when supplied
-      const activePoolUpd = getOrInitPool();
-      if (activePoolUpd && updated?.[0]?.id) {
-        const hasExt =
-          data.productType !== undefined ||
-          data.version !== undefined ||
-          data.changelog !== undefined ||
-          data.compatibility !== undefined ||
-          data.techSpecs !== undefined ||
-          data.screenshots !== undefined ||
-          data.liveDemoUrl !== undefined ||
-          data.licenceRequired !== undefined ||
-          data.defaultLicenceType !== undefined ||
-          data.downloadLimit !== undefined ||
-          data.updatePolicy !== undefined ||
-          data.fileSha256 !== undefined ||
-          data.scheduledPublishAt !== undefined;
-        if (hasExt) {
-          await activePoolUpd.query(
-            `UPDATE sales_products SET
-              product_type = COALESCE($1, product_type),
-              version = COALESCE($2, version),
-              changelog = CASE WHEN $3::boolean THEN $4 ELSE changelog END,
-              compatibility = CASE WHEN $5::boolean THEN $6 ELSE compatibility END,
-              tech_specs = CASE WHEN $7::boolean THEN $8::jsonb ELSE tech_specs END,
-              screenshots = CASE WHEN $9::boolean THEN $10::jsonb ELSE screenshots END,
-              live_demo_url = CASE WHEN $11::boolean THEN $12 ELSE live_demo_url END,
-              licence_required = CASE WHEN $13::boolean THEN $14 ELSE licence_required END,
-              default_licence_type = COALESCE($15, default_licence_type),
-              update_policy = COALESCE($16, update_policy),
-              download_limit = COALESCE($17, download_limit),
-              file_sha256 = CASE WHEN $18::boolean THEN $19 ELSE file_sha256 END,
-              scheduled_publish_at = CASE WHEN $20::boolean THEN $21::timestamp ELSE scheduled_publish_at END
-             WHERE id = $22`,
-            [
-              data.productType !== undefined ? String(data.productType).toUpperCase().slice(0, 40) : null,
-              data.version !== undefined ? String(data.version).trim().slice(0, 32) : null,
-              data.changelog !== undefined,
-              data.changelog ? String(data.changelog).trim() : null,
-              data.compatibility !== undefined,
-              data.compatibility ? String(data.compatibility).trim().slice(0, 240) : null,
-              data.techSpecs !== undefined,
-              JSON.stringify(normalizeJsonField(data.techSpecs, {})),
-              data.screenshots !== undefined,
-              JSON.stringify(normalizeStringArray(data.screenshots)),
-              data.liveDemoUrl !== undefined,
-              data.liveDemoUrl ? String(data.liveDemoUrl).trim() : null,
-              data.licenceRequired !== undefined,
-              Boolean(data.licenceRequired),
-              data.defaultLicenceType !== undefined ? String(data.defaultLicenceType).toUpperCase().slice(0, 32) : null,
-              data.updatePolicy !== undefined ? String(data.updatePolicy).trim().slice(0, 160) : null,
-              data.downloadLimit !== undefined ? Math.max(1, Math.min(100, parseSafeInt(data.downloadLimit, 5) ?? 5)) : null,
-              data.fileSha256 !== undefined,
-              data.fileSha256 ? String(data.fileSha256).trim().slice(0, 128) : null,
-              data.scheduledPublishAt !== undefined,
-              parseOptionalTimestamp(data.scheduledPublishAt),
-              id,
-            ]
-          ).catch((e: any) => console.warn('[PRODUCT_UPD_EXT_WARN]', e?.message || e));
-        }
-      }
+      const updatedProduct = updateResult.product;
 
       await recordPublishingOperation({
         moduleType: 'product',
         entityId: id,
-        entitySlug: updated[0]?.slug,
-        entityTitle: updated[0]?.title || data.title || `Product #${id}`,
+        entitySlug: updatedProduct?.slug,
+        entityTitle: updatedProduct?.title || data.title || `Product #${id}`,
         action: String(data.status || '').toUpperCase() === 'PUBLISHED' ? 'UPDATE_PUBLISHED' : 'SAVE_DRAFT',
         status:
-          String(updated[0]?.status || '').toUpperCase() === 'PUBLISHED'
+          String(updatedProduct?.status || '').toUpperCase() === 'PUBLISHED'
             ? 'PUBLISHED_TO_DATABASE'
-            : String(updated[0]?.status || 'DRAFT').toUpperCase(),
+            : String(updatedProduct?.status || 'DRAFT').toUpperCase(),
         performedBy: req.dbUser?.email || 'Admin',
-      });
+      }).catch(() => {});
 
       // Safe Audit Log
       try {
@@ -1530,7 +1539,7 @@ export function setupSalesRoutes(app: express.Express) {
         console.warn('[AUDIT_LOG_WARN]', auditErr.message);
       }
 
-      res.json({ success: true, product: updated[0] });
+      res.json({ success: true, product: updatedProduct });
     } catch (err: any) {
       console.error('[ADMIN_UPDATE_PRODUCT_ERROR]', err);
       res.status(500).json({ success: false, error: formatFriendlySalesError(err) });
@@ -1541,14 +1550,18 @@ export function setupSalesRoutes(app: express.Express) {
   app.delete('/api/admin/sales/products/:id', requireStaffOrAdmin, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id, 10);
-      await db.delete(salesProducts).where(eq(salesProducts.id, id));
+      await withSalesSelfHeal(() => db.delete(salesProducts).where(eq(salesProducts.id, id)));
 
-      await db.insert(auditLogs).values({
-        userId: req.dbUser?.uid || 'admin',
-        userEmail: req.dbUser?.email || 'admin@krrgroup.com',
-        action: 'DELETE_SALES_PRODUCT',
-        details: `Deleted product #${id}`
-      });
+      try {
+        await db.insert(auditLogs).values({
+          userId: req.dbUser?.uid || 'admin',
+          userEmail: req.dbUser?.email || 'admin@krrgroup.com',
+          action: 'DELETE_SALES_PRODUCT',
+          details: `Deleted product #${id}`
+        });
+      } catch (auditErr: any) {
+        console.warn('[AUDIT_LOG_WARN]', auditErr.message);
+      }
 
       res.json({ success: true, message: 'Product deleted successfully' });
     } catch (err: any) {
@@ -1565,7 +1578,7 @@ export function setupSalesRoutes(app: express.Express) {
       const orderStatus = (req.query.orderStatus as string) || 'ALL';
       const paymentStatus = (req.query.paymentStatus as string) || 'ALL';
 
-      let orders = await db.select().from(salesOrders).orderBy(desc(salesOrders.createdAt));
+      let orders = await withSalesSelfHeal(() => db.select().from(salesOrders).orderBy(desc(salesOrders.createdAt)));
 
       if (search) {
         orders = orders.filter((o: any) =>
@@ -1586,7 +1599,7 @@ export function setupSalesRoutes(app: express.Express) {
 
       res.json({ success: true, orders });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      return sendPublishError(res, err);
     }
   });
 
@@ -1594,25 +1607,28 @@ export function setupSalesRoutes(app: express.Express) {
   app.get('/api/admin/sales/orders/:id', requireStaffOrAdmin, async (req, res) => {
     try {
       const id = parseInt(req.params.id, 10);
-      const orders = await db.select().from(salesOrders).where(eq(salesOrders.id, id)).limit(1);
-      if (orders.length === 0) {
+      const data = await withSalesSelfHeal(async () => {
+        const orders = await db.select().from(salesOrders).where(eq(salesOrders.id, id)).limit(1);
+        if (orders.length === 0) return null;
+        const order = orders[0];
+        const items = await db.select().from(salesOrderItems).where(eq(salesOrderItems.orderId, order.id));
+        const payments = await db.select().from(salesPayments).where(eq(salesPayments.orderId, order.id)).orderBy(desc(salesPayments.createdAt));
+        return { order, items, payments };
+      });
+      if (!data) {
         return res.status(404).json({ success: false, error: 'Order not found' });
       }
-
-      const order = orders[0];
-      const items = await db.select().from(salesOrderItems).where(eq(salesOrderItems.orderId, order.id));
-      const payments = await db.select().from(salesPayments).where(eq(salesPayments.orderId, order.id)).orderBy(desc(salesPayments.createdAt));
 
       res.json({
         success: true,
         order: {
-          ...order,
-          items,
-          payments
+          ...data.order,
+          items: data.items,
+          payments: data.payments
         }
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      return sendPublishError(res, err);
     }
   });
 
@@ -1626,28 +1642,36 @@ export function setupSalesRoutes(app: express.Express) {
       if (orderStatus) updatePayload.orderStatus = orderStatus;
       if (internalNotes !== undefined) updatePayload.internalNotes = internalNotes;
 
-      const updated = await db.update(salesOrders).set(updatePayload).where(eq(salesOrders.id, id)).returning();
+      const updated = await withSalesSelfHeal(() =>
+        db.update(salesOrders).set(updatePayload).where(eq(salesOrders.id, id)).returning()
+      );
 
-      await db.insert(auditLogs).values({
-        userId: req.dbUser?.uid || 'admin',
-        userEmail: req.dbUser?.email || 'admin@krrgroup.com',
-        action: 'UPDATE_ORDER_STATUS',
-        details: `Updated order #${id} status to ${orderStatus || 'unchanged'}`
-      });
+      try {
+        await db.insert(auditLogs).values({
+          userId: req.dbUser?.uid || 'admin',
+          userEmail: req.dbUser?.email || 'admin@krrgroup.com',
+          action: 'UPDATE_ORDER_STATUS',
+          details: `Updated order #${id} status to ${orderStatus || 'unchanged'}`
+        });
+      } catch (auditErr: any) {
+        console.warn('[AUDIT_LOG_WARN]', auditErr.message);
+      }
 
       res.json({ success: true, order: updated[0] });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      return sendPublishError(res, err);
     }
   });
 
   // Admin Payment Verification Queue
   app.get('/api/admin/sales/payments/pending', requireStaffOrAdmin, async (req, res) => {
     try {
-      const payments = await db.select().from(salesPayments).where(eq(salesPayments.status, 'AWAITING_VERIFICATION')).orderBy(desc(salesPayments.createdAt));
+      const payments = await withSalesSelfHeal(() =>
+        db.select().from(salesPayments).where(eq(salesPayments.status, 'AWAITING_VERIFICATION')).orderBy(desc(salesPayments.createdAt))
+      );
       res.json({ success: true, payments });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      return sendPublishError(res, err);
     }
   });
 
@@ -1665,46 +1689,72 @@ export function setupSalesRoutes(app: express.Express) {
         return res.status(400).json({ success: false, error: 'Rejection reason is required when rejecting a payment' });
       }
 
-      const payments = await db.select().from(salesPayments).where(eq(salesPayments.id, paymentId)).limit(1);
-      if (payments.length === 0) {
-        return res.status(404).json({ success: false, error: 'Payment submission not found' });
-      }
-
-      const payment = payments[0];
-      const orders = await db.select().from(salesOrders).where(eq(salesOrders.id, payment.orderId)).limit(1);
-      const order = orders[0];
-
       const reviewerEmail = req.dbUser?.email || 'admin@krrgroup.com';
       const now = new Date();
 
+      const verifyResult = await withSalesSelfHeal(async () => {
+        const payments = await db.select().from(salesPayments).where(eq(salesPayments.id, paymentId)).limit(1);
+        if (payments.length === 0) {
+          return { notFound: true as const };
+        }
+        const payment = payments[0];
+        const orders = await db.select().from(salesOrders).where(eq(salesOrders.id, payment.orderId)).limit(1);
+        const order = orders[0];
+
+        if (action === 'APPROVE') {
+          await db.update(salesPayments).set({
+            status: 'APPROVED',
+            verifiedBy: reviewerEmail,
+            verifiedAt: now,
+            customerNotified: true
+          }).where(eq(salesPayments.id, payment.id));
+
+          await db.update(salesOrders).set({
+            paymentStatus: 'VERIFIED_PAID',
+            orderStatus: order.deliveryMethod === 'DIGITAL_DOWNLOAD' ? 'COMPLETED' : 'PROCESSING',
+            updatedAt: now
+          }).where(eq(salesOrders.id, order.id));
+        } else {
+          await db.update(salesPayments).set({
+            status: 'REJECTED',
+            rejectionReason,
+            verifiedBy: reviewerEmail,
+            verifiedAt: now,
+            customerNotified: true
+          }).where(eq(salesPayments.id, payment.id));
+
+          await db.update(salesOrders).set({
+            paymentStatus: 'PAYMENT_REJECTED',
+            updatedAt: now
+          }).where(eq(salesOrders.id, order.id));
+        }
+
+        return { payment, order };
+      });
+
+      if ('notFound' in verifyResult) {
+        return res.status(404).json({ success: false, error: 'Payment submission not found' });
+      }
+
+      const { payment, order } = verifyResult;
+
       if (action === 'APPROVE') {
-        // Update payment status
-        await db.update(salesPayments).set({
-          status: 'APPROVED',
-          verifiedBy: reviewerEmail,
-          verifiedAt: now,
-          customerNotified: true
-        }).where(eq(salesPayments.id, payment.id));
-
-        // Update order status to VERIFIED_PAID and PROCESSING
-        await db.update(salesOrders).set({
-          paymentStatus: 'VERIFIED_PAID',
-          orderStatus: order.deliveryMethod === 'DIGITAL_DOWNLOAD' ? 'COMPLETED' : 'PROCESSING',
-          updatedAt: now
-        }).where(eq(salesOrders.id, order.id));
-
         // Automatically generate unique licence keys (for licensed products) & update real sales_count
         await issueLicensesAndCountSalesForVerifiedOrder(order.id).catch((e) =>
           console.warn('[VERIFY_PAYMENT_LICENSE_WARN]', e?.message || e)
         );
 
         // Audit Log
-        await db.insert(auditLogs).values({
-          userId: req.dbUser?.uid || 'admin',
-          userEmail: reviewerEmail,
-          action: 'APPROVE_PAYMENT',
-          details: `Approved payment #${payment.id} for order ${order.orderReference} (${payment.amount.toLocaleString()} XAF)`
-        });
+        try {
+          await db.insert(auditLogs).values({
+            userId: req.dbUser?.uid || 'admin',
+            userEmail: reviewerEmail,
+            action: 'APPROVE_PAYMENT',
+            details: `Approved payment #${payment.id} for order ${order.orderReference} (${payment.amount.toLocaleString()} XAF)`
+          });
+        } catch (auditErr: any) {
+          console.warn('[AUDIT_LOG_WARN]', auditErr.message);
+        }
 
         // Notify customer via email
         try {
@@ -1738,26 +1788,16 @@ export function setupSalesRoutes(app: express.Express) {
           message: `Payment approved and order ${order.orderReference} unlocked.`
         });
       } else {
-        // REJECT
-        await db.update(salesPayments).set({
-          status: 'REJECTED',
-          rejectionReason,
-          verifiedBy: reviewerEmail,
-          verifiedAt: now,
-          customerNotified: true
-        }).where(eq(salesPayments.id, payment.id));
-
-        await db.update(salesOrders).set({
-          paymentStatus: 'PAYMENT_REJECTED',
-          updatedAt: now
-        }).where(eq(salesOrders.id, order.id));
-
-        await db.insert(auditLogs).values({
-          userId: req.dbUser?.uid || 'admin',
-          userEmail: reviewerEmail,
-          action: 'REJECT_PAYMENT',
-          details: `Rejected payment #${payment.id} for order ${order.orderReference}. Reason: ${rejectionReason}`
-        });
+        try {
+          await db.insert(auditLogs).values({
+            userId: req.dbUser?.uid || 'admin',
+            userEmail: reviewerEmail,
+            action: 'REJECT_PAYMENT',
+            details: `Rejected payment #${payment.id} for order ${order.orderReference}. Reason: ${rejectionReason}`
+          });
+        } catch (auditErr: any) {
+          console.warn('[AUDIT_LOG_WARN]', auditErr.message);
+        }
 
         // Notify customer of rejection with reason
         try {
@@ -1794,7 +1834,7 @@ export function setupSalesRoutes(app: express.Express) {
       }
     } catch (err: any) {
       console.error('[ADMIN_VERIFY_PAYMENT_ERROR]', err);
-      res.status(500).json({ success: false, error: err.message });
+      return sendPublishError(res, err);
     }
   });
 }

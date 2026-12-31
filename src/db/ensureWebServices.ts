@@ -1,6 +1,6 @@
-import { db } from './index.ts';
+import { db, pool, getOrInitPool } from './index.ts';
 import { services } from './schema.ts';
-import { eq, sql } from 'drizzle-orm';
+import { eq, or } from 'drizzle-orm';
 import { buildGenericSlotCandidates, resolvePreferredMediaUrl } from './rootMediaConfig.ts';
 
 export interface SeedWebServiceSpec {
@@ -297,99 +297,323 @@ export const WEBSITE_DEVELOPMENT_SERVICES: SeedWebServiceSpec[] = [
   }
 ];
 
+const SERVICES_TABLE_DDL = `
+  CREATE TABLE IF NOT EXISTS services (
+    id SERIAL PRIMARY KEY,
+    slug TEXT,
+    name TEXT NOT NULL DEFAULT '',
+    service_code TEXT,
+    short_description TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    full_description TEXT,
+    category TEXT DEFAULT 'Construction & Execution',
+    status TEXT DEFAULT 'PUBLISHED' NOT NULL,
+    featured BOOLEAN DEFAULT false,
+    display_order INTEGER DEFAULT 1,
+    price_range TEXT,
+    icon TEXT NOT NULL DEFAULT 'Building2',
+    cover_image TEXT,
+    gallery JSON,
+    supporting_documents JSON,
+    seo_title TEXT,
+    meta_description TEXT,
+    keywords TEXT,
+    canonical_slug TEXT,
+    social_title TEXT,
+    social_description TEXT,
+    social_image TEXT,
+    overview TEXT,
+    what_we_deliver JSON,
+    deliverables JSON,
+    process_steps JSON,
+    typical_projects JSON,
+    industries_served JSON,
+    faqs JSON,
+    related_projects JSON,
+    related_insights JSON,
+    sections JSON,
+    cta_text TEXT,
+    cta_destination TEXT,
+    details TEXT,
+    created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+    updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+  )
+`;
+
+const SERVICES_ADD_COLUMN_STATEMENTS: string[] = [
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS slug TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS name TEXT DEFAULT ''`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS service_code TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS short_description TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS full_description TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'Construction & Execution'`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED'`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT false`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 1`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS price_range TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS icon TEXT DEFAULT 'Building2'`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS cover_image TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS gallery JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS supporting_documents JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS seo_title TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS meta_description TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS keywords TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS canonical_slug TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS social_title TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS social_description TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS social_image TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS overview TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS what_we_deliver JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS deliverables JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS process_steps JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS typical_projects JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS industries_served JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS faqs JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS related_projects JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS related_insights JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS sections JSON`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS cta_text TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS cta_destination TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS details TEXT`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW()`,
+  `ALTER TABLE services ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()`,
+];
+
+interface ServiceColumnSpec {
+  dbCol: string;
+  key: string;
+  isJson?: boolean;
+  defaultValue?: any;
+}
+
+const SERVICE_COLUMN_SPECS: ServiceColumnSpec[] = [
+  { dbCol: 'id', key: 'id' },
+  { dbCol: 'slug', key: 'slug', defaultValue: null },
+  { dbCol: 'name', key: 'name', defaultValue: '' },
+  { dbCol: 'service_code', key: 'serviceCode', defaultValue: null },
+  { dbCol: 'short_description', key: 'shortDescription', defaultValue: null },
+  { dbCol: 'description', key: 'description', defaultValue: '' },
+  { dbCol: 'full_description', key: 'fullDescription', defaultValue: null },
+  { dbCol: 'category', key: 'category', defaultValue: 'Construction & Execution' },
+  { dbCol: 'status', key: 'status', defaultValue: 'PUBLISHED' },
+  { dbCol: 'featured', key: 'featured', defaultValue: false },
+  { dbCol: 'display_order', key: 'displayOrder', defaultValue: 1 },
+  { dbCol: 'price_range', key: 'priceRange', defaultValue: null },
+  { dbCol: 'icon', key: 'icon', defaultValue: 'Building2' },
+  { dbCol: 'cover_image', key: 'coverImage', defaultValue: null },
+  { dbCol: 'gallery', key: 'gallery', isJson: true, defaultValue: [] },
+  { dbCol: 'supporting_documents', key: 'supportingDocuments', isJson: true, defaultValue: [] },
+  { dbCol: 'seo_title', key: 'seoTitle', defaultValue: null },
+  { dbCol: 'meta_description', key: 'metaDescription', defaultValue: null },
+  { dbCol: 'keywords', key: 'keywords', defaultValue: null },
+  { dbCol: 'canonical_slug', key: 'canonicalSlug', defaultValue: null },
+  { dbCol: 'social_title', key: 'socialTitle', defaultValue: null },
+  { dbCol: 'social_description', key: 'socialDescription', defaultValue: null },
+  { dbCol: 'social_image', key: 'socialImage', defaultValue: null },
+  { dbCol: 'overview', key: 'overview', defaultValue: null },
+  { dbCol: 'what_we_deliver', key: 'whatWeDeliver', isJson: true, defaultValue: [] },
+  { dbCol: 'deliverables', key: 'deliverables', isJson: true, defaultValue: [] },
+  { dbCol: 'process_steps', key: 'processSteps', isJson: true, defaultValue: [] },
+  { dbCol: 'typical_projects', key: 'typicalProjects', isJson: true, defaultValue: [] },
+  { dbCol: 'industries_served', key: 'industriesServed', isJson: true, defaultValue: [] },
+  { dbCol: 'faqs', key: 'faqs', isJson: true, defaultValue: [] },
+  { dbCol: 'related_projects', key: 'relatedProjects', isJson: true, defaultValue: [] },
+  { dbCol: 'related_insights', key: 'relatedInsights', isJson: true, defaultValue: [] },
+  { dbCol: 'sections', key: 'sections', isJson: true, defaultValue: [] },
+  { dbCol: 'cta_text', key: 'ctaText', defaultValue: null },
+  { dbCol: 'cta_destination', key: 'ctaDestination', defaultValue: null },
+  { dbCol: 'details', key: 'details', defaultValue: null },
+  { dbCol: 'created_at', key: 'createdAt', defaultValue: null },
+  { dbCol: 'updated_at', key: 'updatedAt', defaultValue: null },
+];
+
+function safeParseJsonValue(val: unknown, fallback: any) {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return fallback;
+    }
+  }
+  return val;
+}
+
+function mapRawServiceRow(row: Record<string, any>): Record<string, any> {
+  const mapped: Record<string, any> = {};
+  for (const spec of SERVICE_COLUMN_SPECS) {
+    const raw = row[spec.dbCol];
+    if (spec.isJson) {
+      mapped[spec.key] = safeParseJsonValue(raw, spec.defaultValue ?? []);
+    } else if (raw !== undefined) {
+      mapped[spec.key] = raw;
+    } else if (spec.defaultValue !== undefined) {
+      mapped[spec.key] = spec.defaultValue;
+    }
+  }
+  if (!mapped.name && mapped.slug) mapped.name = mapped.slug;
+  if (!mapped.description) mapped.description = mapped.shortDescription || mapped.name || '';
+  if (!mapped.icon) mapped.icon = 'Building2';
+  if (!mapped.status) mapped.status = 'PUBLISHED';
+  return mapped;
+}
+
+async function getAvailableServicesColumns(client: any): Promise<{ schema: string | null; columns: Set<string> }> {
+  const currentRes = await client.query(
+    `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'services'`
+  );
+  if (Array.isArray(currentRes.rows) && currentRes.rows.length > 0) {
+    return {
+      schema: null,
+      columns: new Set(currentRes.rows.map((r: any) => String(r.column_name))),
+    };
+  }
+  const publicRes = await client.query(
+    `SELECT table_schema, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'services'`
+  );
+  return {
+    schema: publicRes.rows.length > 0 ? 'public' : null,
+    columns: new Set(publicRes.rows.map((r: any) => String(r.column_name))),
+  };
+}
+
+/**
+ * Schema-drift-safe live PostgreSQL reader for the `services` table.
+ * Inspects `information_schema.columns` and selects only columns that exist
+ * in the connected Neon database, casting JSON/unknown columns safely to text
+ * before parsing so legacy column types or corrupted JSON never cause HTTP 500.
+ */
+export async function loadServicesRowsSafely(): Promise<Record<string, any>[]> {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) {
+    const err: any = new Error('DATABASE_URL is not configured in this environment.');
+    err.status = 503;
+    throw err;
+  }
+
+  const client = await activePool.connect();
+  try {
+    const { schema, columns } = await getAvailableServicesColumns(client);
+    if (columns.size === 0) {
+      return [];
+    }
+
+    const selectExprs: string[] = [];
+    for (const spec of SERVICE_COLUMN_SPECS) {
+      if (!columns.has(spec.dbCol)) continue;
+      if (spec.isJson) {
+        selectExprs.push(`"${spec.dbCol}"::text AS "${spec.dbCol}"`);
+      } else {
+        selectExprs.push(`"${spec.dbCol}"`);
+      }
+    }
+    if (selectExprs.length === 0) {
+      return [];
+    }
+
+    const tableRef = schema ? `"${schema}"."services"` : `"services"`;
+    const result = await client.query(`SELECT ${selectExprs.join(', ')} FROM ${tableRef}`);
+    return (result.rows || []).map((row: Record<string, any>) => mapRawServiceRow(row));
+  } finally {
+    client.release();
+  }
+}
+
+export async function loadServiceByIdOrSlugSafely(idOrSlug: string, numericId: number | null): Promise<Record<string, any> | null> {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) {
+    const err: any = new Error('DATABASE_URL is not configured in this environment.');
+    err.status = 503;
+    throw err;
+  }
+
+  const client = await activePool.connect();
+  try {
+    const { schema, columns } = await getAvailableServicesColumns(client);
+    if (columns.size === 0) {
+      return null;
+    }
+
+    const selectExprs: string[] = [];
+    for (const spec of SERVICE_COLUMN_SPECS) {
+      if (!columns.has(spec.dbCol)) continue;
+      if (spec.isJson) {
+        selectExprs.push(`"${spec.dbCol}"::text AS "${spec.dbCol}"`);
+      } else {
+        selectExprs.push(`"${spec.dbCol}"`);
+      }
+    }
+    if (selectExprs.length === 0) {
+      return null;
+    }
+
+    const tableRef = schema ? `"${schema}"."services"` : `"services"`;
+    if (numericId !== null && columns.has('id')) {
+      const result = await client.query(
+        `SELECT ${selectExprs.join(', ')} FROM ${tableRef} WHERE "id" = $1 LIMIT 1`,
+        [numericId]
+      );
+      return result.rows[0] ? mapRawServiceRow(result.rows[0]) : null;
+    }
+    if (columns.has('slug')) {
+      const result = await client.query(
+        `SELECT ${selectExprs.join(', ')} FROM ${tableRef} WHERE "slug" = $1 LIMIT 1`,
+        [idOrSlug]
+      );
+      return result.rows[0] ? mapRawServiceRow(result.rows[0]) : null;
+    }
+    return null;
+  } finally {
+    client.release();
+  }
+}
+
+let servicesEnsured = false;
 let seededPromise: Promise<void> | null = null;
 
 export async function ensureWebsiteDevelopmentServices(force = false): Promise<void> {
+  if (servicesEnsured && !force) return;
   if (force) {
     seededPromise = null;
   }
   if (!seededPromise) {
     seededPromise = (async () => {
-      try {
-        // Non-destructive column guard for live Neon DBs where services table pre-dated CMS columns
-        await db.execute(sql`
-          CREATE TABLE IF NOT EXISTS services (
-            id SERIAL PRIMARY KEY,
-            slug TEXT,
-            name TEXT NOT NULL,
-            service_code TEXT,
-            short_description TEXT,
-            description TEXT NOT NULL DEFAULT '',
-            full_description TEXT,
-            category TEXT DEFAULT 'Construction & Execution',
-            status TEXT DEFAULT 'PUBLISHED' NOT NULL,
-            featured BOOLEAN DEFAULT false,
-            display_order INTEGER DEFAULT 1,
-            price_range TEXT,
-            icon TEXT NOT NULL DEFAULT 'Building2',
-            cover_image TEXT,
-            gallery JSON,
-            supporting_documents JSON,
-            seo_title TEXT,
-            meta_description TEXT,
-            keywords TEXT,
-            canonical_slug TEXT,
-            social_title TEXT,
-            social_description TEXT,
-            social_image TEXT,
-            overview TEXT,
-            what_we_deliver JSON,
-            deliverables JSON,
-            process_steps JSON,
-            typical_projects JSON,
-            industries_served JSON,
-            faqs JSON,
-            related_projects JSON,
-            related_insights JSON,
-            sections JSON,
-            cta_text TEXT,
-            cta_destination TEXT,
-            details TEXT,
-            created_at TIMESTAMP DEFAULT NOW() NOT NULL,
-            updated_at TIMESTAMP DEFAULT NOW() NOT NULL
-          );
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS slug TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS service_code TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS short_description TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS full_description TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'Construction & Execution';
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PUBLISHED';
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT false;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 1;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS price_range TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS icon TEXT DEFAULT 'Building2';
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS cover_image TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS gallery JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS supporting_documents JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS seo_title TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS meta_description TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS keywords TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS canonical_slug TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS social_title TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS social_description TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS social_image TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS overview TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS what_we_deliver JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS deliverables JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS process_steps JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS typical_projects JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS industries_served JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS faqs JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS related_projects JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS related_insights JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS sections JSON;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS cta_text TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS cta_destination TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS details TEXT;
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
-          ALTER TABLE services ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
-        `);
+      const activePool = pool || getOrInitPool();
+      if (!activePool) {
+        return;
+      }
 
-        for (const item of WEBSITE_DEVELOPMENT_SERVICES) {
+      const client = await activePool.connect();
+      let ddlHadError = false;
+      try {
+        // 1. Standalone table creation statement (safe on PgBouncer / Neon transaction poolers)
+        await client.query(SERVICES_TABLE_DDL);
+
+        // 2. Run each additive column migration independently so one legacy column quirk never rolls back the rest
+        for (const stmt of SERVICES_ADD_COLUMN_STATEMENTS) {
+          try {
+            await client.query(stmt);
+          } catch (colErr: any) {
+            ddlHadError = true;
+            console.warn('[WEB_SERVICES_COL_WARN]', stmt, colErr?.code || '', colErr?.message || colErr);
+          }
+        }
+      } catch (ddlErr: any) {
+        ddlHadError = true;
+        console.warn('[WEB_SERVICES_DDL_WARN] Could not ensure services table DDL:', ddlErr?.code || '', ddlErr?.message || ddlErr);
+      } finally {
+        client.release();
+      }
+
+      // 3. Seed missing Website Development service records individually without letting one row abort others
+      let seedHadError = false;
+      for (const item of WEBSITE_DEVELOPMENT_SERVICES) {
+        try {
           const existing = await db
             .select({ id: services.id })
             .from(services)
-            .where(eq(services.slug, item.slug))
+            .where(or(eq(services.slug, item.slug), eq(services.serviceCode, item.serviceCode)))
             .limit(1);
 
           if (existing.length === 0) {
@@ -425,15 +649,28 @@ export async function ensureWebsiteDevelopmentServices(force = false): Promise<v
               seoTitle: item.seoTitle,
               metaDescription: item.metaDescription,
               keywords: item.keywords,
-              details: item.details
+              details: item.details,
             });
           }
+        } catch (itemErr: any) {
+          seedHadError = true;
+          console.warn(
+            `[WEB_SERVICES_SEED_WARN] Could not verify/seed "${item.slug}":`,
+            itemErr?.code || '',
+            itemErr?.message || itemErr
+          );
         }
-      } catch (err) {
-        console.warn('[WEB_SERVICES_SEED_WARN] Could not verify website services in DB:', (err as any)?.message || err);
+      }
+
+      if (!ddlHadError && !seedHadError) {
+        servicesEnsured = true;
+      } else {
         seededPromise = null;
       }
-    })();
+    })().catch((err: any) => {
+      console.warn('[WEB_SERVICES_SEED_WARN] Could not verify website services in DB:', err?.message || err);
+      seededPromise = null;
+    });
   }
   return seededPromise;
 }

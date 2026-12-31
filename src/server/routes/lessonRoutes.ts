@@ -7,8 +7,8 @@ import { db } from '../../db/index.ts';
 import { lessonPlans, syllabusDocuments } from '../../db/schema.ts';
 import { eq, desc, and, sql } from 'drizzle-orm';
 import { requireAuth, requireAdmin } from '../../middleware/auth.ts';
-import { getGeminiClient, generateGeminiContentWithRetry, retryWithFallback } from '../geminiService.js';
-import { deleteFileFromCloud, upload } from '../storageService.js';
+import { getGeminiClient, generateGeminiContentWithRetry, retryWithFallback } from '../geminiService.ts';
+import { deleteFileFromCloud, upload } from '../storageService.ts';
 
   function getFallbackLessonPackage(topic: string, gradeLevel: string, subject: string, syllabusText?: string) {
     const actualTopic = topic || 'Introduction to Building Foundations & Excavation Safety';

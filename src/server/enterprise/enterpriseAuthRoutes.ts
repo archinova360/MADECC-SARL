@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import express from 'express';
 import { pool, getOrInitPool } from '../../db/index.ts';
 import { ensureEnterpriseAuthTables } from '../../db/ensureEnterpriseAuthTables.ts';
-import { sendEmail } from '../mailService.ts';
+import { sendEmail, resolveSmtpSettings, type MailDispatchResult } from '../mailService.ts';
 import {
   createDatabaseSession,
   revokeDatabaseSession,
@@ -59,6 +59,32 @@ function escapeHtml(val: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function formatSmtpFailureMessage(sendRes?: MailDispatchResult | null): string {
+  const code = String(sendRes?.code || '').toUpperCase();
+  const raw = String(sendRes?.error || '').toLowerCase();
+
+  if (code === 'SMTP_NOT_CONFIGURED' || sendRes?.configured === false) {
+    return 'Email delivery (SMTP) is not configured in this environment. Set SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASS (for Gmail, use a 16-character App Password) in your hosting environment variables, or configure SMTP under Admin → Website Settings → Email & SMTP.';
+  }
+  if (raw.includes('decrypt')) {
+    return 'Saved SMTP credentials could not be decrypted. Verify INTEGRATION_ENCRYPTION_KEY or re-save your SMTP password in Admin settings.';
+  }
+  if (code === 'EAUTH' || raw.includes('invalid login') || raw.includes('username and password not accepted') || raw.includes('535')) {
+    return 'SMTP server rejected the login credentials. Verify SMTP_USER and SMTP_PASS (for Gmail, make sure 2-Step Verification is enabled and use a 16-character App Password).';
+  }
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ECONNECTION' ||
+    code === 'ESOCKET' ||
+    code === 'ENOTFOUND' ||
+    raw.includes('timeout')
+  ) {
+    return 'Could not reach the SMTP server before timeout. Verify SMTP_HOST, SMTP_PORT (465 SSL or 587 STARTTLS), and outbound network access.';
+  }
+  return 'Could not deliver the verification email via SMTP. Check your SMTP host, port, encryption mode, and credentials, then try again.';
 }
 
 function cookieOpts(req: express.Request, maxAge?: number): express.CookieOptions {
@@ -210,13 +236,22 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
   app.get('/api/enterprise-auth/status', async (req, res) => {
     const activePool = pool || getOrInitPool();
     const host = getRequestHostname(req.headers);
-    const domainCtx = await resolveDomainContextFromHost(host);
+    let domainCtx: any;
+    try {
+      domainCtx = await resolveDomainContextFromHost(host);
+    } catch {
+      domainCtx = { domain: host || 'default', siteName: 'MADECC GROUP' };
+    }
+    const smtpStatus = await resolveSmtpSettings()
+      .then((cfg) => Boolean(cfg.enabled && cfg.host && cfg.user && cfg.pass))
+      .catch(() => false);
     if (!activePool) {
       return res.json({
         success: true,
         databaseConfigured: false,
         claimingOpen: false,
         bootstrapConfigured: Boolean(getBootstrapSecret()),
+        smtpConfigured: smtpStatus,
         domain: domainCtx,
       });
     }
@@ -230,6 +265,7 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
         databaseConfigured: true,
         claimingOpen: !claimed,
         bootstrapConfigured: Boolean(getBootstrapSecret()),
+        smtpConfigured: smtpStatus,
         domain: domainCtx,
       });
     } catch (err: any) {
@@ -243,94 +279,119 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
   //              + verified 6-digit email code + strong Argon2id password.
   // =========================================================================
   app.post('/api/enterprise-auth/claim/request-code', async (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`claim-req:${ip}`, 5, 15 * 60 * 1000)) {
-      return res.status(429).json({ success: false, error: 'Too many claiming attempts. Please wait 15 minutes.' });
-    }
-    const activePool = pool || getOrInitPool();
-    if (!activePool) {
-      return res.status(503).json({ success: false, error: 'Neon PostgreSQL database is not configured (DATABASE_URL missing).' });
-    }
+    try {
+      const ip = getClientIp(req);
+      if (!checkRateLimit(`claim-req:${ip}`, 5, 15 * 60 * 1000)) {
+        return res.status(429).json({ success: false, error: 'Too many claiming attempts. Please wait 15 minutes.' });
+      }
+      const activePool = pool || getOrInitPool();
+      if (!activePool) {
+        return res.status(503).json({ success: false, error: 'Neon PostgreSQL database is not configured (DATABASE_URL missing).' });
+      }
 
-    const email = String(req.body?.email || '').toLowerCase().trim();
-    const bootstrapToken = String(req.body?.bootstrapToken || '').trim();
-    const expectedBootstrap = getBootstrapSecret();
-    const host = getRequestHostname(req.headers);
+      const email = String(req.body?.email || '').toLowerCase().trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ success: false, error: 'Enter a valid administrator email address.' });
+      }
 
-    if (!expectedBootstrap) {
-      return res.status(503).json({
+      const bootstrapToken = String(req.body?.bootstrapToken || '').trim();
+      const expectedBootstrap = getBootstrapSecret();
+      const host = getRequestHostname(req.headers);
+
+      if (!expectedBootstrap) {
+        return res.status(503).json({
+          success: false,
+          code: 'BOOTSTRAP_SECRET_MISSING',
+          error: 'Initial claiming is locked because SUPER_ADMIN_BOOTSTRAP_TOKEN is not configured (must be at least 16 characters) in the server environment.',
+        });
+      }
+
+      const tablesReady = await ensureEnterpriseAuthTables();
+      if (!tablesReady) {
+        return res.status(503).json({
+          success: false,
+          code: 'AUTH_SCHEMA_UNAVAILABLE',
+          error: 'Could not verify the authentication tables in Neon PostgreSQL. Confirm DATABASE_URL points to a writable database and retry.',
+        });
+      }
+
+      const ownRes = await activePool.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 LIMIT 1;`);
+      if (ownRes.rows[0]?.claimed || ownRes.rows[0]?.claim_disabled) {
+        await recordLoginAudit({ email, action: 'CLAIM_REQUEST', status: 'BLOCKED', domain: host, ipAddress: ip, userAgent: req.headers['user-agent'], details: 'Blocked claim attempt after ownership already claimed.' });
+        return res.status(403).json({ success: false, error: 'Super Admin ownership has already been claimed. Public claiming is disabled.' });
+      }
+
+      if (!constantTimeStringMatch(bootstrapToken, expectedBootstrap)) {
+        await recordLoginAudit({ email, action: 'CLAIM_REQUEST', status: 'FAILED', domain: host, ipAddress: ip, userAgent: req.headers['user-agent'], details: 'Invalid bootstrap authorization token.' });
+        return res.status(403).json({ success: false, error: 'Invalid deployment authorization secret.' });
+      }
+
+      const allowRes = await activePool.query(
+        `SELECT id, email FROM super_admin_claim_allowlist WHERE LOWER(email) = $1 AND is_active = TRUE LIMIT 1;`,
+        [email]
+      );
+      if (allowRes.rows.length === 0) {
+        await recordLoginAudit({ email, action: 'CLAIM_REQUEST', status: 'BLOCKED', domain: host, ipAddress: ip, userAgent: req.headers['user-agent'], details: 'Email not on super_admin_claim_allowlist.' });
+        return res.status(403).json({ success: false, error: 'This email address is not authorized to claim the Super Admin portal.' });
+      }
+
+      const rawToken = generateSecureToken(32);
+      const tokenHash = hashTokenSha256(rawToken);
+      const code = generateNumericCode(6);
+      const expiresAt = new Date(Date.now() + 20 * 60 * 1000);
+
+      await activePool.query(
+        `INSERT INTO email_verification_tokens (email, purpose, token_hash, code_hash, requested_domain, expires_at)
+         VALUES ($1, 'SUPER_ADMIN_CLAIM', $2, $3, $4, $5);`,
+        [email, tokenHash, hashTokenSha256(code), host, expiresAt]
+      );
+
+      const origin = getRequestOrigin(req);
+      const domainCtx = await resolveDomainContextFromHost(host);
+      const sendRes = await sendEmail(
+        email,
+        `${domainCtx.siteName} — Super Admin Verification Code`,
+        `Your one-time Super Admin claiming verification code is: ${code}\n\nThis code expires in 20 minutes.\nPortal: ${origin}/claim-admin`,
+        `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:28px;border:1px solid #e2e8f0;border-radius:12px;">
+          <h2 style="margin:0 0 12px;color:#0f172a;">Super Admin Verification Code</h2>
+          <p style="font-size:15px;color:#334155;">Use this one-time code to complete your Super Admin portal claiming on <strong>${escapeHtml(domainCtx.siteName)}</strong>:</p>
+          <div style="font-size:32px;font-weight:800;letter-spacing:8px;text-align:center;padding:18px;background:#0f172a;color:#f59e0b;border-radius:10px;margin:20px 0;">${escapeHtml(code)}</div>
+          <p style="font-size:13px;color:#64748b;">This code expires in 20 minutes. If you did not request this, ignore this message.</p>
+        </div>`
+      );
+
+      await recordLoginAudit({
+        email,
+        action: 'CLAIM_CODE_SENT',
+        status: sendRes?.ok ? 'SUCCESS' : 'FAILED',
+        domain: host,
+        ipAddress: ip,
+        userAgent: req.headers['user-agent'],
+        details: sendRes?.ok ? 'Verification code emailed via SMTP.' : `SMTP failed (${sendRes?.code || 'ERROR'}): ${sendRes?.error || 'not configured'}`,
+      });
+
+      if (!sendRes?.ok) {
+        await activePool.query(`DELETE FROM email_verification_tokens WHERE token_hash = $1;`, [tokenHash]).catch(() => {});
+        return res.status(503).json({
+          success: false,
+          code: sendRes?.code || 'SMTP_SEND_FAILED',
+          error: formatSmtpFailureMessage(sendRes),
+        });
+      }
+
+      return res.json({
+        success: true,
+        claimToken: rawToken,
+        message: `A 6-digit verification code has been sent to ${email}. It expires in 20 minutes.`,
+      });
+    } catch (err: any) {
+      console.error('[CLAIM_REQUEST_CODE_ERROR]', err?.code || '', err?.message || err);
+      return res.status(500).json({
         success: false,
-        error: 'Initial claiming is locked because SUPER_ADMIN_BOOTSTRAP_TOKEN is not configured in the server environment.',
+        code: 'CLAIM_REQUEST_FAILED',
+        error: 'Unable to process the verification code request right now. Please confirm Neon PostgreSQL and SMTP settings, then try again.',
       });
     }
-
-    await ensureEnterpriseAuthTables();
-    const ownRes = await activePool.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 LIMIT 1;`);
-    if (ownRes.rows[0]?.claimed || ownRes.rows[0]?.claim_disabled) {
-      await recordLoginAudit({ email, action: 'CLAIM_REQUEST', status: 'BLOCKED', domain: host, ipAddress: ip, userAgent: req.headers['user-agent'], details: 'Blocked claim attempt after ownership already claimed.' });
-      return res.status(403).json({ success: false, error: 'Super Admin ownership has already been claimed. Public claiming is disabled.' });
-    }
-
-    if (!constantTimeStringMatch(bootstrapToken, expectedBootstrap)) {
-      await recordLoginAudit({ email, action: 'CLAIM_REQUEST', status: 'FAILED', domain: host, ipAddress: ip, userAgent: req.headers['user-agent'], details: 'Invalid bootstrap authorization token.' });
-      return res.status(403).json({ success: false, error: 'Invalid bootstrap authorization secret.' });
-    }
-
-    const allowRes = await activePool.query(
-      `SELECT id, email FROM super_admin_claim_allowlist WHERE LOWER(email) = $1 AND is_active = TRUE LIMIT 1;`,
-      [email]
-    );
-    if (allowRes.rows.length === 0) {
-      await recordLoginAudit({ email, action: 'CLAIM_REQUEST', status: 'BLOCKED', domain: host, ipAddress: ip, userAgent: req.headers['user-agent'], details: 'Email not on super_admin_claim_allowlist.' });
-      return res.status(403).json({ success: false, error: 'This email address is not authorized to claim the Super Admin portal.' });
-    }
-
-    const rawToken = generateSecureToken(32);
-    const code = generateNumericCode(6);
-    const expiresAt = new Date(Date.now() + 20 * 60 * 1000);
-
-    await activePool.query(
-      `INSERT INTO email_verification_tokens (email, purpose, token_hash, code_hash, requested_domain, expires_at)
-       VALUES ($1, 'SUPER_ADMIN_CLAIM', $2, $3, $4, $5);`,
-      [email, hashTokenSha256(rawToken), hashTokenSha256(code), host, expiresAt]
-    );
-
-    const origin = getRequestOrigin(req);
-    const domainCtx = await resolveDomainContextFromHost(host);
-    const sendRes = await sendEmail(
-      email,
-      `${domainCtx.siteName} — Super Admin Verification Code`,
-      `Your one-time Super Admin claiming verification code is: ${code}\n\nThis code expires in 20 minutes.\nPortal: ${origin}/claim-admin`,
-      `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:28px;border:1px solid #e2e8f0;border-radius:12px;">
-        <h2 style="margin:0 0 12px;color:#0f172a;">Super Admin Verification Code</h2>
-        <p style="font-size:15px;color:#334155;">Use this one-time code to complete your Super Admin portal claiming on <strong>${escapeHtml(domainCtx.siteName)}</strong>:</p>
-        <div style="font-size:32px;font-weight:800;letter-spacing:8px;text-align:center;padding:18px;background:#0f172a;color:#f59e0b;border-radius:10px;margin:20px 0;">${escapeHtml(code)}</div>
-        <p style="font-size:13px;color:#64748b;">This code expires in 20 minutes. If you did not request this, ignore this message.</p>
-      </div>`
-    );
-
-    await recordLoginAudit({
-      email,
-      action: 'CLAIM_CODE_SENT',
-      status: sendRes?.ok ? 'SUCCESS' : 'FAILED',
-      domain: host,
-      ipAddress: ip,
-      userAgent: req.headers['user-agent'],
-      details: sendRes?.ok ? 'Verification code emailed via SMTP.' : `SMTP failed: ${sendRes?.error || 'not configured'}`,
-    });
-
-    if (!sendRes?.ok) {
-      return res.status(503).json({
-        success: false,
-        error: 'Could not send verification email because SMTP is not configured or rejected delivery. Configure SMTP in environment variables first.',
-      });
-    }
-
-    return res.json({
-      success: true,
-      claimToken: rawToken,
-      message: `A 6-digit verification code has been sent to ${email}. It expires in 20 minutes.`,
-    });
   });
 
   app.post('/api/enterprise-auth/claim/complete', async (req, res) => {
@@ -353,7 +414,7 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
 
     const expectedBootstrap = getBootstrapSecret();
     if (!expectedBootstrap || !constantTimeStringMatch(bootstrapToken, expectedBootstrap)) {
-      return res.status(403).json({ success: false, error: 'Invalid bootstrap authorization secret.' });
+      return res.status(403).json({ success: false, error: 'Invalid deployment authorization secret.' });
     }
 
     const pwCheck = validatePasswordStrength(password);
@@ -361,24 +422,33 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
       return res.status(400).json({ success: false, error: pwCheck.errors.join(' ') });
     }
 
-    await ensureEnterpriseAuthTables();
-    const ownRes = await activePool.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 LIMIT 1;`);
-    if (ownRes.rows[0]?.claimed || ownRes.rows[0]?.claim_disabled) {
-      return res.status(403).json({ success: false, error: 'Super Admin ownership has already been claimed.' });
-    }
+    let tok: any;
+    try {
+      const tablesReady = await ensureEnterpriseAuthTables();
+      if (!tablesReady) {
+        return res.status(503).json({ success: false, error: 'Authentication tables are not ready in Neon PostgreSQL.' });
+      }
+      const ownRes = await activePool.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 LIMIT 1;`);
+      if (ownRes.rows[0]?.claimed || ownRes.rows[0]?.claim_disabled) {
+        return res.status(403).json({ success: false, error: 'Super Admin ownership has already been claimed.' });
+      }
 
-    const tokRes = await activePool.query(
-      `SELECT id, code_hash, expires_at, used_at FROM email_verification_tokens
-       WHERE token_hash = $1 AND LOWER(email) = $2 AND purpose = 'SUPER_ADMIN_CLAIM' LIMIT 1;`,
-      [hashTokenSha256(claimToken), email]
-    );
-    const tok = tokRes.rows[0];
-    if (!tok || tok.used_at || new Date(tok.expires_at).getTime() <= Date.now()) {
-      return res.status(400).json({ success: false, error: 'Verification token is invalid or expired.' });
-    }
-    if (!tok.code_hash || !constantTimeStringMatch(hashTokenSha256(code), tok.code_hash)) {
-      await recordLoginAudit({ email, action: 'CLAIM_COMPLETE', status: 'FAILED', domain: host, ipAddress: ip, details: 'Invalid 6-digit verification code.' });
-      return res.status(400).json({ success: false, error: 'Invalid 6-digit verification code.' });
+      const tokRes = await activePool.query(
+        `SELECT id, code_hash, expires_at, used_at FROM email_verification_tokens
+         WHERE token_hash = $1 AND LOWER(email) = $2 AND purpose = 'SUPER_ADMIN_CLAIM' LIMIT 1;`,
+        [hashTokenSha256(claimToken), email]
+      );
+      tok = tokRes.rows[0];
+      if (!tok || tok.used_at || new Date(tok.expires_at).getTime() <= Date.now()) {
+        return res.status(400).json({ success: false, error: 'Verification token is invalid or expired.' });
+      }
+      if (!tok.code_hash || !constantTimeStringMatch(hashTokenSha256(code), tok.code_hash)) {
+        await recordLoginAudit({ email, action: 'CLAIM_COMPLETE', status: 'FAILED', domain: host, ipAddress: ip, details: 'Invalid 6-digit verification code.' });
+        return res.status(400).json({ success: false, error: 'Invalid 6-digit verification code.' });
+      }
+    } catch (preErr: any) {
+      console.error('[CLAIM_COMPLETE_PRECHECK_ERROR]', preErr?.code || '', preErr?.message || preErr);
+      return res.status(500).json({ success: false, error: 'Unable to verify your claiming token right now. Please try again.' });
     }
 
     const client = await activePool.connect();
@@ -665,7 +735,8 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
     if (!sent?.ok) {
       return res.status(503).json({
         success: false,
-        error: 'Email delivery failed because SMTP is not configured or rejected the message. Contact the administrator.',
+        code: sent?.code || 'SMTP_SEND_FAILED',
+        error: formatSmtpFailureMessage(sent),
       });
     }
     return res.json({ success: true, message: genericMsg });

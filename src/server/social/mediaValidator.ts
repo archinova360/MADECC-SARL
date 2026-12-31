@@ -1,5 +1,5 @@
-import { MediaAsset, PlatformMediaPlan, SocialPlatform } from './types.js';
-import { isYouTubeUrl } from './mediaResolver.js';
+import type { MediaAsset, PlatformMediaPlan, SocialPlatform } from './types.ts';
+import { isYouTubeUrl } from './mediaResolver.ts';
 
 export function createPlatformMediaPlan(
   platform: SocialPlatform,

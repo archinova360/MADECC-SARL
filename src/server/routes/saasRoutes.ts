@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import { pool, getOrInitPool } from '../../db/index.ts';
 import { ensureSaasTables, DEFAULT_SAAS_PAYMENT_CONFIG } from '../../db/ensureSaasTables.ts';
 import { logAudit } from '../../lib/audit.ts';

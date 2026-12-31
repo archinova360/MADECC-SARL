@@ -4,8 +4,8 @@ import { appointments, contactMessages, newsletterSubscribers, dataDeletionReque
 import { eq, desc, and, sql, or } from 'drizzle-orm';
 import crypto from 'crypto';
 import { requireAuth, requireAdmin, requireStaffOrAdmin } from '../../middleware/auth.ts';
-import { sendNotificationEmail, sendEmail } from '../mailService.js';
-import { generateAIResponse } from '../geminiService.js';
+import { sendNotificationEmail, sendEmail } from '../mailService.ts';
+import { generateAIResponse } from '../geminiService.ts';
 import { logAudit } from '../../lib/audit.ts';
 import { escapeHtml } from '../publishingContract.ts';
 

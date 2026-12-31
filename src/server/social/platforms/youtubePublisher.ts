@@ -1,6 +1,6 @@
-import { SocialPublishResult, PlatformMediaPlan } from '../types.js';
-import { normalizePlatformError } from '../errorNormalizer.js';
-import { parseYouTubeVideoId } from '../mediaResolver.js';
+import type { SocialPublishResult, PlatformMediaPlan } from '../types.ts';
+import { normalizePlatformError } from '../errorNormalizer.ts';
+import { parseYouTubeVideoId } from '../mediaResolver.ts';
 
 interface YouTubePublishContext {
   channelId?: string;

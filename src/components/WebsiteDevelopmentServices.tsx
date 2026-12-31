@@ -21,6 +21,7 @@ import {
 import { FadeIn, StaggerContainer, StaggerItem } from './MotionReveal.tsx';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
+import { useCmsSyncListener } from '../lib/cmsSync.ts';
 import { CmsCustomSections } from './cms/CmsCustomSections.tsx';
 
 interface WebsiteDevelopmentServicesProps {
@@ -73,9 +74,20 @@ export const WebsiteDevelopmentServices: React.FC<WebsiteDevelopmentServicesProp
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch('/api/services');
+      const res = await fetch('/api/services', { cache: 'no-store' });
       if (!res.ok) {
-        throw new Error(`Failed to load services (${res.status})`);
+        let serverMessage = '';
+        try {
+          const errBody = await res.json();
+          serverMessage = errBody?.message || errBody?.error || '';
+        } catch {
+          serverMessage = '';
+        }
+        throw new Error(
+          serverMessage
+            ? `${serverMessage}`
+            : `Failed to load services (${res.status})`
+        );
       }
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -99,6 +111,10 @@ export const WebsiteDevelopmentServices: React.FC<WebsiteDevelopmentServicesProp
   useEffect(() => {
     fetchWebServices();
   }, []);
+
+  useCmsSyncListener(['services', 'pages'], () => {
+    fetchWebServices();
+  });
 
   const handleRequestQuote = (serviceName?: string) => {
     onNavigateToTab('request-a-quote', serviceName ? { selectedService: serviceName } : undefined);
@@ -197,6 +213,22 @@ export const WebsiteDevelopmentServices: React.FC<WebsiteDevelopmentServicesProp
                 className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer"
               >
                 Retry Loading Services
+              </button>
+            </div>
+          ) : services.length === 0 ? (
+            <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center space-y-3">
+              <p className="text-sm font-bold text-slate-800">
+                No published Website Development packages are currently available.
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Publish packages from the Admin Services dashboard or request a tailored quote directly.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleRequestQuote('Website & Software Engineering')}
+                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Request Custom Quote
               </button>
             </div>
           ) : (

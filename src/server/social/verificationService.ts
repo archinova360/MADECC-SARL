@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
-import { socialPublishingJobs, socialMediaChannels } from '../../db/schema.js';
-import { SocialPublishResult, PublishStatus } from './types.js';
-import { decryptToken } from '../socialOAuth.js';
+import { socialPublishingJobs, socialMediaChannels } from '../../db/schema.ts';
+import type { SocialPublishResult, PublishStatus } from './types.ts';
+import { decryptToken } from '../socialOAuth.ts';
 
 export async function verifyRemotePublishJob(
   jobId: string,

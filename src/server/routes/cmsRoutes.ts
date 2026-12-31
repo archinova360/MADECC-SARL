@@ -39,7 +39,11 @@ import {
   tryDecryptIntegrationCredentials,
 } from '../integrations/cryptoHelper.ts';
 import { recordSiteSettingsHistory } from '../../db/ensureSiteSettings.ts';
-import { ensureWebsiteDevelopmentServices } from '../../db/ensureWebServices.ts';
+import {
+  ensureWebsiteDevelopmentServices,
+  loadServicesRowsSafely,
+  loadServiceByIdOrSlugSafely,
+} from '../../db/ensureWebServices.ts';
 import {
   getAllManagedPages,
   getPageBySlug,
@@ -76,6 +80,37 @@ async function withMediaSchemaSelfHeal<T>(operation: () => T): Promise<Awaited<T
         ensureSiteSettingsTable(force),
       ]);
     }
+  );
+}
+
+async function withServicesSchemaSelfHeal<T>(operation: () => T): Promise<Awaited<T>> {
+  return withSchemaSelfHeal(
+    () => Promise.resolve(operation()),
+    async (force) => {
+      await ensureWebsiteDevelopmentServices(force);
+    }
+  );
+}
+
+function normalizeServiceDetailsText(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function isServiceSchemaDriftError(err: any): boolean {
+  const code = String(err?.code || err?.cause?.code || '');
+  const msg = String(err?.cause?.message || err?.message || '');
+  return (
+    code === '42703' ||
+    code === '42P01' ||
+    code === '42804' ||
+    code === '22P02' ||
+    /column .* does not exist|relation .* does not exist|invalid input syntax for type json|operator does not exist/i.test(msg)
   );
 }
 
@@ -219,38 +254,91 @@ export function setupCmsRoutes(app: express.Express) {
   // --- SERVICES CMS ENDPOINTS ---
   // ==========================================
   app.get('/api/services', async (req: any, res) => {
+    if (!hasActiveDatabase()) {
+      return sendPublishError(
+        res,
+        'DATABASE_URL is not configured in this environment. Connect Neon PostgreSQL to load live services.',
+        503,
+        'DATABASE_NOT_CONFIGURED'
+      );
+    }
     try {
       const { admin } = req.query;
       const staffUser = admin === 'true' ? await resolveOptionalStaffOrAdmin(req) : null;
-      const allServices = await withMediaSchemaSelfHeal(() => db.select().from(services));
+
+      let allServices: any[];
+      try {
+        allServices = await withServicesSchemaSelfHeal(() => db.select().from(services));
+      } catch (primaryErr: any) {
+        if (!isServiceSchemaDriftError(primaryErr)) {
+          throw primaryErr;
+        }
+        console.warn(
+          '[GET /api/services] Schema drift detected — using safe live Neon query:',
+          primaryErr?.code || primaryErr?.cause?.code || '',
+          primaryErr?.message || primaryErr
+        );
+        allServices = await loadServicesRowsSafely();
+      }
+
+      const sortedServices = (Array.isArray(allServices) ? allServices : []).sort(
+        (a, b) =>
+          (Number(a?.displayOrder ?? 999) - Number(b?.displayOrder ?? 999)) ||
+          (Number(a?.id ?? 0) - Number(b?.id ?? 0))
+      );
 
       if (!staffUser) {
-        return res.json(allServices.filter((s) => s.status === 'PUBLISHED'));
+        return res.json(
+          sortedServices.filter((s) => String(s?.status || '').trim().toUpperCase() === 'PUBLISHED')
+        );
       }
-      res.json(allServices);
+      res.json(sortedServices);
     } catch (error: any) {
+      console.error('[GET /api/services ERROR]', error?.code || error?.cause?.code || '', error?.message || error);
       return sendPublishError(res, error);
     }
   });
 
   app.get('/api/services/:idOrSlug', async (req: any, res) => {
+    if (!hasActiveDatabase()) {
+      return sendPublishError(
+        res,
+        'DATABASE_URL is not configured in this environment. Connect Neon PostgreSQL to load live services.',
+        503,
+        'DATABASE_NOT_CONFIGURED'
+      );
+    }
     try {
-      const param = req.params.idOrSlug;
-      const isNum = !isNaN(Number(param));
+      const param = String(req.params.idOrSlug || '').trim();
+      const parsedId = parsePositiveRouteId(param);
+      const numericId = parsedId !== null && parsedId <= 2147483647 ? parsedId : null;
 
-      const record = await withMediaSchemaSelfHeal(async () => {
-        if (isNum) {
-          const records = await db.select().from(services).where(eq(services.id, Number(param)));
+      let record: any;
+      try {
+        record = await withServicesSchemaSelfHeal(async () => {
+          if (numericId !== null) {
+            const records = await db.select().from(services).where(eq(services.id, numericId));
+            return records[0];
+          }
+          const records = await db.select().from(services).where(eq(services.slug, param));
           return records[0];
+        });
+      } catch (primaryErr: any) {
+        if (!isServiceSchemaDriftError(primaryErr)) {
+          throw primaryErr;
         }
-        const records = await db.select().from(services).where(eq(services.slug, param));
-        return records[0];
-      });
+        console.warn(
+          '[GET /api/services/:idOrSlug] Schema drift detected — using safe live Neon query:',
+          primaryErr?.code || primaryErr?.cause?.code || '',
+          primaryErr?.message || primaryErr
+        );
+        record = await loadServiceByIdOrSlugSafely(param, numericId);
+      }
 
       if (!record) {
         return res.status(404).json({ error: 'Service record not found.' });
       }
-      if (record.status !== 'PUBLISHED') {
+      if (String(record.status || '').trim().toUpperCase() !== 'PUBLISHED') {
         const staffUser = await resolveOptionalStaffOrAdmin(req);
         if (!staffUser) {
           return res.status(404).json({ error: 'Service record not found.' });
@@ -258,6 +346,7 @@ export function setupCmsRoutes(app: express.Express) {
       }
       res.json(record);
     } catch (error: any) {
+      console.error('[GET /api/services/:idOrSlug ERROR]', error?.code || error?.cause?.code || '', error?.message || error);
       return sendPublishError(res, error);
     }
   });
@@ -311,7 +400,7 @@ export function setupCmsRoutes(app: express.Express) {
           sections: normalizeJsonField(b.sections, []),
           ctaText: b.ctaText || 'Request a Quote',
           ctaDestination: b.ctaDestination || 'request-a-quote',
-          details: b.details !== undefined && b.details !== null ? normalizeJsonField(b.details, null) : null,
+          details: normalizeServiceDetailsText(b.details),
           updatedAt: new Date()
         }).returning()
       );
@@ -377,7 +466,7 @@ export function setupCmsRoutes(app: express.Express) {
       if (b.sections !== undefined) updateSet.sections = normalizeJsonField(b.sections, []);
       if (b.ctaText !== undefined) updateSet.ctaText = b.ctaText;
       if (b.ctaDestination !== undefined) updateSet.ctaDestination = b.ctaDestination;
-      if (b.details !== undefined) updateSet.details = b.details === null ? null : normalizeJsonField(b.details, null);
+      if (b.details !== undefined) updateSet.details = normalizeServiceDetailsText(b.details);
 
       const result = await withMediaSchemaSelfHeal(() =>
         db.update(services)

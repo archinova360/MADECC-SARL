@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
-import { socialMediaChannels } from '../../db/schema.js';
-import { decryptToken, encryptToken, getProviderCredentials } from '../socialOAuth.js';
-import { getPlatformCapabilities } from '../socialOAuth.js';
+import { socialMediaChannels } from '../../db/schema.ts';
+import { decryptToken, encryptToken, getProviderCredentials } from '../socialOAuth.ts';
+import { getPlatformCapabilities } from '../socialOAuth.ts';
 
 export interface TokenValidationResult {
   valid: boolean;

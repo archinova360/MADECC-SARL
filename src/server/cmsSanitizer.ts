@@ -1,4 +1,4 @@
-import { CmsContentReviewReport } from '../types.ts';
+import type { CmsContentReviewReport } from '../types.ts';
 
 /**
  * Strips executable markup, inline JS handlers, unsafe URIs, and untrusted embeds.

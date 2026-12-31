@@ -1,5 +1,5 @@
-import { SocialPublishResult, PlatformMediaPlan } from '../types.js';
-import { normalizePlatformError } from '../errorNormalizer.js';
+import type { SocialPublishResult, PlatformMediaPlan } from '../types.ts';
+import { normalizePlatformError } from '../errorNormalizer.ts';
 
 interface FacebookPublishContext {
   pageId?: string;

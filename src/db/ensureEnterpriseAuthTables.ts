@@ -71,9 +71,10 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
   if (!activePool) return false;
   if (enterpriseTablesEnsured) return true;
 
+  const client = await activePool.connect();
   try {
-    await activePool.query(`
-      CREATE TABLE IF NOT EXISTS user_credentials (
+    const ddlStatements: string[] = [
+      `CREATE TABLE IF NOT EXISTS user_credentials (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL UNIQUE,
         email TEXT NOT NULL UNIQUE,
@@ -88,10 +89,9 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         last_login_at TIMESTAMP,
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_user_credentials_email ON user_credentials (LOWER(email));
-
-      CREATE TABLE IF NOT EXISTS roles (
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_user_credentials_email ON user_credentials (LOWER(email))`,
+      `CREATE TABLE IF NOT EXISTS roles (
         id SERIAL PRIMARY KEY,
         slug TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL,
@@ -102,26 +102,23 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS permissions (
+      )`,
+      `CREATE TABLE IF NOT EXISTS permissions (
         id SERIAL PRIMARY KEY,
         code TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL,
         module TEXT NOT NULL DEFAULT 'core',
         description TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS role_permissions (
+      )`,
+      `CREATE TABLE IF NOT EXISTS role_permissions (
         id SERIAL PRIMARY KEY,
         role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
         permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         UNIQUE (role_id, permission_id)
-      );
-
-      CREATE TABLE IF NOT EXISTS user_roles (
+      )`,
+      `CREATE TABLE IF NOT EXISTS user_roles (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
@@ -130,10 +127,9 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         assigned_by TEXT NOT NULL DEFAULT 'system',
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         UNIQUE (user_id, role_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_user_roles_user ON user_roles (user_id);
-
-      CREATE TABLE IF NOT EXISTS user_permissions (
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_user_roles_user ON user_roles (user_id)`,
+      `CREATE TABLE IF NOT EXISTS user_permissions (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
@@ -141,9 +137,8 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         assigned_by TEXT NOT NULL DEFAULT 'system',
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         UNIQUE (user_id, permission_id)
-      );
-
-      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      )`,
+      `CREATE TABLE IF NOT EXISTS password_reset_tokens (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         email TEXT NOT NULL,
@@ -154,10 +149,9 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         used_at TIMESTAMP,
         ip_address TEXT,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_password_reset_hash ON password_reset_tokens (token_hash);
-
-      CREATE TABLE IF NOT EXISTS email_verification_tokens (
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_password_reset_hash ON password_reset_tokens (token_hash)`,
+      `CREATE TABLE IF NOT EXISTS email_verification_tokens (
         id SERIAL PRIMARY KEY,
         user_id INTEGER,
         email TEXT NOT NULL,
@@ -168,10 +162,9 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         expires_at TIMESTAMP NOT NULL,
         used_at TIMESTAMP,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_email_verify_hash ON email_verification_tokens (token_hash);
-
-      CREATE TABLE IF NOT EXISTS login_audit_logs (
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_email_verify_hash ON email_verification_tokens (token_hash)`,
+      `CREATE TABLE IF NOT EXISTS login_audit_logs (
         id SERIAL PRIMARY KEY,
         user_id INTEGER,
         email TEXT,
@@ -183,10 +176,9 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         user_agent TEXT,
         details TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_login_audit_created ON login_audit_logs (created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS super_admin_claim_allowlist (
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_login_audit_created ON login_audit_logs (created_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS super_admin_claim_allowlist (
         id SERIAL PRIMARY KEY,
         email TEXT NOT NULL UNIQUE,
         notes TEXT NOT NULL DEFAULT '',
@@ -194,9 +186,8 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         added_by TEXT NOT NULL DEFAULT 'system_seed',
         claimed_at TIMESTAMP,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS platform_ownership (
+      )`,
+      `CREATE TABLE IF NOT EXISTS platform_ownership (
         id INTEGER PRIMARY KEY DEFAULT 1,
         claimed BOOLEAN NOT NULL DEFAULT FALSE,
         claimed_by_user_id INTEGER,
@@ -204,9 +195,8 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         claimed_at TIMESTAMP,
         claim_disabled BOOLEAN NOT NULL DEFAULT FALSE,
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS staff_profiles (
+      )`,
+      `CREATE TABLE IF NOT EXISTS staff_profiles (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL UNIQUE,
         employee_number TEXT NOT NULL UNIQUE,
@@ -223,9 +213,8 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         created_by TEXT NOT NULL DEFAULT 'system',
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS domain_settings (
+      )`,
+      `CREATE TABLE IF NOT EXISTS domain_settings (
         id SERIAL PRIMARY KEY,
         tenant_domain_id INTEGER NOT NULL UNIQUE,
         domain TEXT NOT NULL UNIQUE,
@@ -252,9 +241,8 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         updated_by TEXT,
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS domain_integrations (
+      )`,
+      `CREATE TABLE IF NOT EXISTS domain_integrations (
         id SERIAL PRIMARY KEY,
         domain_id INTEGER NOT NULL REFERENCES domain_settings(id) ON DELETE CASCADE,
         integration_key TEXT NOT NULL,
@@ -266,9 +254,8 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
         UNIQUE (domain_id, integration_key)
-      );
-
-      CREATE TABLE IF NOT EXISTS domain_verification_records (
+      )`,
+      `CREATE TABLE IF NOT EXISTS domain_verification_records (
         id SERIAL PRIMARY KEY,
         domain_id INTEGER NOT NULL REFERENCES domain_settings(id) ON DELETE CASCADE,
         domain TEXT NOT NULL,
@@ -280,9 +267,8 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         verified_at TIMESTAMP,
         last_error TEXT,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS cross_domain_auth_codes (
+      )`,
+      `CREATE TABLE IF NOT EXISTS cross_domain_auth_codes (
         id SERIAL PRIMARY KEY,
         code_hash TEXT NOT NULL UNIQUE,
         user_id INTEGER NOT NULL,
@@ -293,21 +279,25 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
         expires_at TIMESTAMP NOT NULL,
         used_at TIMESTAMP,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-    `);
+      )`,
+    ];
+
+    for (const stmt of ddlStatements) {
+      await client.query(stmt);
+    }
 
     // Ensure singleton ownership row exists (unclaimed until securely claimed)
-    await activePool.query(`
+    await client.query(`
       INSERT INTO platform_ownership (id, claimed, claim_disabled)
       VALUES (1, FALSE, FALSE)
       ON CONFLICT (id) DO NOTHING;
     `);
 
     // Seed default authorized claiming emails (idempotent — never overwrites removed rows if already seeded once)
-    const countAllow = await activePool.query(`SELECT COUNT(*)::int AS cnt FROM super_admin_claim_allowlist;`);
+    const countAllow = await client.query(`SELECT COUNT(*)::int AS cnt FROM super_admin_claim_allowlist;`);
     if ((countAllow.rows[0]?.cnt ?? 0) === 0) {
       for (const email of DEFAULT_CLAIM_ALLOWLIST_EMAILS) {
-        await activePool.query(
+        await client.query(
           `INSERT INTO super_admin_claim_allowlist (email, notes, is_active, added_by)
            VALUES ($1, 'Initial authorized claiming address', TRUE, 'system_seed')
            ON CONFLICT (email) DO NOTHING;`,
@@ -318,7 +308,7 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
 
     // Seed permissions idempotently
     for (const p of INITIAL_PERMISSION_SEEDS) {
-      await activePool.query(
+      await client.query(
         `INSERT INTO permissions (code, name, module, description)
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (code) DO NOTHING;`,
@@ -328,7 +318,7 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
 
     // Seed all 23 standard roles + default permission mappings idempotently
     for (const r of INITIAL_ROLE_SEEDS) {
-      const roleRes = await activePool.query(
+      const roleRes = await client.query(
         `INSERT INTO roles (slug, name, description, department, portal_slug, is_system, is_active)
          VALUES ($1, $2, $3, $4, $5, TRUE, TRUE)
          ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name
@@ -337,7 +327,7 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
       );
       const roleId = roleRes.rows[0]?.id;
       if (roleId && r.permissions.length > 0) {
-        await activePool.query(
+        await client.query(
           `INSERT INTO role_permissions (role_id, permission_id)
            SELECT $1, id FROM permissions WHERE code = ANY($2::text[])
            ON CONFLICT (role_id, permission_id) DO NOTHING;`,
@@ -351,6 +341,8 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
   } catch (err) {
     console.warn('[ENTERPRISE_AUTH_SCHEMA_WARN]', err);
     return false;
+  } finally {
+    client.release();
   }
 }
 

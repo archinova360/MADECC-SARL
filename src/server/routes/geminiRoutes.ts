@@ -1,5 +1,5 @@
 import express from 'express';
-import { getGeminiApiKey, getGeminiClient, normalizeGeminiError, generateGeminiContentWithRetry, retryWithFallback } from '../geminiService.js';
+import { getGeminiApiKey, getGeminiClient, normalizeGeminiError, generateGeminiContentWithRetry, retryWithFallback } from '../geminiService.ts';
 import { requireAdmin } from '../../middleware/auth.ts';
 import { Type } from '@google/genai';
 

@@ -5,28 +5,28 @@ import {
   customBroadcastDeliveryLogs,
   socialPublishingJobs,
   socialMediaPosts
-} from '../../db/schema.js';
-import {
+} from '../../db/schema.ts';
+import type {
   BroadcastRequest,
   BroadcastExecutionResult,
   SocialPublishResult,
   SocialPlatform,
   PlatformMediaPlan
-} from './types.js';
-import { resolveMediaAssets } from './mediaResolver.js';
-import { createPlatformMediaPlan } from './mediaValidator.js';
-import { decryptToken } from '../socialOAuth.js';
-import { getValidConnectionToken, markConnectionRequiresReauthorization } from './tokenManager.js';
+} from './types.ts';
+import { resolveMediaAssets } from './mediaResolver.ts';
+import { createPlatformMediaPlan } from './mediaValidator.ts';
+import { decryptToken } from '../socialOAuth.ts';
+import { getValidConnectionToken, markConnectionRequiresReauthorization } from './tokenManager.ts';
 
 // Platform Publishers
-import { publishToFacebook } from './platforms/facebookPublisher.js';
-import { publishToInstagram } from './platforms/instagramPublisher.js';
-import { publishToYouTube } from './platforms/youtubePublisher.js';
-import { publishToWhatsApp } from './platforms/whatsappPublisher.js';
-import { publishToTikTok } from './platforms/tiktokPublisher.js';
-import { publishToLinkedIn } from './platforms/linkedinPublisher.js';
-import { publishToTwitter } from './platforms/twitterPublisher.js';
-import { publishToCustomWebhook } from './platforms/customWebhookPublisher.js';
+import { publishToFacebook } from './platforms/facebookPublisher.ts';
+import { publishToInstagram } from './platforms/instagramPublisher.ts';
+import { publishToYouTube } from './platforms/youtubePublisher.ts';
+import { publishToWhatsApp } from './platforms/whatsappPublisher.ts';
+import { publishToTikTok } from './platforms/tiktokPublisher.ts';
+import { publishToLinkedIn } from './platforms/linkedinPublisher.ts';
+import { publishToTwitter } from './platforms/twitterPublisher.ts';
+import { publishToCustomWebhook } from './platforms/customWebhookPublisher.ts';
 
 export async function executeCentralBroadcast(
   req: BroadcastRequest

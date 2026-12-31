@@ -1,5 +1,5 @@
-import { getCloudinaryCredentials } from './storageService.js';
-import { getGeminiApiKey } from './geminiService.js';
+import { getCloudinaryCredentials } from './storageService.ts';
+import { getGeminiApiKey } from './geminiService.ts';
 
 export function validateEnvironmentVariables() {
   const required = ['DATABASE_URL'];

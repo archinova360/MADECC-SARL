@@ -1,4 +1,4 @@
-import { Express, Request, Response } from 'express';
+import type { Express, Request, Response } from 'express';
 import crypto from 'crypto';
 import { eq, desc, inArray, or } from 'drizzle-orm';
 import {
@@ -7,12 +7,12 @@ import {
   customBroadcastDeliveryLogs,
   socialPublishingJobs,
   socialMediaPosts
-} from '../db/schema.js';
-import { executeCentralBroadcast } from './social/publisher.js';
-import { verifyRemotePublishJob } from './social/verificationService.js';
-import { resolveMediaAssets } from './social/mediaResolver.js';
-import { createPlatformMediaPlan } from './social/mediaValidator.js';
-import { SocialTokenManager } from './social/tokenManager.js';
+} from '../db/schema.ts';
+import { executeCentralBroadcast } from './social/publisher.ts';
+import { verifyRemotePublishJob } from './social/verificationService.ts';
+import { resolveMediaAssets } from './social/mediaResolver.ts';
+import { createPlatformMediaPlan } from './social/mediaValidator.ts';
+import { SocialTokenManager } from './social/tokenManager.ts';
 
 // ==========================================
 // AES-256-GCM SECURE TOKEN ENCRYPTION MODULE

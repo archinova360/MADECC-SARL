@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -6,7 +6,7 @@ import path from 'path';
 import multer from 'multer';
 import { pool, getOrInitPool } from '../../db/index.ts';
 import { ensureProDocStudioTables } from '../../db/ensureProDocStudioTables.ts';
-import { requireAuth, requireStaffOrAdmin, requireAdmin, AuthRequest } from '../../middleware/auth.ts';
+import { requireAuth, requireStaffOrAdmin, requireAdmin, type AuthRequest } from '../../middleware/auth.ts';
 import { logAudit } from '../../lib/audit.ts';
 import { getCloudinary, getSupabaseCredentials, getWritableUploadDir, isServerlessRuntime } from '../storageService.ts';
 import { sendEmail, buildBrandedHtmlTemplate } from '../mailService.ts';

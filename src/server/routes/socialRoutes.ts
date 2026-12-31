@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import { db } from '../../db/index.ts';
 import {
   socialMediaChannels,
@@ -8,7 +8,7 @@ import {
   customBroadcastDeliveryLogs
 } from '../../db/schema.ts';
 import { eq, desc, sql } from 'drizzle-orm';
-import { setupSocialOAuthRoutes, executePublishBroadcast, encryptToken, decryptToken, validateWebhookUrl } from '../socialOAuth.js';
+import { setupSocialOAuthRoutes, executePublishBroadcast, encryptToken, decryptToken, validateWebhookUrl } from '../socialOAuth.ts';
 import { logAudit } from '../../lib/audit.ts';
 
 export function setupSocialRoutes(app: express.Express) {

@@ -1,4 +1,4 @@
-import { HeroSectionConfig, PageSection, SeoConfig } from '../types.ts';
+import type { HeroSectionConfig, PageSection, SeoConfig } from '../types.ts';
 import { resolveSafePublicOrigin } from './corsOrigins.ts';
 
 export interface DefaultPageSeedSpec {

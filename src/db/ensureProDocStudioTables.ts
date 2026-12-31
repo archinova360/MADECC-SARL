@@ -1,5 +1,5 @@
 import { pool, getOrInitPool } from './index.ts';
-import { getSeedTemplates, VerifiedCompanyProfile } from './proDocumentTemplatesSeed.ts';
+import { getSeedTemplates, type VerifiedCompanyProfile } from './proDocumentTemplatesSeed.ts';
 
 let proDocTablesInitialized = false;
 let initPromise: Promise<void> | null = null;

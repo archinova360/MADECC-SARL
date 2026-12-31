@@ -28,7 +28,7 @@ import {
   corporateEnquiries,
 } from '../../db/schema.ts';
 import {
-  AuthRequest,
+  type AuthRequest,
   requireAuth,
   requireCorporateRoles,
   resolveEffectiveCorporateRole,

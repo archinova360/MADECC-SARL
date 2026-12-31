@@ -1,0 +1,100 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { getApp } from './app.ts';
+
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
+
+const ALLOWED_DISCOVERY_PATHS = new Set([
+  '/sitemap.xml',
+  '/robots.txt',
+  '/llms.txt',
+  '/ads.txt',
+  '/ai-catalog.json',
+]);
+
+let cachedApp: any;
+let appPromise: Promise<any> | null = null;
+
+async function getCachedApp() {
+  if (cachedApp) return cachedApp;
+  if (!appPromise) {
+    appPromise = (async () => {
+      process.env.VERCEL = process.env.VERCEL || '1';
+      const app = await getApp();
+      cachedApp = app;
+      return app;
+    })().catch((err) => {
+      appPromise = null;
+      throw err;
+    });
+  }
+  return appPromise;
+}
+
+export default async function handler(req: IncomingMessage & { url?: string }, res: ServerResponse) {
+  process.env.VERCEL = process.env.VERCEL || '1';
+
+  if (req && typeof req.url === 'string') {
+    try {
+      const parsed = new URL(req.url, 'https://madeccgroup.online');
+      const rewrittenPath = parsed.searchParams.get('__path');
+      if (rewrittenPath && ALLOWED_DISCOVERY_PATHS.has(rewrittenPath)) {
+        req.url = rewrittenPath;
+      }
+    } catch {
+      // Keep original req.url if URL parsing fails
+    }
+  }
+
+  try {
+    const app = await getCachedApp();
+    await new Promise<void>((resolve, reject) => {
+      const done = () => {
+        res.off('finish', done);
+        res.off('close', done);
+        res.off('error', onError);
+        resolve();
+      };
+      const onError = (err: unknown) => {
+        res.off('finish', done);
+        res.off('close', done);
+        res.off('error', onError);
+        reject(err);
+      };
+
+      if (res.writableEnded || res.destroyed) {
+        resolve();
+        return;
+      }
+
+      res.once('finish', done);
+      res.once('close', done);
+      res.once('error', onError);
+
+      try {
+        app(req, res, (err: any) => {
+          if (err) onError(err);
+          else if (res.writableEnded || res.headersSent) done();
+        });
+      } catch (err) {
+        onError(err);
+      }
+    });
+  } catch (err: any) {
+    console.error('[VERCEL_FUNCTION_FATAL_ERROR]', err);
+    if (!res.headersSent && !res.writableEnded) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          success: false,
+          error: 'SERVERLESS_FUNCTION_ERROR',
+          message: err?.message || 'Internal Server Error',
+        })
+      );
+    }
+  }
+}

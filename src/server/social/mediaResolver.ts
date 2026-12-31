@@ -1,4 +1,4 @@
-import { MediaAsset } from './types.js';
+import type { MediaAsset } from './types.ts';
 
 export function parseYouTubeVideoId(url: string): string | null {
   if (!url) return null;

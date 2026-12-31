@@ -1,4 +1,4 @@
-import { Request, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import { db, pool, getOrInitPool } from '../db/index.ts';
 import { users, reviewerCredentials, authSessions } from '../db/schema.ts';
 import { eq, and, sql } from 'drizzle-orm';

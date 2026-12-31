@@ -41,12 +41,35 @@ interface AuthStatusInfo {
   databaseConfigured: boolean;
   claimingOpen: boolean;
   bootstrapConfigured: boolean;
+  smtpConfigured?: boolean;
   domain?: {
     domain: string;
     siteName: string;
     tagline?: string;
     logoUrl?: string;
   };
+}
+
+async function readAuthError(res: Response, fallback: string): Promise<string> {
+  try {
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await res.json();
+      if (data?.error && typeof data.error === 'string') return data.error;
+      if (data?.message && typeof data.message === 'string') return data.message;
+    } else {
+      await res.text().catch(() => '');
+    }
+  } catch {
+    // Fall through to status-aware fallback
+  }
+  if (res.status === 502 || res.status === 504) {
+    return `${fallback} (Server timed out — HTTP ${res.status}. Please verify SMTP settings and retry.)`;
+  }
+  if (res.status === 404) {
+    return `${fallback} (Endpoint not found — HTTP 404. Redeploy the latest build.)`;
+  }
+  return res.ok ? fallback : `${fallback} (HTTP ${res.status}).`;
 }
 
 function getQueryToken(): string {
@@ -187,9 +210,13 @@ export default function EnterpriseLoginAndClaim({
           bootstrapToken: bootstrapToken.trim(),
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.clone().json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setErrorMsg(data?.error || 'Unable to send verification code.');
+        setErrorMsg(
+          data?.error ||
+            data?.message ||
+            (await readAuthError(res, 'Unable to send verification code.'))
+        );
         return;
       }
       setClaimToken(data.claimToken || '');
@@ -442,6 +469,28 @@ export default function EnterpriseLoginAndClaim({
                   <p className="text-amber-200/90 mt-1">
                     Neon PostgreSQL (<code>DATABASE_URL</code>) is not configured here, so sign-in and account claiming cannot run until connected in production or environment settings.
                   </p>
+                </div>
+              </div>
+            )}
+
+            {mode === 'claim-admin' && !loadingStatus && statusInfo?.databaseConfigured && statusInfo.claimingOpen && (!statusInfo.bootstrapConfigured || statusInfo.smtpConfigured === false) && (
+              <div
+                role="status"
+                className="p-4 rounded-xl bg-amber-950/50 border border-amber-500/40 text-amber-100 flex items-start gap-3 text-sm"
+              >
+                <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold">Setup Required Before Sending Verification Code</p>
+                  {!statusInfo.bootstrapConfigured && (
+                    <p className="text-amber-200/90">
+                      Set <code>SUPER_ADMIN_BOOTSTRAP_TOKEN</code> (at least 16 characters) in your hosting environment variables.
+                    </p>
+                  )}
+                  {statusInfo.smtpConfigured === false && (
+                    <p className="text-amber-200/90">
+                      Email delivery (SMTP) is not configured yet. Add <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, and <code>SMTP_PASS</code> (use a Gmail App Password for Gmail) in your hosting environment variables.
+                    </p>
+                  )}
                 </div>
               </div>
             )}

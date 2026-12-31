@@ -155,14 +155,25 @@ export async function resolveSmtpSettings(): Promise<ResolvedSmtpSettings> {
 }
 
 function createTransportFromConfig(cfg: ResolvedSmtpSettings): nodemailer.Transporter {
+  const isServerless = Boolean(
+    process.env.NETLIFY === 'true' ||
+      process.env.NETLIFY === '1' ||
+      process.env.VERCEL === '1' ||
+      process.env.VERCEL === 'true' ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME
+  );
+  const connectionTimeout = isServerless ? 5000 : 10000;
+  const greetingTimeout = isServerless ? 4500 : 8000;
+  const socketTimeout = isServerless ? 6000 : 12000;
+
   const isGmail = cfg.host.toLowerCase().includes('gmail') || cfg.user.toLowerCase().endsWith('@gmail.com');
   if (isGmail && cfg.port === 465) {
     return nodemailer.createTransport({
       service: 'gmail',
       auth: { user: cfg.user, pass: cfg.pass },
-      connectionTimeout: 12000,
-      greetingTimeout: 10000,
-      socketTimeout: 15000,
+      connectionTimeout,
+      greetingTimeout,
+      socketTimeout,
     });
   }
   return nodemailer.createTransport({
@@ -171,9 +182,9 @@ function createTransportFromConfig(cfg: ResolvedSmtpSettings): nodemailer.Transp
     secure: cfg.encryption === 'ssl',
     requireTLS: cfg.encryption === 'starttls',
     auth: { user: cfg.user, pass: cfg.pass },
-    connectionTimeout: 12000,
-    greetingTimeout: 10000,
-    socketTimeout: 15000,
+    connectionTimeout,
+    greetingTimeout,
+    socketTimeout,
   });
 }
 

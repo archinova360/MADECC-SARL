@@ -1,5 +1,5 @@
-import { SocialPublishResult, PlatformMediaPlan } from '../types.js';
-import { validateWebhookUrl } from '../mediaResolver.js';
+import type { SocialPublishResult, PlatformMediaPlan } from '../types.ts';
+import { validateWebhookUrl } from '../mediaResolver.ts';
 
 interface WebhookPublishContext {
   outletId?: number;

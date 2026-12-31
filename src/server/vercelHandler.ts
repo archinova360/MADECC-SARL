@@ -43,6 +43,17 @@ export default async function handler(req: IncomingMessage & { url?: string }, r
       const rewrittenPath = parsed.searchParams.get('__path');
       if (rewrittenPath && ALLOWED_DISCOVERY_PATHS.has(rewrittenPath)) {
         req.url = rewrittenPath;
+      } else if (parsed.pathname === '/api' || parsed.pathname === '/api/') {
+        const hdr = req.headers || {};
+        const candidate = [
+          hdr['x-vercel-original-path'],
+          hdr['x-forwarded-uri'],
+          hdr['x-invoke-path'],
+          hdr['x-original-url'],
+        ].find((v) => typeof v === 'string' && v.startsWith('/api/') && v.length > 5) as string | undefined;
+        if (candidate) {
+          req.url = candidate;
+        }
       }
     } catch {
       // Keep original req.url if URL parsing fails

@@ -63,11 +63,17 @@ async function readAuthError(res: Response, fallback: string): Promise<string> {
   } catch {
     // Fall through to status-aware fallback
   }
+  if (res.status === 405) {
+    return `${fallback} (HTTP 405 — This host routed /api to a static page instead of the backend serverless function. Redeploy the latest Vercel/Netlify build and confirm /api/enterprise-auth/status returns JSON.)`;
+  }
   if (res.status === 502 || res.status === 504) {
-    return `${fallback} (Server timed out — HTTP ${res.status}. Please verify SMTP settings and retry.)`;
+    return `${fallback} (Server timed out — HTTP ${res.status}. Please verify database/SMTP settings and retry.)`;
   }
   if (res.status === 404) {
     return `${fallback} (Endpoint not found — HTTP 404. Redeploy the latest build.)`;
+  }
+  if (res.status === 503) {
+    return `${fallback} (Service unavailable — HTTP 503. Verify Neon PostgreSQL and environment variables.)`;
   }
   return res.ok ? fallback : `${fallback} (HTTP ${res.status}).`;
 }
@@ -110,18 +116,43 @@ export default function EnterpriseLoginAndClaim({
     setUrlToken(getQueryToken());
   }, [mode]);
 
+  const [apiUnreachableMsg, setApiUnreachableMsg] = useState('');
+
   useEffect(() => {
     let active = true;
     setLoadingStatus(true);
+    setApiUnreachableMsg('');
     fetch('/api/enterprise-auth/status', {
       credentials: 'include',
       headers: { Accept: 'application/json' },
     })
-      .then((r) => (r.ok ? r.json() : null))
+      .then(async (r) => {
+        const ct = r.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) {
+          if (active) {
+            setApiUnreachableMsg(
+              `Backend API returned non-JSON response (HTTP ${r.status}). Confirm this deployment routes /api/* to the serverless backend function, not static index.html.`
+            );
+          }
+          return null;
+        }
+        const data = await r.json().catch(() => null);
+        if (!r.ok && active) {
+          setApiUnreachableMsg(
+            data?.error || data?.message || `Backend API status check failed (HTTP ${r.status}).`
+          );
+          return null;
+        }
+        return data;
+      })
       .then((data) => {
         if (active && data?.success) setStatusInfo(data);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (active) {
+          setApiUnreachableMsg('Unable to reach the authentication API (/api/enterprise-auth/status).');
+        }
+      })
       .finally(() => {
         if (active) setLoadingStatus(false);
       });
@@ -168,8 +199,12 @@ export default function EnterpriseLoginAndClaim({
         },
         body: JSON.stringify({ email: email.trim(), password }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
+      if (!res.ok) {
+        setErrorMsg(await readAuthError(res, 'Could not sign in.'));
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.success) {
         setErrorMsg(data?.error || 'Could not sign in. Please check your email and password.');
         return;
       }
@@ -210,13 +245,13 @@ export default function EnterpriseLoginAndClaim({
           bootstrapToken: bootstrapToken.trim(),
         }),
       });
-      const data = await res.clone().json().catch(() => null);
-      if (!res.ok || !data?.success) {
-        setErrorMsg(
-          data?.error ||
-            data?.message ||
-            (await readAuthError(res, 'Unable to send verification code.'))
-        );
+      if (!res.ok) {
+        setErrorMsg(await readAuthError(res, 'Unable to send verification code.'));
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.success) {
+        setErrorMsg(data?.error || data?.message || 'Unable to send verification code.');
         return;
       }
       setClaimToken(data.claimToken || '');
@@ -255,8 +290,12 @@ export default function EnterpriseLoginAndClaim({
           password,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
+      if (!res.ok) {
+        setErrorMsg(await readAuthError(res, 'Failed to complete Super Admin claiming.'));
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.success) {
         setErrorMsg(data?.error || 'Failed to complete Super Admin claiming.');
         return;
       }
@@ -291,8 +330,12 @@ export default function EnterpriseLoginAndClaim({
           redirectUri: window.location.origin,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
+      if (!res.ok) {
+        setErrorMsg(await readAuthError(res, 'Unable to send password reset email.'));
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.success) {
         setErrorMsg(data?.error || 'Unable to send password reset email.');
         return;
       }
@@ -323,8 +366,12 @@ export default function EnterpriseLoginAndClaim({
         },
         body: JSON.stringify({ token: urlToken, password }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
+      if (!res.ok) {
+        setErrorMsg(await readAuthError(res, 'Could not reset password.'));
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.success) {
         setErrorMsg(data?.error || 'Could not reset password.');
         return;
       }
@@ -357,8 +404,12 @@ export default function EnterpriseLoginAndClaim({
         },
         body: JSON.stringify({ token: urlToken, password }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
+      if (!res.ok) {
+        setErrorMsg(await readAuthError(res, 'Unable to activate staff account.'));
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.success) {
         setErrorMsg(data?.error || 'Unable to activate staff account.');
         return;
       }
@@ -458,6 +509,19 @@ export default function EnterpriseLoginAndClaim({
           </div>
 
           <div className="p-6 sm:p-8 space-y-6">
+            {apiUnreachableMsg && (
+              <div
+                role="alert"
+                className="p-4 rounded-xl bg-amber-950/60 border border-amber-500/50 text-amber-100 flex items-start gap-3 text-sm"
+              >
+                <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Backend API Connection Issue</p>
+                  <p className="text-amber-200/90 mt-1">{apiUnreachableMsg}</p>
+                </div>
+              </div>
+            )}
+
             {dbMissing && (
               <div
                 role="alert"

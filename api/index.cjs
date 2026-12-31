@@ -24674,94 +24674,114 @@ Portal: ${origin}/claim-admin`,
     }
   });
   app.post("/api/enterprise-auth/login", async (req, res) => {
-    const ip = getClientIp(req);
-    const email = String(req.body?.email || "").toLowerCase().trim();
-    const password = String(req.body?.password || "");
-    const host = getRequestHostname(req.headers);
-    if (!checkRateLimit(`login:${ip}:${email}`, 10, 15 * 60 * 1e3)) {
-      return res.status(429).json({ success: false, error: "Too many login attempts. Please wait 15 minutes and try again." });
-    }
-    const activePool = pool || getOrInitPool();
-    if (!activePool) {
-      return res.status(503).json({ success: false, error: "Authentication database (Neon PostgreSQL) is not connected." });
-    }
-    if (!email || !password) {
-      return res.status(400).json({ success: false, error: "Email and password are required." });
-    }
-    await ensureEnterpriseAuthTables();
-    const rowRes = await activePool.query(
-      `SELECT u.id, u.uid, u.email, u.name, u.role, u.admin_role,
-              c.password_hash, c.status AS cred_status, c.failed_attempts, c.locked_until, c.must_change_password
-       FROM users u
-       INNER JOIN user_credentials c ON c.user_id = u.id
-       WHERE LOWER(u.email) = $1
-       LIMIT 1;`,
-      [email]
-    );
-    const rec = rowRes.rows[0];
-    if (!rec) {
-      await recordLoginAudit({ email, action: "LOGIN", status: "FAILED", domain: host, ipAddress: ip, userAgent: req.headers["user-agent"], details: "No Neon credential record found." });
-      return res.status(401).json({ success: false, error: "Invalid email address or password." });
-    }
-    if (rec.cred_status !== "ACTIVE") {
-      await recordLoginAudit({ userId: rec.id, email, action: "LOGIN", status: "BLOCKED", domain: host, ipAddress: ip, details: `Account status is ${rec.cred_status}.` });
-      return res.status(403).json({
+    try {
+      const ip = getClientIp(req);
+      const email = String(req.body?.email || "").toLowerCase().trim();
+      const password = String(req.body?.password || "");
+      const host = getRequestHostname(req.headers);
+      if (!checkRateLimit(`login:${ip}:${email}`, 10, 15 * 60 * 1e3)) {
+        return res.status(429).json({ success: false, error: "Too many login attempts. Please wait 15 minutes and try again." });
+      }
+      const activePool = pool || getOrInitPool();
+      if (!activePool) {
+        return res.status(503).json({ success: false, error: "Authentication database (Neon PostgreSQL) is not connected." });
+      }
+      if (!email || !password) {
+        return res.status(400).json({ success: false, error: "Email and password are required." });
+      }
+      const tablesReady = await ensureEnterpriseAuthTables();
+      if (!tablesReady) {
+        return res.status(503).json({
+          success: false,
+          code: "AUTH_SCHEMA_UNAVAILABLE",
+          error: "Could not verify the authentication tables in Neon PostgreSQL. Confirm DATABASE_URL points to a writable database and retry."
+        });
+      }
+      const rowRes = await activePool.query(
+        `SELECT u.id, u.uid, u.email, u.name, u.role, u.admin_role,
+                c.password_hash, c.status AS cred_status, c.failed_attempts, c.locked_until, c.must_change_password
+         FROM users u
+         INNER JOIN user_credentials c ON c.user_id = u.id
+         WHERE LOWER(u.email) = $1
+         LIMIT 1;`,
+        [email]
+      );
+      const rec = rowRes.rows[0];
+      if (!rec) {
+        await recordLoginAudit({ email, action: "LOGIN", status: "FAILED", domain: host, ipAddress: ip, userAgent: req.headers["user-agent"], details: "No Neon credential record found." });
+        return res.status(401).json({ success: false, error: "Invalid email address or password." });
+      }
+      if (rec.cred_status !== "ACTIVE") {
+        await recordLoginAudit({ userId: rec.id, email, action: "LOGIN", status: "BLOCKED", domain: host, ipAddress: ip, details: `Account status is ${rec.cred_status}.` });
+        return res.status(403).json({
+          success: false,
+          error: rec.cred_status === "PENDING_INVITE" ? "Your account has not been activated yet. Check your invitation email to set your password." : "Your account is suspended or deactivated. Contact the administrator."
+        });
+      }
+      if (rec.locked_until && new Date(rec.locked_until).getTime() > Date.now()) {
+        await recordLoginAudit({ userId: rec.id, email, action: "LOGIN", status: "BLOCKED", domain: host, ipAddress: ip, details: "Account temporarily locked due to repeated failures." });
+        return res.status(423).json({ success: false, error: "Account is temporarily locked after repeated failed attempts. Try again in 15 minutes or reset your password." });
+      }
+      const ok = verifyPasswordArgon2id(password, rec.password_hash);
+      if (!ok) {
+        const nextFails = Number(rec.failed_attempts || 0) + 1;
+        const lockUntil = nextFails >= 5 ? new Date(Date.now() + 15 * 60 * 1e3) : null;
+        await activePool.query(
+          `UPDATE user_credentials SET failed_attempts = $1, locked_until = $2, updated_at = NOW() WHERE user_id = $3;`,
+          [nextFails, lockUntil, rec.id]
+        );
+        await recordLoginAudit({ userId: rec.id, email, action: "LOGIN", status: "FAILED", domain: host, ipAddress: ip, userAgent: req.headers["user-agent"], details: `Invalid password (attempt ${nextFails}).` });
+        return res.status(401).json({ success: false, error: "Invalid email address or password." });
+      }
+      await activePool.query(
+        `UPDATE user_credentials SET failed_attempts = 0, locked_until = NULL, last_login_at = NOW(), updated_at = NOW() WHERE user_id = $1;`,
+        [rec.id]
+      );
+      const access = await resolveUserRolesAndPermissions(Number(rec.id), rec.role, rec.admin_role);
+      const sess = await createDatabaseSession(String(rec.uid), String(rec.email), String(rec.role));
+      res.cookie("madecc_auth_session", sess.sessionToken, cookieOpts(req, 7 * 24 * 60 * 60 * 1e3));
+      await recordLoginAudit({
+        userId: Number(rec.id),
+        email,
+        action: "LOGIN",
+        status: "SUCCESS",
+        domain: host,
+        ipAddress: ip,
+        userAgent: req.headers["user-agent"],
+        details: `Authenticated via Neon Argon2id; redirected to ${access.primaryPortalPath}.`
+      });
+      return res.json({
+        success: true,
+        sessionToken: sess.sessionToken,
+        mustChangePassword: Boolean(rec.must_change_password),
+        user: {
+          id: Number(rec.id),
+          uid: String(rec.uid),
+          email: String(rec.email),
+          name: String(rec.name),
+          role: String(rec.role),
+          adminRole: rec.admin_role || null
+        },
+        access,
+        redirectPath: access.primaryPortalPath
+      });
+    } catch (err) {
+      console.error("[ENTERPRISE_LOGIN_ERROR]", err?.code || "", err?.message || err);
+      return res.status(500).json({
         success: false,
-        error: rec.cred_status === "PENDING_INVITE" ? "Your account has not been activated yet. Check your invitation email to set your password." : "Your account is suspended or deactivated. Contact the administrator."
+        code: "LOGIN_ERROR",
+        error: "Unable to sign in right now due to a server or database error. Please retry shortly."
       });
     }
-    if (rec.locked_until && new Date(rec.locked_until).getTime() > Date.now()) {
-      await recordLoginAudit({ userId: rec.id, email, action: "LOGIN", status: "BLOCKED", domain: host, ipAddress: ip, details: "Account temporarily locked due to repeated failures." });
-      return res.status(423).json({ success: false, error: "Account is temporarily locked after repeated failed attempts. Try again in 15 minutes or reset your password." });
-    }
-    const ok = verifyPasswordArgon2id(password, rec.password_hash);
-    if (!ok) {
-      const nextFails = Number(rec.failed_attempts || 0) + 1;
-      const lockUntil = nextFails >= 5 ? new Date(Date.now() + 15 * 60 * 1e3) : null;
-      await activePool.query(
-        `UPDATE user_credentials SET failed_attempts = $1, locked_until = $2, updated_at = NOW() WHERE user_id = $3;`,
-        [nextFails, lockUntil, rec.id]
-      );
-      await recordLoginAudit({ userId: rec.id, email, action: "LOGIN", status: "FAILED", domain: host, ipAddress: ip, userAgent: req.headers["user-agent"], details: `Invalid password (attempt ${nextFails}).` });
-      return res.status(401).json({ success: false, error: "Invalid email address or password." });
-    }
-    await activePool.query(
-      `UPDATE user_credentials SET failed_attempts = 0, locked_until = NULL, last_login_at = NOW(), updated_at = NOW() WHERE user_id = $1;`,
-      [rec.id]
-    );
-    const access = await resolveUserRolesAndPermissions(Number(rec.id), rec.role, rec.admin_role);
-    const sess = await createDatabaseSession(String(rec.uid), String(rec.email), String(rec.role));
-    res.cookie("madecc_auth_session", sess.sessionToken, cookieOpts(req, 7 * 24 * 60 * 60 * 1e3));
-    await recordLoginAudit({
-      userId: Number(rec.id),
-      email,
-      action: "LOGIN",
-      status: "SUCCESS",
-      domain: host,
-      ipAddress: ip,
-      userAgent: req.headers["user-agent"],
-      details: `Authenticated via Neon Argon2id; redirected to ${access.primaryPortalPath}.`
-    });
-    return res.json({
-      success: true,
-      sessionToken: sess.sessionToken,
-      mustChangePassword: Boolean(rec.must_change_password),
-      user: {
-        id: Number(rec.id),
-        uid: String(rec.uid),
-        email: String(rec.email),
-        name: String(rec.name),
-        role: String(rec.role),
-        adminRole: rec.admin_role || null
-      },
-      access,
-      redirectPath: access.primaryPortalPath
-    });
   });
   app.post("/api/enterprise-auth/logout", async (req, res) => {
-    const token = extractSessionToken(req);
-    if (token) {
-      await revokeDatabaseSession(token);
+    try {
+      const token = extractSessionToken(req);
+      if (token) {
+        await revokeDatabaseSession(token);
+      }
+    } catch (err) {
+      console.warn("[ENTERPRISE_LOGOUT_WARN]", err?.message || err);
     }
     res.clearCookie("madecc_auth_session", cookieOpts(req));
     return res.json({ success: true, message: "Signed out safely." });
@@ -24782,111 +24802,137 @@ Portal: ${origin}/claim-admin`,
     });
   });
   app.post("/api/enterprise-auth/password/forgot", async (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`forgot:${ip}`, 5, 15 * 60 * 1e3)) {
-      return res.status(429).json({ success: false, error: "Too many requests. Please wait 15 minutes." });
-    }
-    const email = String(req.body?.email || "").toLowerCase().trim();
-    const host = getRequestHostname(req.headers);
-    const origin = getRequestOrigin(req);
-    const safeRedirect = await validateRedirectUri(req.body?.redirectUri, origin) || origin;
-    const genericMsg = "If an active account matches that email address, a password reset link has been sent.";
-    const activePool = pool || getOrInitPool();
-    if (!activePool || !email) {
-      return res.json({ success: true, message: genericMsg });
-    }
-    await ensureEnterpriseAuthTables();
-    const userRes = await activePool.query(
-      `SELECT u.id, u.email, u.name FROM users u INNER JOIN user_credentials c ON c.user_id = u.id WHERE LOWER(u.email) = $1 LIMIT 1;`,
-      [email]
-    );
-    const user = userRes.rows[0];
-    if (!user) {
-      await recordLoginAudit({ email, action: "PASSWORD_RESET_REQUEST", status: "INFO", domain: host, ipAddress: ip, details: "Requested for non-existent email (anti-enumeration)." });
-      return res.json({ success: true, message: genericMsg });
-    }
-    const rawToken = generateSecureToken(32);
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1e3);
-    await activePool.query(
-      `INSERT INTO password_reset_tokens (user_id, email, token_hash, requested_domain, redirect_uri, expires_at, ip_address)
-       VALUES ($1, $2, $3, $4, $5, $6, $7);`,
-      [user.id, email, hashTokenSha256(rawToken), host, safeRedirect, expiresAt, ip]
-    );
-    const resetLink = `${new URL(safeRedirect).origin}/reset-password?token=${encodeURIComponent(rawToken)}`;
-    const domainCtx = await resolveDomainContextFromHost(host);
-    const sent = await sendEmail(
-      email,
-      `${domainCtx.siteName} \u2014 Reset Your Password`,
-      `Hello ${user.name},
+    try {
+      const ip = getClientIp(req);
+      if (!checkRateLimit(`forgot:${ip}`, 5, 15 * 60 * 1e3)) {
+        return res.status(429).json({ success: false, error: "Too many requests. Please wait 15 minutes." });
+      }
+      const email = String(req.body?.email || "").toLowerCase().trim();
+      const host = getRequestHostname(req.headers);
+      const origin = getRequestOrigin(req);
+      const safeRedirect = await validateRedirectUri(req.body?.redirectUri, origin) || origin;
+      const genericMsg = "If an active account matches that email address, a password reset link has been sent.";
+      const activePool = pool || getOrInitPool();
+      if (!activePool || !email) {
+        return res.json({ success: true, message: genericMsg });
+      }
+      const tablesReady = await ensureEnterpriseAuthTables();
+      if (!tablesReady) {
+        return res.status(503).json({
+          success: false,
+          code: "AUTH_SCHEMA_UNAVAILABLE",
+          error: "Could not verify the authentication tables in Neon PostgreSQL. Confirm DATABASE_URL points to a writable database and retry."
+        });
+      }
+      const userRes = await activePool.query(
+        `SELECT u.id, u.email, u.name FROM users u INNER JOIN user_credentials c ON c.user_id = u.id WHERE LOWER(u.email) = $1 LIMIT 1;`,
+        [email]
+      );
+      const user = userRes.rows[0];
+      if (!user) {
+        await recordLoginAudit({ email, action: "PASSWORD_RESET_REQUEST", status: "INFO", domain: host, ipAddress: ip, details: "Requested for non-existent email (anti-enumeration)." });
+        return res.json({ success: true, message: genericMsg });
+      }
+      const rawToken = generateSecureToken(32);
+      const tokenHash = hashTokenSha256(rawToken);
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1e3);
+      await activePool.query(
+        `INSERT INTO password_reset_tokens (user_id, email, token_hash, requested_domain, redirect_uri, expires_at, ip_address)
+         VALUES ($1, $2, $3, $4, $5, $6, $7);`,
+        [user.id, email, tokenHash, host, safeRedirect, expiresAt, ip]
+      );
+      const resetLink = `${new URL(safeRedirect).origin}/reset-password?token=${encodeURIComponent(rawToken)}`;
+      const domainCtx = await resolveDomainContextFromHost(host);
+      const sent = await sendEmail(
+        email,
+        `${domainCtx.siteName} \u2014 Reset Your Password`,
+        `Hello ${user.name},
 
 Use this single-use link to reset your password (expires in 1 hour):
 ${resetLink}
 
 If you did not request this, ignore this email.`,
-      `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:28px;border:1px solid #e2e8f0;border-radius:12px;">
-        <h2 style="margin:0 0 10px;color:#0f172a;">Password Reset Request</h2>
-        <p style="font-size:15px;color:#334155;">Hello <strong>${escapeHtml4(user.name)}</strong>, click the button below to choose a new password for <strong>${escapeHtml4(domainCtx.siteName)}</strong>.</p>
-        <p style="text-align:center;margin:24px 0;"><a href="${escapeHtml4(resetLink)}" style="background:#f59e0b;color:#0f172a;font-weight:700;padding:12px 24px;border-radius:8px;text-decoration:none;display:inline-block;">Reset Password</a></p>
-        <p style="font-size:12px;color:#64748b;">This single-use link expires in 1 hour.</p>
-      </div>`
-    );
-    await recordLoginAudit({
-      userId: Number(user.id),
-      email,
-      action: "PASSWORD_RESET_REQUEST",
-      status: sent?.ok ? "SUCCESS" : "FAILED",
-      domain: host,
-      ipAddress: ip,
-      details: sent?.ok ? "Reset link dispatched via SMTP." : `SMTP send failed: ${sent?.error || "not configured"}`
-    });
-    if (!sent?.ok) {
-      return res.status(503).json({
+        `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:28px;border:1px solid #e2e8f0;border-radius:12px;">
+          <h2 style="margin:0 0 10px;color:#0f172a;">Password Reset Request</h2>
+          <p style="font-size:15px;color:#334155;">Hello <strong>${escapeHtml4(user.name)}</strong>, click the button below to choose a new password for <strong>${escapeHtml4(domainCtx.siteName)}</strong>.</p>
+          <p style="text-align:center;margin:24px 0;"><a href="${escapeHtml4(resetLink)}" style="background:#f59e0b;color:#0f172a;font-weight:700;padding:12px 24px;border-radius:8px;text-decoration:none;display:inline-block;">Reset Password</a></p>
+          <p style="font-size:12px;color:#64748b;">This single-use link expires in 1 hour.</p>
+        </div>`
+      );
+      await recordLoginAudit({
+        userId: Number(user.id),
+        email,
+        action: "PASSWORD_RESET_REQUEST",
+        status: sent?.ok ? "SUCCESS" : "FAILED",
+        domain: host,
+        ipAddress: ip,
+        details: sent?.ok ? "Reset link dispatched via SMTP." : `SMTP send failed: ${sent?.error || "not configured"}`
+      });
+      if (!sent?.ok) {
+        await activePool.query(`DELETE FROM password_reset_tokens WHERE token_hash = $1;`, [tokenHash]).catch(() => {
+        });
+        return res.status(503).json({
+          success: false,
+          code: sent?.code || "SMTP_SEND_FAILED",
+          error: formatSmtpFailureMessage(sent)
+        });
+      }
+      return res.json({ success: true, message: genericMsg });
+    } catch (err) {
+      console.error("[PASSWORD_FORGOT_ERROR]", err?.code || "", err?.message || err);
+      return res.status(500).json({
         success: false,
-        code: sent?.code || "SMTP_SEND_FAILED",
-        error: formatSmtpFailureMessage(sent)
+        error: "Unable to process password reset request right now. Please try again later."
       });
     }
-    return res.json({ success: true, message: genericMsg });
   });
   app.post("/api/enterprise-auth/password/reset", async (req, res) => {
-    const ip = getClientIp(req);
-    const token = String(req.body?.token || "").trim();
-    const newPassword = String(req.body?.password || "");
-    const host = getRequestHostname(req.headers);
-    const pwCheck = validatePasswordStrength(newPassword);
-    if (!pwCheck.valid) {
-      return res.status(400).json({ success: false, error: pwCheck.errors.join(" ") });
+    try {
+      const ip = getClientIp(req);
+      const token = String(req.body?.token || "").trim();
+      const newPassword = String(req.body?.password || "");
+      const host = getRequestHostname(req.headers);
+      const pwCheck = validatePasswordStrength(newPassword);
+      if (!pwCheck.valid) {
+        return res.status(400).json({ success: false, error: pwCheck.errors.join(" ") });
+      }
+      const activePool = pool || getOrInitPool();
+      if (!activePool || !token) {
+        return res.status(400).json({ success: false, error: "Invalid or missing reset token." });
+      }
+      const tablesReady = await ensureEnterpriseAuthTables();
+      if (!tablesReady) {
+        return res.status(503).json({ success: false, error: "Authentication tables are not ready in Neon PostgreSQL." });
+      }
+      const tokRes = await activePool.query(
+        `SELECT id, user_id, email, expires_at, used_at FROM password_reset_tokens WHERE token_hash = $1 LIMIT 1;`,
+        [hashTokenSha256(token)]
+      );
+      const tok = tokRes.rows[0];
+      if (!tok || tok.used_at || new Date(tok.expires_at).getTime() <= Date.now()) {
+        return res.status(400).json({ success: false, error: "This password reset link is invalid or has expired." });
+      }
+      const newHash = hashPasswordArgon2id(newPassword);
+      await activePool.query(
+        `UPDATE user_credentials SET password_hash = $1, hash_algorithm = 'argon2id', must_change_password = FALSE, password_changed_at = NOW(), failed_attempts = 0, locked_until = NULL, status = 'ACTIVE', updated_at = NOW() WHERE user_id = $2;`,
+        [newHash, tok.user_id]
+      );
+      await activePool.query(`UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1;`, [tok.id]);
+      await revokeDatabaseSession(void 0, String(tok.email));
+      await recordLoginAudit({
+        userId: Number(tok.user_id),
+        email: String(tok.email),
+        action: "PASSWORD_RESET_COMPLETED",
+        status: "SUCCESS",
+        domain: host,
+        ipAddress: ip,
+        details: "Password updated with Argon2id; all prior sessions revoked."
+      });
+      return res.json({ success: true, message: "Password reset successfully. Please sign in with your new password." });
+    } catch (err) {
+      console.error("[PASSWORD_RESET_ERROR]", err?.code || "", err?.message || err);
+      return res.status(500).json({ success: false, error: "Unable to reset password right now. Please try again." });
     }
-    const activePool = pool || getOrInitPool();
-    if (!activePool || !token) {
-      return res.status(400).json({ success: false, error: "Invalid or missing reset token." });
-    }
-    await ensureEnterpriseAuthTables();
-    const tokRes = await activePool.query(
-      `SELECT id, user_id, email, expires_at, used_at FROM password_reset_tokens WHERE token_hash = $1 LIMIT 1;`,
-      [hashTokenSha256(token)]
-    );
-    const tok = tokRes.rows[0];
-    if (!tok || tok.used_at || new Date(tok.expires_at).getTime() <= Date.now()) {
-      return res.status(400).json({ success: false, error: "This password reset link is invalid or has expired." });
-    }
-    const newHash = hashPasswordArgon2id(newPassword);
-    await activePool.query(
-      `UPDATE user_credentials SET password_hash = $1, hash_algorithm = 'argon2id', must_change_password = FALSE, password_changed_at = NOW(), failed_attempts = 0, locked_until = NULL, status = 'ACTIVE', updated_at = NOW() WHERE user_id = $2;`,
-      [newHash, tok.user_id]
-    );
-    await activePool.query(`UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1;`, [tok.id]);
-    await revokeDatabaseSession(void 0, String(tok.email));
-    await recordLoginAudit({
-      userId: Number(tok.user_id),
-      email: String(tok.email),
-      action: "PASSWORD_RESET_COMPLETED",
-      status: "SUCCESS",
-      domain: host,
-      ipAddress: ip,
-      details: "Password updated with Argon2id; all prior sessions revoked."
-    });
-    return res.json({ success: true, message: "Password reset successfully. Please sign in with your new password." });
   });
   app.post("/api/enterprise-auth/password/change", requireNeonAuth, async (req, res) => {
     const user = req.enterpriseUser;
@@ -24911,47 +24957,55 @@ If you did not request this, ignore this email.`,
     return res.json({ success: true, message: "Password updated successfully." });
   });
   app.post("/api/enterprise-auth/invite/accept", async (req, res) => {
-    const token = String(req.body?.token || "").trim();
-    const password = String(req.body?.password || "");
-    const pwCheck = validatePasswordStrength(password);
-    if (!pwCheck.valid) {
-      return res.status(400).json({ success: false, error: pwCheck.errors.join(" ") });
+    try {
+      const token = String(req.body?.token || "").trim();
+      const password = String(req.body?.password || "");
+      const pwCheck = validatePasswordStrength(password);
+      if (!pwCheck.valid) {
+        return res.status(400).json({ success: false, error: pwCheck.errors.join(" ") });
+      }
+      const activePool = pool || getOrInitPool();
+      if (!activePool || !token) {
+        return res.status(400).json({ success: false, error: "Invalid invitation link." });
+      }
+      const tablesReady = await ensureEnterpriseAuthTables();
+      if (!tablesReady) {
+        return res.status(503).json({ success: false, error: "Authentication tables are not ready in Neon PostgreSQL." });
+      }
+      const tokRes = await activePool.query(
+        `SELECT id, user_id, email, expires_at, used_at FROM email_verification_tokens WHERE token_hash = $1 AND purpose = 'STAFF_INVITE' LIMIT 1;`,
+        [hashTokenSha256(token)]
+      );
+      const tok = tokRes.rows[0];
+      if (!tok || tok.used_at || new Date(tok.expires_at).getTime() <= Date.now()) {
+        return res.status(400).json({ success: false, error: "Invitation link is invalid or expired. Ask the Super Admin to resend your invitation." });
+      }
+      const passwordHash = hashPasswordArgon2id(password);
+      await activePool.query(
+        `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, email_verified_at, password_changed_at, status, updated_at)
+         VALUES ($1, $2, $3, 'argon2id', NOW(), NOW(), 'ACTIVE', NOW())
+         ON CONFLICT (user_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, email_verified_at = NOW(), password_changed_at = NOW(), status = 'ACTIVE', updated_at = NOW();`,
+        [tok.user_id, tok.email, passwordHash]
+      );
+      await activePool.query(`UPDATE staff_profiles SET status = 'ACTIVE', updated_at = NOW() WHERE user_id = $1;`, [tok.user_id]);
+      await activePool.query(`UPDATE email_verification_tokens SET used_at = NOW() WHERE id = $1;`, [tok.id]);
+      const userRow = await activePool.query(`SELECT id, uid, email, name, role, admin_role FROM users WHERE id = $1 LIMIT 1;`, [tok.user_id]);
+      const u = userRow.rows[0];
+      const access = await resolveUserRolesAndPermissions(Number(u.id), u.role, u.admin_role);
+      const sess = await createDatabaseSession(String(u.uid), String(u.email), String(u.role));
+      res.cookie("madecc_auth_session", sess.sessionToken, cookieOpts(req, 7 * 24 * 60 * 60 * 1e3));
+      await recordLoginAudit({ userId: Number(u.id), email: String(u.email), action: "STAFF_INVITE_ACCEPTED", status: "SUCCESS", domain: getRequestHostname(req.headers), ipAddress: getClientIp(req), details: `Activated account; assigned portal ${access.primaryPortalPath}.` });
+      return res.json({
+        success: true,
+        sessionToken: sess.sessionToken,
+        user: { id: Number(u.id), uid: String(u.uid), email: String(u.email), name: String(u.name), role: String(u.role), adminRole: u.admin_role || null },
+        access,
+        redirectPath: access.primaryPortalPath
+      });
+    } catch (err) {
+      console.error("[INVITE_ACCEPT_ERROR]", err?.code || "", err?.message || err);
+      return res.status(500).json({ success: false, error: "Unable to activate staff account right now. Please try again." });
     }
-    const activePool = pool || getOrInitPool();
-    if (!activePool || !token) {
-      return res.status(400).json({ success: false, error: "Invalid invitation link." });
-    }
-    await ensureEnterpriseAuthTables();
-    const tokRes = await activePool.query(
-      `SELECT id, user_id, email, expires_at, used_at FROM email_verification_tokens WHERE token_hash = $1 AND purpose = 'STAFF_INVITE' LIMIT 1;`,
-      [hashTokenSha256(token)]
-    );
-    const tok = tokRes.rows[0];
-    if (!tok || tok.used_at || new Date(tok.expires_at).getTime() <= Date.now()) {
-      return res.status(400).json({ success: false, error: "Invitation link is invalid or expired. Ask the Super Admin to resend your invitation." });
-    }
-    const passwordHash = hashPasswordArgon2id(password);
-    await activePool.query(
-      `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, email_verified_at, password_changed_at, status, updated_at)
-       VALUES ($1, $2, $3, 'argon2id', NOW(), NOW(), 'ACTIVE', NOW())
-       ON CONFLICT (user_id) DO UPDATE SET password_hash = EXCLUDED.password_hash, email_verified_at = NOW(), password_changed_at = NOW(), status = 'ACTIVE', updated_at = NOW();`,
-      [tok.user_id, tok.email, passwordHash]
-    );
-    await activePool.query(`UPDATE staff_profiles SET status = 'ACTIVE', updated_at = NOW() WHERE user_id = $1;`, [tok.user_id]);
-    await activePool.query(`UPDATE email_verification_tokens SET used_at = NOW() WHERE id = $1;`, [tok.id]);
-    const userRow = await activePool.query(`SELECT id, uid, email, name, role, admin_role FROM users WHERE id = $1 LIMIT 1;`, [tok.user_id]);
-    const u = userRow.rows[0];
-    const access = await resolveUserRolesAndPermissions(Number(u.id), u.role, u.admin_role);
-    const sess = await createDatabaseSession(String(u.uid), String(u.email), String(u.role));
-    res.cookie("madecc_auth_session", sess.sessionToken, cookieOpts(req, 7 * 24 * 60 * 60 * 1e3));
-    await recordLoginAudit({ userId: Number(u.id), email: String(u.email), action: "STAFF_INVITE_ACCEPTED", status: "SUCCESS", domain: getRequestHostname(req.headers), ipAddress: getClientIp(req), details: `Activated account; assigned portal ${access.primaryPortalPath}.` });
-    return res.json({
-      success: true,
-      sessionToken: sess.sessionToken,
-      user: { id: Number(u.id), uid: String(u.uid), email: String(u.email), name: String(u.name), role: String(u.role), adminRole: u.admin_role || null },
-      access,
-      redirectPath: access.primaryPortalPath
-    });
   });
   app.post("/api/enterprise-auth/cross-domain/issue", requireNeonAuth, async (req, res) => {
     const user = req.enterpriseUser;
@@ -70372,6 +70426,17 @@ async function handler(req, res) {
       const rewrittenPath = parsed.searchParams.get("__path");
       if (rewrittenPath && ALLOWED_DISCOVERY_PATHS.has(rewrittenPath)) {
         req.url = rewrittenPath;
+      } else if (parsed.pathname === "/api" || parsed.pathname === "/api/") {
+        const hdr = req.headers || {};
+        const candidate = [
+          hdr["x-vercel-original-path"],
+          hdr["x-forwarded-uri"],
+          hdr["x-invoke-path"],
+          hdr["x-original-url"]
+        ].find((v) => typeof v === "string" && v.startsWith("/api/") && v.length > 5);
+        if (candidate) {
+          req.url = candidate;
+        }
       }
     } catch {
     }

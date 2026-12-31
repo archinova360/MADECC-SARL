@@ -3,6 +3,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "framework": "vite",
+  "trailingSlash": false,
   "rewrites": [
     {
       "source": "/api/(.*)",
@@ -29,7 +30,7 @@
       "destination": "/api?__path=/ads.txt"
     },
     {
-      "source": "/((?!api/|uploads/|assets/|images/|videos/|screenshots/|\\.well-known/|sitemap\\.xml|robots\\.txt|llms\\.txt|ads\\.txt|ai-catalog\\.json|manifest\\.json|manifest\\.webmanifest|sw\\.js|sw-extra\\.js|workbox-[^/]+\\.js|favicon|pwa-|apple-touch-icon|logo\\.|icon\\.svg|screenshot-|widget-template\\.json).*)",
+      "source": "/((?!api(?:/|$)|uploads(?:/|$)|assets/|images/|videos/|screenshots/|\\.well-known/|sitemap\\.xml|robots\\.txt|llms\\.txt|ads\\.txt|ai-catalog\\.json|manifest\\.json|manifest\\.webmanifest|sw\\.js|sw-extra\\.js|workbox-[^/]+\\.js|favicon|pwa-|apple-touch-icon|logo\\.|icon\\.svg|screenshot-|widget-template\\.json).*)",
       "destination": "/index.html"
     }
   ],

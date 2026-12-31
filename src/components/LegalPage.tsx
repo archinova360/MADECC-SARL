@@ -309,32 +309,164 @@ export default function LegalPage({ type, setCurrentTab }: LegalPageProps) {
             </div>
           ) : (
             <>
-              {/* FALLBACK FOR ADDITIONAL 7 DOCUMENT TYPES WHEN IN DRAFT */}
-              {type !== 'terms' && type !== 'privacy' && type !== 'safety' && (
-                <div className="space-y-6">
-                  <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 space-y-2">
-                    <div className="font-bold flex items-center gap-2 text-amber-300">
-                      <AlertTriangle className="w-4 h-4" />
-                      <span>
-                        {cmsLoaded
-                          ? 'Document Draft Awaiting Administrative Publication'
-                          : 'Loading Governance Document...'}
-                      </span>
-                    </div>
-                    <p>
-                      This governance policy (<strong>/{type}</strong>) is managed in the MADECC GROUP Legal Pages Manager and has not yet been formally published by an authorized administrator. Legal documents should be reviewed by qualified legal counsel before public reliance.
-                    </p>
+              {/* BUILT-IN PLAIN-LANGUAGE FALLBACK FOR COOKIE POLICY */}
+              {type === 'cookies' && (
+                <div className="space-y-6 text-base leading-relaxed">
+                  <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-sm text-amber-200 leading-relaxed">
+                    <strong>Cookie Policy Summary:</strong> This policy explains how {companyName} ({siteUrl}) uses cookies and similar browser storage technologies when you visit our website, read articles, or use our construction calculators.
                   </div>
 
-                  <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 text-xs space-y-2 font-mono text-slate-300">
-                    <div><strong>Enterprise:</strong> {companyName} ({legalFormText})</div>
+                  <section className="space-y-3">
+                    <h2 className="text-lg font-bold text-white">01. What Cookies Are</h2>
+                    <p>
+                      Cookies are small text files stored on your phone, tablet, or computer when you visit a website. They help websites remember your preferences, keep your account sign-in secure, measure site performance, and display relevant advertisements.
+                    </p>
+                  </section>
+
+                  <section className="space-y-3">
+                    <h2 className="text-lg font-bold text-white">02. Types of Cookies We Use</h2>
+                    <ul className="list-disc pl-6 space-y-2 text-slate-200">
+                      <li><strong>Essential &amp; Security Cookies:</strong> Required for core website functions, form submission security, CSRF protection, and authenticated admin or client portal sessions. These cannot be switched off.</li>
+                      <li><strong>Preference Cookies:</strong> Remember your cookie consent choice and display settings so you do not have to re-select them on every visit.</li>
+                      <li><strong>Analytics Cookies (when enabled):</strong> Help us understand which pages and calculators are most helpful so we can improve usability and speed.</li>
+                      <li><strong>Advertising Cookies (Google AdSense):</strong> Third-party vendors, including Google, use cookies to serve ads based on a visitor&apos;s prior visits to this website or other websites. Google&apos;s use of advertising cookies enables it and its partners to serve ads to visitors based on their visits to {siteUrl} and other sites on the Internet.</li>
+                    </ul>
+                  </section>
+
+                  <section className="space-y-3">
+                    <h2 className="text-lg font-bold text-white">03. Managing Your Cookie &amp; Ad Preferences</h2>
+                    <p>
+                      You can manage or opt out of personalized advertising at any time through{' '}
+                      <a href="https://adssettings.google.com/" target="_blank" rel="noopener noreferrer" className="text-amber-400 underline hover:text-amber-300">
+                        Google Ads Settings
+                      </a>{' '}
+                      or{' '}
+                      <a href="https://www.aboutads.info/choices/" target="_blank" rel="noopener noreferrer" className="text-amber-400 underline hover:text-amber-300">
+                        AboutAds.info
+                      </a>
+                      . You can also block or delete cookies in your web browser settings. Disabling essential cookies may prevent login sessions or calculators from functioning properly.
+                    </p>
+                  </section>
+
+                  <section className="space-y-3">
+                    <h2 className="text-lg font-bold text-white">04. Authorized Advertising Verification (ads.txt)</h2>
+                    <p>
+                      {companyName} maintains a public <code>ads.txt</code> file at{' '}
+                      <a href={`${siteUrl}/ads.txt`} className="text-amber-400 underline font-mono text-sm">
+                        {siteUrl}/ads.txt
+                      </a>{' '}
+                      identifying authorized digital advertising sellers (Google publisher ID <code>pub-7227721489757915</code>). Ads are never intentionally placed on private login, admin terminal, or client portal screens.
+                    </p>
+                  </section>
+
+                  <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 text-sm space-y-1.5 text-slate-300">
+                    <div><strong>Operator:</strong> {companyName} ({legalFormText})</div>
                     <div><strong>Founder:</strong> {corporateProfile?.founderName || 'Kasah Rodrick Reboya'}</div>
-                    <div><strong>Location:</strong> {officeAddress}</div>
-                    <div><strong>Taxpayer Identification (NIU):</strong> {niuText}</div>
-                    <div><strong>Compliance Desk:</strong> <a href={`mailto:${primaryEmail}`} className="text-amber-400 underline">{primaryEmail}</a> • {primaryPhone}</div>
+                    <div><strong>Address:</strong> {officeAddress}</div>
+                    <div><strong>Taxpayer ID (NIU):</strong> {niuText}</div>
+                    <div><strong>Questions:</strong> <a href={`mailto:${primaryEmail}`} className="text-amber-400 underline">{primaryEmail}</a> • {primaryPhone}</div>
                   </div>
                 </div>
               )}
+
+              {/* BUILT-IN PLAIN-LANGUAGE FALLBACK FOR DISCLAIMER */}
+              {type === 'disclaimer' && (
+                <div className="space-y-6 text-base leading-relaxed">
+                  <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-sm text-amber-200 leading-relaxed">
+                    <strong>Important Notice:</strong> Content, guides, articles, and automated cost estimators published on {companyName} ({siteUrl}) are provided for general educational and preliminary planning purposes only.
+                  </div>
+
+                  <section className="space-y-3">
+                    <h2 className="text-lg font-bold text-white">01. Construction Cost Estimates &amp; Calculators</h2>
+                    <p>
+                      All figures generated by our budget calculators, quantity estimators, and regional cost guides are indicative feasibility ranges based on typical material and labor trends in Cameroon. Actual project costs depend on soil conditions, geotechnical investigations, structural calculations, topography, material price fluctuations, site access, statutory permits, and design revisions. No calculator output constitutes a binding contract or engineering quotation.
+                    </p>
+                  </section>
+
+                  <section className="space-y-3">
+                    <h2 className="text-lg font-bold text-white">02. Professional Engineering &amp; Legal Advice</h2>
+                    <p>
+                      Website articles and technical references do not replace a formal site inspection, stamped architectural/structural drawings, or counsel from qualified engineers, architects, surveyors, or attorneys. Before starting excavation, construction, or purchasing property, always obtain site-specific professional sign-off and applicable municipal building permits.
+                    </p>
+                  </section>
+
+                  <section className="space-y-3">
+                    <h2 className="text-lg font-bold text-white">03. Business Registration Disclosure</h2>
+                    <p>
+                      {companyName} operates from {officeAddress} as a founder-led enterprise ({legalFormText}; Taxpayer Identification Number NIU: {niuText}; Trade Register RCCM: {rccmText}). We disclose our current registration status transparently and update this portal as formal corporate milestones are completed.
+                    </p>
+                  </section>
+
+                  <section className="space-y-3">
+                    <h2 className="text-lg font-bold text-white">04. External Links &amp; Third-Party Services</h2>
+                    <p>
+                      This website may reference or link to third-party resources, software tools, payment channels, or advertisements. {companyName} does not control external websites and is not responsible for their availability, accuracy, or privacy practices.
+                    </p>
+                  </section>
+
+                  <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 text-sm space-y-1.5 text-slate-300">
+                    <div><strong>Contact Desk:</strong> <a href={`mailto:${primaryEmail}`} className="text-amber-400 underline">{primaryEmail}</a> • {primaryPhone}</div>
+                    <div><strong>Location:</strong> {officeAddress}</div>
+                  </div>
+                </div>
+              )}
+
+              {/* BUILT-IN FALLBACK FOR OTHER GOVERNANCE ROUTES */}
+              {type !== 'terms' &&
+                type !== 'privacy' &&
+                type !== 'safety' &&
+                type !== 'cookies' &&
+                type !== 'disclaimer' && (
+                  <div className="space-y-6 text-base leading-relaxed">
+                    <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 text-sm text-slate-200 leading-relaxed space-y-2">
+                      <p className="font-bold text-amber-300">
+                        {type === 'copyright' && 'Copyright & Intellectual Property Policy'}
+                        {type === 'acceptable-use' && 'Acceptable Use Policy'}
+                        {type === 'data-protection' && 'Data Protection & Security Summary'}
+                        {type === 'api-terms' && 'Developer & API Usage Guidelines'}
+                        {type === 'investor-disclaimer' && 'Investor & Partnership Information Disclaimer'}
+                      </p>
+                      {type === 'copyright' && (
+                        <p>
+                          All original text, site photographs, videos, brand marks, software interfaces, and engineering guides published on {siteUrl} belong to {companyName} unless credited otherwise. You may read, share links, and print single copies for personal non-commercial reference. Copying, re-uploading, or reselling our content or site media without written permission is prohibited.
+                        </p>
+                      )}
+                      {type === 'acceptable-use' && (
+                        <p>
+                          Users agree to interact with {siteUrl} lawfully and respectfully. You must not attempt unauthorized access to admin or client portals, send spam or fraudulent inquiries, upload malicious files, scrape private data, disrupt site availability, or misrepresent your identity when submitting tender or consultation requests.
+                        </p>
+                      )}
+                      {type === 'data-protection' && (
+                        <p>
+                          {companyName} applies HTTPS transport encryption, role-based access controls, audit logging, and encrypted storage for sensitive administrative credentials. We collect only the contact and project details needed to respond to inquiries, deliver client services, or operate requested accounts. To request access, correction, or deletion of your personal data, use our{' '}
+                          <button type="button" onClick={() => setCurrentTab('data-deletion')} className="text-amber-400 underline cursor-pointer">
+                            Data Deletion request page
+                          </button>{' '}
+                          or email <a href={`mailto:${primaryEmail}`} className="text-amber-400 underline">{primaryEmail}</a>.
+                        </p>
+                      )}
+                      {type === 'api-terms' && (
+                        <p>
+                          Public endpoints and developer integrations provided by {companyName} must be used responsibly, within published rate limits, and solely for lawful applications. Automated abuse, credential sharing, reverse engineering of private portal routes, or bypassing authentication controls is strictly prohibited.
+                        </p>
+                      )}
+                      {type === 'investor-disclaimer' && (
+                        <p>
+                          Any project concepts, service roadmaps, or market commentary published on {siteUrl} are informational only and do not constitute a public securities offering, solicitation, or guarantee of financial return. Formal commercial partnerships require direct verification and executed written agreements in Cameroon.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 text-sm space-y-1.5 text-slate-300">
+                      <div><strong>Enterprise:</strong> {companyName} ({legalFormText})</div>
+                      <div><strong>Founder:</strong> {corporateProfile?.founderName || 'Kasah Rodrick Reboya'}</div>
+                      <div><strong>Location:</strong> {officeAddress}</div>
+                      <div><strong>Taxpayer Identification (NIU):</strong> {niuText}</div>
+                      <div><strong>Trade Register (RCCM):</strong> {rccmText}</div>
+                      <div><strong>Compliance Desk:</strong> <a href={`mailto:${primaryEmail}`} className="text-amber-400 underline">{primaryEmail}</a> • {primaryPhone}</div>
+                    </div>
+                  </div>
+                )}
 
               {/* ================================================================= */}
               {/* TERMS OF SERVICE EXPANSION */}
@@ -894,7 +1026,7 @@ export default function LegalPage({ type, setCurrentTab }: LegalPageProps) {
                   <span className="text-amber-400 font-extrabold">06.</span> Environmental Sustainability &amp; Circular Waste Management
                 </h2>
                 <p>
-                  Under our ISO 14001:2015 Environmental Management System, {companyName} minimizes ecological disruption:
+                  Aligned with ISO 14001 environmental management principles, {companyName} works to minimize ecological disruption:
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5 text-slate-300">
                   <li><strong>Concrete Crushing &amp; Aggregate Recycling:</strong> Demolition concrete is crushed into aggregate sub-bases for haul roads and foundation leveling.</li>
@@ -917,33 +1049,47 @@ export default function LegalPage({ type, setCurrentTab }: LegalPageProps) {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <button
               onClick={() => setCurrentTab('terms')}
-              className={`hover:text-amber-400 transition cursor-pointer ${type === 'terms' ? 'text-amber-400 font-bold' : ''}`}
+              className={`min-h-[44px] px-2 hover:text-amber-400 transition cursor-pointer ${type === 'terms' ? 'text-amber-400 font-bold' : ''}`}
             >
-              Terms of Service (/terms)
+              Terms of Service
             </button>
-            <span>•</span>
+            <span aria-hidden="true">•</span>
             <button
               onClick={() => setCurrentTab('privacy')}
-              className={`hover:text-amber-400 transition cursor-pointer ${type === 'privacy' ? 'text-amber-400 font-bold' : ''}`}
+              className={`min-h-[44px] px-2 hover:text-amber-400 transition cursor-pointer ${type === 'privacy' ? 'text-amber-400 font-bold' : ''}`}
             >
-              Privacy Policy (/privacy)
+              Privacy Policy
             </button>
-            <span>•</span>
+            <span aria-hidden="true">•</span>
+            <button
+              onClick={() => setCurrentTab('cookies')}
+              className={`min-h-[44px] px-2 hover:text-amber-400 transition cursor-pointer ${type === 'cookies' ? 'text-amber-400 font-bold' : ''}`}
+            >
+              Cookie Policy
+            </button>
+            <span aria-hidden="true">•</span>
+            <button
+              onClick={() => setCurrentTab('disclaimer')}
+              className={`min-h-[44px] px-2 hover:text-amber-400 transition cursor-pointer ${type === 'disclaimer' ? 'text-amber-400 font-bold' : ''}`}
+            >
+              Disclaimer
+            </button>
+            <span aria-hidden="true">•</span>
             <button
               onClick={() => setCurrentTab('safety')}
-              className={`hover:text-amber-400 transition cursor-pointer ${type === 'safety' ? 'text-amber-400 font-bold' : ''}`}
+              className={`min-h-[44px] px-2 hover:text-amber-400 transition cursor-pointer ${type === 'safety' ? 'text-amber-400 font-bold' : ''}`}
             >
-              QHSE Statement (/safety)
+              Safety Policy
             </button>
-            <span>•</span>
+            <span aria-hidden="true">•</span>
             <button
               onClick={() => setCurrentTab('data-deletion')}
-              className="hover:text-red-400 transition cursor-pointer font-bold"
+              className="min-h-[44px] px-2 hover:text-red-400 transition cursor-pointer font-bold"
             >
-              Data Deletion (/data-deletion)
+              Data Deletion
             </button>
           </div>
         </footer>

@@ -1575,6 +1575,10 @@ export const siteSettings = pgTable('site_settings', {
   timezone: text('timezone').default('Africa/Douala'),
   developerPortalConfig: json('developer_portal_config'),
   discoveryConfig: json('discovery_config'),
+  smtpConfig: json('smtp_config'),
+  smtpPasswordEncrypted: text('smtp_password_encrypted'),
+  analyticsConfig: json('analytics_config'),
+  adsenseConfig: json('adsense_config'),
   updatedBy: text('updated_by').default('MADECC Executive Admin'),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

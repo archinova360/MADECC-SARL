@@ -30,6 +30,7 @@ import { syncRootMediaToDatabase } from './rootMediaSyncService.ts';
 import { isCloudinaryConfigured, isSupabaseConfigured } from './storageService.ts';
 
 import { setupAuthRoutes } from './routes/authRoutes.ts';
+import { setupEnterpriseAuthRoutes } from './enterprise/enterpriseAuthRoutes.ts';
 import { setupGeminiRoutes } from './routes/geminiRoutes.ts';
 import { setupUploadRoutes } from './routes/uploadRoutes.ts';
 import { setupCmsRoutes } from './routes/cmsRoutes.ts';
@@ -184,7 +185,7 @@ export async function getApp(): Promise<express.Express> {
     const extraOriginClause = extraStorageOrigins.length > 0 ? ` ${extraStorageOrigins.join(' ')}` : '';
     res.setHeader(
       'Content-Security-Policy',
-      `frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.ai.studio; base-uri 'self'; object-src 'none'; media-src 'self' data: blob: https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://madeccgroup.online https://*.madeccgroup.online https://*.madecccloud.com https://vjs.zencdn.net https://cdn.jsdelivr.net https://assets.mixkit.co${extraOriginClause}; connect-src 'self' ws: wss: https://api.cloudinary.com https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.google-analytics.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://rdap.org${extraOriginClause};`
+      `frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.ai.studio; base-uri 'self'; object-src 'none'; media-src 'self' data: blob: https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://madeccgroup.online https://*.madeccgroup.online https://*.madecccloud.com https://vjs.zencdn.net https://cdn.jsdelivr.net https://assets.mixkit.co${extraOriginClause}; connect-src 'self' ws: wss: https://api.cloudinary.com https://res.cloudinary.com https://*.supabase.co https://*.storage.supabase.co https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.google-analytics.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://*.adtrafficquality.google https://rdap.org${extraOriginClause};`
     );
     const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
     if (isHttps) {
@@ -239,7 +240,12 @@ export async function getApp(): Promise<express.Express> {
     '/admin',
     '/madecc-group-terminal',
     '/super-admin',
+    '/enterprise-control',
     '/login',
+    '/claim-admin',
+    '/forgot-password',
+    '/reset-password',
+    '/accept-invite',
     '/register',
     '/client',
     '/portal',
@@ -254,7 +260,7 @@ export async function getApp(): Promise<express.Express> {
   });
 
   // Security Gate & Dynamic Content No-Cache Headers (ensures newly published Neon DB edits show immediately!)
-  app.use(['/api/admin', '/api/auth', '/api/cms/media', '/api/cloudinary-signature', '/api/upload', '/api/public/upload'], (_req, res, next) => {
+  app.use(['/api/admin', '/api/auth', '/api/enterprise-auth', '/api/enterprise-admin', '/api/portal', '/api/cms/media', '/api/cloudinary-signature', '/api/upload', '/api/public/upload'], (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, private');
     next();
   });
@@ -435,6 +441,9 @@ export async function getApp(): Promise<express.Express> {
       req.path === '/csrf-token' ||
       req.path === '/security/beacon' ||
       req.path.startsWith('/auth') ||
+      req.path.startsWith('/enterprise-auth') ||
+      req.path.startsWith('/enterprise-admin') ||
+      req.path.startsWith('/portal/') ||
       req.path.startsWith('/sales') ||
       req.path.startsWith('/optimizer') ||
       req.path.startsWith('/cms') ||
@@ -597,6 +606,7 @@ export async function getApp(): Promise<express.Express> {
 
   // Register modular API routes
   setupAuthRoutes(app);
+  setupEnterpriseAuthRoutes(app);
   setupGeminiRoutes(app);
   setupUploadRoutes(app);
   setupCmsPublishingRoutes(app);

@@ -421,8 +421,8 @@ export default function Footer({ setCurrentTab }: FooterProps) {
               <li className="flex flex-col gap-1.5">
                 <div className="flex items-center gap-3">
                   <Mail className="w-5 h-5 text-amber-500 shrink-0" />
-                  <a href={`mailto:${settings?.email || 'Infomadeccconstruction@gmail.com'}`} className="min-h-[44px] inline-flex items-center hover:text-amber-400 transition-colors font-mono">
-                    {settings?.email || 'Infomadeccconstruction@gmail.com'}
+                  <a href={`mailto:${settings?.email || 'kreboya603@gmail.com'}`} className="min-h-[44px] inline-flex items-center hover:text-amber-400 transition-colors font-mono">
+                    {settings?.email || 'kreboya603@gmail.com'}
                   </a>
                 </div>
                 {settings?.secondaryEmail && (
@@ -538,31 +538,52 @@ export default function Footer({ setCurrentTab }: FooterProps) {
               </div>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3 sm:gap-5">
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2 sm:gap-4">
             <button 
               onClick={() => setCurrentTab('privacy')} 
-              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors focus:outline-none inline-flex items-center"
+              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors inline-flex items-center"
               id="footer-privacy-btn"
             >
               Privacy Policy
             </button>
             <button 
+              onClick={() => setCurrentTab('cookies')} 
+              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors inline-flex items-center"
+              id="footer-cookies-btn"
+            >
+              Cookie Policy
+            </button>
+            <button 
               onClick={() => setCurrentTab('terms')} 
-              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors focus:outline-none inline-flex items-center"
+              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors inline-flex items-center"
               id="footer-terms-btn"
             >
               Terms of Service
             </button>
             <button 
+              onClick={() => setCurrentTab('disclaimer')} 
+              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors inline-flex items-center"
+              id="footer-disclaimer-btn"
+            >
+              Disclaimer
+            </button>
+            <button 
               onClick={() => setCurrentTab('safety')} 
-              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors focus:outline-none inline-flex items-center"
+              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors inline-flex items-center"
               id="footer-safety-btn"
             >
-              Health &amp; Safety Statement
+              Health &amp; Safety
+            </button>
+            <button 
+              onClick={() => setCurrentTab('faq')} 
+              className="min-h-[44px] px-2 hover:text-amber-500 cursor-pointer transition-colors inline-flex items-center"
+              id="footer-faq-bottom-btn"
+            >
+              Help / FAQ
             </button>
             <button 
               onClick={() => setCurrentTab('data-deletion')} 
-              className="min-h-[44px] px-2 text-amber-500/90 hover:text-amber-400 font-semibold cursor-pointer transition-colors focus:outline-none inline-flex items-center"
+              className="min-h-[44px] px-2 text-amber-400 hover:text-amber-300 font-semibold cursor-pointer transition-colors inline-flex items-center"
               id="footer-data-deletion-btn"
             >
               Data Deletion

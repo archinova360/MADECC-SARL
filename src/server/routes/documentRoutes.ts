@@ -306,7 +306,7 @@ export function setupDocumentRoutes(app: express.Express) {
       // Send confirmation to client if email provided
       if (clientEmail && clientEmail.includes('@')) {
         const clientSubject = `Your Digitally Sealed Engineering Contract: ${contractNo} - MADECC GROUP`;
-        const clientText = `Dear ${clientName},\n\nYour civil engineering contract (${contractNo}) for "${contractProject}" has been certified and digitally sealed by MADECC GROUP S.A.R.L.\n\nVerification Token: ${savedRecord.verificationToken}\nYou can view and verify your contract at: https://madeccgroup.online/?verify=${savedRecord.verificationToken}\n\nWarm regards,\nMADECC GROUP Legal & Contracting Office`;
+        const clientText = `Dear ${clientName},\n\nYour civil engineering contract (${contractNo}) for "${contractProject}" has been registered and digitally sealed by MADECC GROUP.\n\nVerification Token: ${savedRecord.verificationToken}\nYou can view and verify your contract at: https://madeccgroup.online/?verify=${savedRecord.verificationToken}\n\nWarm regards,\nMADECC GROUP Legal & Contracting Office (NIU: P030217852934P)`;
         const clientHtml = `
           <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 30px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff; color: #0f172a; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
             <div style="text-align: center; margin-bottom: 24px; border-bottom: 3px solid #f59e0b; padding-bottom: 20px;">
@@ -331,7 +331,7 @@ export function setupDocumentRoutes(app: express.Express) {
             </p>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
             <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-              MADECC GROUP S.A.R.L. &bull; Yaounde Mbankolo &amp; Douala, Cameroon<br />
+              MADECC GROUP &bull; Yaoundé (Mbankolo), Cameroon &bull; NIU: P030217852934P (Registration pending)<br />
               Contracts Desk: <a href="mailto:kreboya603@gmail.com" style="color: #f59e0b; text-decoration: none;">kreboya603@gmail.com</a> | Tel: +237 683 316 486
             </p>
           </div>
@@ -638,8 +638,8 @@ export function setupDocumentRoutes(app: express.Express) {
       }
 
       const verificationUrl = `https://madeccgroup.online/?verify=${encodeURIComponent(String(verificationToken || ''))}`;
-      const emailSubject = `Official Payment Receipt: ${receiptNo} - MADECC GROUP S.A.R.L.`;
-      const emailText = `Dear ${clientName},\n\nThank you for your payment to MADECC GROUP S.A.R.L. Below are your official receipt details:\n\nReceipt No: ${receiptNo}\nProject: ${receiptProject}\nAmount Paid: ${currency} ${Number(receiptAmount || 0).toLocaleString()}\nRemaining Balance: ${currency} ${Number(remainingBalance || 0).toLocaleString()}\nPayment Method: ${receiptMethod || 'Bank Transfer'}\nMemo: ${receiptMemo || 'Payment for construction services'}\n\nVerify authentic receipt online:\n${verificationUrl}\n\nWarm regards,\nMADECC GROUP Finance & Treasury Directorate`;
+      const emailSubject = `Official Payment Receipt: ${receiptNo} - MADECC GROUP`;
+      const emailText = `Dear ${clientName},\n\nThank you for your payment to MADECC GROUP. Below are your official receipt details:\n\nReceipt No: ${receiptNo}\nProject: ${receiptProject}\nAmount Paid: ${currency} ${Number(receiptAmount || 0).toLocaleString()}\nRemaining Balance: ${currency} ${Number(remainingBalance || 0).toLocaleString()}\nPayment Method: ${receiptMethod || 'Bank Transfer'}\nMemo: ${receiptMemo || 'Payment for construction services'}\n\nVerify authentic receipt online:\n${verificationUrl}\n\nWarm regards,\nMADECC GROUP Finance & Treasury Desk (NIU: P030217852934P)`;
 
       const emailHtml = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 620px; margin: 0 auto; padding: 32px; border: 1px solid #e2e8f0; border-radius: 14px; background-color: #ffffff; color: #0f172a; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);">
@@ -701,7 +701,7 @@ export function setupDocumentRoutes(app: express.Express) {
 
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-            MADECC GROUP S.A.R.L. &bull; Yaounde Mbankolo &amp; Douala, Cameroon<br />
+            MADECC GROUP &bull; Yaoundé (Mbankolo), Cameroon &bull; NIU: P030217852934P (Registration pending)<br />
             Finance Desk: <a href="mailto:kreboya603@gmail.com" style="color: #f59e0b; text-decoration: none;">kreboya603@gmail.com</a> | Tel: +237 683 316 486
           </p>
         </div>
@@ -994,7 +994,7 @@ export function setupDocumentRoutes(app: express.Express) {
           </div>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 11px; color: #64748b; text-align: center; margin: 0;">
-            MADECC GROUP S.A.R.L. &bull; Official SMTP Dispatch to ${escapeHtml(ADMIN_SMTP_USER)}
+            MADECC GROUP &bull; Official SMTP Dispatch to ${escapeHtml(ADMIN_SMTP_USER)}
           </p>
         </div>
       `;

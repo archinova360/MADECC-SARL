@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { DecodedIdToken } from 'firebase-admin/auth';
-import { db } from '../db/index.ts';
+import { db, pool, getOrInitPool } from '../db/index.ts';
 import { users, reviewerCredentials, authSessions } from '../db/schema.ts';
 import { eq, and, sql } from 'drizzle-orm';
 import { verifyReviewerToken } from '../lib/reviewerAuth.ts';
@@ -40,6 +40,67 @@ export function getAuthorizedAdminEmails(): string[] {
 export function isAuthorizedAdminEmail(email?: string | null): boolean {
   const normalized = (email || '').toLowerCase().trim();
   return normalized === DEFAULT_PRIMARY_ADMIN_EMAIL;
+}
+
+/**
+ * Checks whether an account has an active Neon PostgreSQL enterprise role assignment
+ * (super_admin or provisioned staff_profiles record) without requiring Firebase Auth.
+ */
+async function resolveNeonEnterpriseIdentity(email: string): Promise<{
+  found: boolean;
+  status?: string;
+  isSuperAdmin: boolean;
+  isStaff: boolean;
+  fullName?: string;
+  adminRole: CorporateAdminRole;
+}> {
+  const normalized = (email || '').toLowerCase().trim();
+  if (!normalized) return { found: false, isSuperAdmin: false, isStaff: false, adminRole: 'STANDARD' };
+  const activePool = pool || getOrInitPool();
+  if (!activePool) return { found: false, isSuperAdmin: false, isStaff: false, adminRole: 'STANDARD' };
+
+  try {
+    const res = await activePool.query(
+      `SELECT u.id, u.name, u.role, u.admin_role,
+              c.status AS cred_status,
+              COALESCE(array_agg(DISTINCT r.slug) FILTER (WHERE r.slug IS NOT NULL), '{}') AS role_slugs
+       FROM users u
+       LEFT JOIN user_credentials c ON c.user_id = u.id
+       LEFT JOIN user_roles ur ON ur.user_id = u.id
+       LEFT JOIN roles r ON r.id = ur.role_id AND r.is_active = TRUE
+       WHERE LOWER(u.email) = $1
+       GROUP BY u.id, u.name, u.role, u.admin_role, c.status
+       LIMIT 1;`,
+      [normalized]
+    );
+    const row = res.rows[0];
+    if (!row) return { found: false, isSuperAdmin: false, isStaff: false, adminRole: 'STANDARD' };
+    const slugs: string[] = Array.isArray(row.role_slugs) ? row.role_slugs : [];
+    const hasCred = Boolean(row.cred_status);
+    const status = row.cred_status || 'ACTIVE';
+    const isSuper = slugs.includes('super_admin') || (hasCred && row.role === 'admin' && row.admin_role === 'SUPER_ADMIN');
+    const isStaff = slugs.length > 0 || (hasCred && (row.role === 'staff' || row.role === 'admin'));
+    if (!isSuper && !isStaff) {
+      return { found: false, isSuperAdmin: false, isStaff: false, adminRole: 'STANDARD' };
+    }
+    return {
+      found: true,
+      status,
+      isSuperAdmin: isSuper,
+      isStaff: isStaff || isSuper,
+      fullName: row.name || undefined,
+      adminRole: isSuper ? 'SUPER_ADMIN' : slugs.includes('administrator') ? 'BUSINESS_ADMIN' : 'CONTENT_ADMIN',
+    };
+  } catch {
+    // Enterprise tables may not exist yet on a fresh legacy DB
+    return { found: false, isSuperAdmin: false, isStaff: false, adminRole: 'STANDARD' };
+  }
+}
+
+export function isEnterpriseOrPrimaryAdmin(dbUser?: AuthRequest['dbUser']): boolean {
+  if (!dbUser) return false;
+  if (dbUser.role === 'admin' && isAuthorizedAdminEmail(dbUser.email)) return true;
+  return dbUser.role === 'admin' && String(dbUser.adminRole || '').toUpperCase() === 'SUPER_ADMIN';
 }
 
 // Register or fetch user from DB
@@ -190,7 +251,52 @@ export const requireAuth = async (
   // 1. Authoritative Neon PostgreSQL Database Session Check (Primary Authority)
   const dbSession = await validateDatabaseSession(trimmedToken);
   if (dbSession) {
+    const enterpriseIdentity = await resolveNeonEnterpriseIdentity(dbSession.email);
     const authz = await resolveAuthorizedLoginEmail(dbSession.email);
+
+    if (enterpriseIdentity.found) {
+      if (enterpriseIdentity.status && enterpriseIdentity.status !== 'ACTIVE') {
+        void recordAuthSecurityEvent(req, {
+          eventCategory: 'RBAC_DENIED',
+          threatType: 'UNAUTHORIZED_LOGIN_EMAIL',
+          httpStatus: 403,
+          actorEmail: dbSession.email,
+          actorUserId: dbSession.userId,
+          reason: `Rejected Neon enterprise session with status ${enterpriseIdentity.status}`,
+        });
+        return res.status(403).json({
+          error: 'Forbidden: Your account is currently suspended or awaiting activation.',
+        });
+      }
+      try {
+        const dbUser = await getOrCreateUser(
+          dbSession.userId,
+          dbSession.email,
+          enterpriseIdentity.fullName || dbSession.email.split('@')[0] || 'MADECC User',
+          enterpriseIdentity.isSuperAdmin
+            ? { emailVerified: true }
+            : {
+                emailVerified: true,
+                assignedRole: 'staff',
+                assignedAdminRole: enterpriseIdentity.adminRole,
+              }
+        );
+        // Preserve Neon-claimed SUPER_ADMIN authority on req.dbUser even for emails outside legacy constant
+        req.dbUser = enterpriseIdentity.isSuperAdmin
+          ? { ...dbUser, role: 'admin', adminRole: 'SUPER_ADMIN' }
+          : dbUser;
+        req.user = {
+          uid: dbSession.userId,
+          email: dbSession.email,
+          name: req.dbUser.name || 'MADECC User',
+        } as any;
+        return next();
+      } catch (dbErr) {
+        console.error('Error loading Neon enterprise session user:', dbErr);
+        return res.status(500).json({ error: 'Internal database error during session verification' });
+      }
+    }
+
     if (!authz.authorized) {
       void recordAuthSecurityEvent(req, {
         eventCategory: 'RBAC_DENIED',
@@ -347,7 +453,7 @@ export const requirePrimaryAdmin = async (
   next: NextFunction
 ) => {
   await requireAuth(req, res, () => {
-    if (!req.dbUser || req.dbUser.role !== 'admin' || !isAuthorizedAdminEmail(req.dbUser.email)) {
+    if (!isEnterpriseOrPrimaryAdmin(req.dbUser)) {
       void recordAuthSecurityEvent(req, {
         eventCategory: 'RBAC_DENIED',
         threatType: 'PRIMARY_ADMIN_REQUIRED',
@@ -357,7 +463,7 @@ export const requirePrimaryAdmin = async (
         reason: `Account ${req.dbUser?.email || 'unknown'} denied primary-admin route`,
       });
       return res.status(403).json({
-        error: 'Forbidden: Only the primary administrator can manage staff login emails and admin governance.',
+        error: 'Forbidden: Only the primary Super Administrator can manage staff login emails and admin governance.',
       });
     }
     next();
@@ -372,7 +478,7 @@ export const requireStaffOrAdmin = async (
   next: NextFunction
 ) => {
   await requireAuth(req, res, () => {
-    const isPrimary = req.dbUser?.role === 'admin' && isAuthorizedAdminEmail(req.dbUser?.email);
+    const isPrimary = isEnterpriseOrPrimaryAdmin(req.dbUser);
     const isAssignedStaff =
       req.dbUser?.role === 'staff' || req.dbUser?.role === 'social_media_reviewer';
     if (!req.dbUser || (!isPrimary && !isAssignedStaff)) {
@@ -396,7 +502,7 @@ export const requireSocialMediaReviewerOrAdmin = async (
   next: NextFunction
 ) => {
   await requireAuth(req, res, () => {
-    const isPrimary = req.dbUser?.role === 'admin' && isAuthorizedAdminEmail(req.dbUser?.email);
+    const isPrimary = isEnterpriseOrPrimaryAdmin(req.dbUser);
     const isAssignedStaff =
       req.dbUser?.role === 'staff' || req.dbUser?.role === 'social_media_reviewer';
     if (!req.dbUser || (!isPrimary && !isAssignedStaff)) {
@@ -416,7 +522,7 @@ export const requireSocialMediaReviewerOrAdmin = async (
 
 export function resolveEffectiveCorporateRole(dbUser?: AuthRequest['dbUser']): CorporateAdminRole {
   if (!dbUser) return 'STANDARD';
-  if (dbUser.role === 'admin' && isAuthorizedAdminEmail(dbUser.email)) {
+  if (isEnterpriseOrPrimaryAdmin(dbUser)) {
     return 'SUPER_ADMIN';
   }
   if (dbUser.role === 'staff' || dbUser.role === 'social_media_reviewer') {
@@ -492,6 +598,26 @@ export async function resolveOptionalStaffOrAdmin(req: AuthRequest): Promise<Aut
   try {
     const dbSession = await validateDatabaseSession(trimmed);
     if (dbSession) {
+      const enterpriseIdentity = await resolveNeonEnterpriseIdentity(dbSession.email);
+      if (enterpriseIdentity.found && (!enterpriseIdentity.status || enterpriseIdentity.status === 'ACTIVE')) {
+        const dbUser = await getOrCreateUser(
+          dbSession.userId,
+          dbSession.email,
+          enterpriseIdentity.fullName || dbSession.email.split('@')[0] || 'Staff',
+          enterpriseIdentity.isSuperAdmin
+            ? { emailVerified: true }
+            : {
+                emailVerified: true,
+                assignedRole: 'staff',
+                assignedAdminRole: enterpriseIdentity.adminRole,
+              }
+        );
+        req.dbUser = enterpriseIdentity.isSuperAdmin
+          ? { ...dbUser, role: 'admin', adminRole: 'SUPER_ADMIN' }
+          : dbUser;
+        return req.dbUser;
+      }
+
       const authz = await resolveAuthorizedLoginEmail(dbSession.email);
       if (!authz.authorized) return null;
       const dbUser = await getOrCreateUser(
@@ -506,7 +632,7 @@ export async function resolveOptionalStaffOrAdmin(req: AuthRequest): Promise<Aut
               assignedAdminRole: authz.adminRole,
             }
       );
-      const isPrimary = dbUser.role === 'admin' && isAuthorizedAdminEmail(dbUser.email);
+      const isPrimary = isEnterpriseOrPrimaryAdmin(dbUser);
       const isStaff = dbUser.role === 'staff' || dbUser.role === 'social_media_reviewer';
       if (!isPrimary && !isStaff) return null;
       req.dbUser = dbUser;

@@ -546,7 +546,7 @@ export function setupCalculatorRoutes(app: express.Express) {
             </p>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
             <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-              MADECC GROUP S.A.R.L. &bull; Yaounde Mbankolo &amp; Douala, Cameroon<br />
+              MADECC GROUP &bull; Yaoundé (Mbankolo), Cameroon &bull; NIU: P030217852934P (Registration pending)<br />
               Client Desk: <a href="mailto:kreboya603@gmail.com" style="color: #f59e0b; text-decoration: none;">kreboya603@gmail.com</a> | Tel: +237 683 316 486
             </p>
           </div>
@@ -2316,7 +2316,7 @@ export function setupCalculatorRoutes(app: express.Express) {
 
       const formattedTotal = Number(grandTotal || 0).toLocaleString();
       const quoteSubject = `Official Labour Quotation: ${quotationRef} - ${projectName} | MADECC GROUP`;
-      const quoteText = `Dear ${clientName},\n\nPlease find attached your official Labour Quotation from MADECC GROUP S.A.R.L.\n\nQuotation Reference: ${quotationRef}\nProject: ${projectName}\nGrand Total: ${currency} ${formattedTotal}\nPrepared By: ${preparedBy || 'MADECC Estimation Desk'}\n\nNotes / Terms:\n${notes || 'Standard MADECC construction engineering and labour rates apply.'}\n\nWarm regards,\nMADECC GROUP S.A.R.L.`;
+      const quoteText = `Dear ${clientName},\n\nPlease find attached your official Labour Quotation from MADECC GROUP.\n\nQuotation Reference: ${quotationRef}\nProject: ${projectName}\nGrand Total: ${currency} ${formattedTotal}\nPrepared By: ${preparedBy || 'MADECC Estimation Desk'}\n\nNotes / Terms:\n${notes || 'Standard MADECC construction engineering and labour rates apply.'}\n\nWarm regards,\nMADECC GROUP (NIU: P030217852934P)`;
       
       const quoteHtml = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 620px; margin: 0 auto; padding: 32px; border: 1px solid #e2e8f0; border-radius: 14px; background-color: #ffffff; color: #0f172a; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);">
@@ -2327,7 +2327,7 @@ export function setupCalculatorRoutes(app: express.Express) {
           
           <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Dear <strong>${escapeHtml(clientName)}</strong>,</p>
           <p style="font-size: 14px; line-height: 1.6; margin: 0 0 18px 0; color: #334155;">
-            Thank you for partnering with <strong>MADECC GROUP S.A.R.L.</strong> Below are the certified financial specifics for your project's labour requirements:
+            Thank you for partnering with <strong>MADECC GROUP</strong>. Below are the prepared financial specifics for your project's labour requirements:
           </p>
 
           <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 22px; margin-bottom: 24px;">
@@ -2360,7 +2360,7 @@ export function setupCalculatorRoutes(app: express.Express) {
 
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-            MADECC GROUP S.A.R.L. &bull; Yaounde Mbankolo &amp; Douala, Cameroon<br />
+            MADECC GROUP &bull; Yaoundé (Mbankolo), Cameroon &bull; NIU: P030217852934P (Registration pending)<br />
             Official Inquiries: <a href="mailto:kreboya603@gmail.com" style="color: #f59e0b; text-decoration: none;">kreboya603@gmail.com</a> | Tel: +237 683 316 486
           </p>
         </div>

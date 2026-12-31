@@ -72,6 +72,9 @@ const SharedDocumentViewer = lazyRetry(() => import('./components/SharedDocument
 
 // Code-Split Dynamic SaaS Multi-Tenant & Heavy Modules
 const SuperAdmin = lazyRetry(() => import('./components/SuperAdmin.tsx').then(m => ({ default: m.SuperAdmin })));
+const EnterpriseLoginAndClaim = lazyRetry(() => import('./components/EnterpriseLoginAndClaim.tsx'));
+const RolePortalShell = lazyRetry(() => import('./components/RolePortalShell.tsx'));
+const EnterpriseControlCenter = lazyRetry(() => import('./components/EnterpriseControlCenter.tsx'));
 const PublicSaaSMarketing = lazyRetry(() => import('./components/PublicSaaSMarketing.tsx').then(m => ({ default: m.PublicSaaSMarketing })));
 const TenantBillingModal = lazyRetry(() => import('./components/TenantBillingModal.tsx').then(m => ({ default: m.TenantBillingModal })));
 const TenantThankYouModal = lazyRetry(() => import('./components/TenantThankYouModal.tsx').then(m => ({ default: m.TenantThankYouModal })));
@@ -313,6 +316,51 @@ function AppContent({
     TenantService.setActiveTenant(tenant);
     setCurrentTenant(tenant);
   };
+
+  // Enterprise Neon-Centralized Auth, Claiming, Control Center & Role-Based Portals
+  if (
+    currentTab === 'login' ||
+    currentTab === 'claim-admin' ||
+    currentTab === 'forgot-password' ||
+    currentTab === 'reset-password' ||
+    currentTab === 'accept-invite'
+  ) {
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <EnterpriseLoginAndClaim
+          mode={currentTab as any}
+          onNavigate={(tab) => setCurrentTab(tab)}
+          onAuthenticated={(u) => {
+            if (u) setDbUser(u);
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  if (currentTab === 'enterprise-control') {
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <EnterpriseControlCenter
+          onNavigate={(tab) => setCurrentTab(tab)}
+          onSignOut={() => setDbUser(null)}
+        />
+      </Suspense>
+    );
+  }
+
+  if (currentTab.startsWith('portal/')) {
+    const slug = currentTab.slice('portal/'.length).replace(/\/+$/, '');
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <RolePortalShell
+          portalSlug={slug}
+          onNavigate={(tab) => setCurrentTab(tab)}
+          onSignOut={() => setDbUser(null)}
+        />
+      </Suspense>
+    );
+  }
 
   // Special Full-Screen Views (Super Admin & SaaS Marketing Showcase)
   if (currentTab === 'super-admin') {
@@ -615,6 +663,13 @@ function AppContent({
     currentTab !== 'admin' &&
     currentTab !== 'MADECC-GROUP-TERMINAL' &&
     currentTab !== 'super-admin' &&
+    currentTab !== 'enterprise-control' &&
+    currentTab !== 'login' &&
+    currentTab !== 'claim-admin' &&
+    currentTab !== 'forgot-password' &&
+    currentTab !== 'reset-password' &&
+    currentTab !== 'accept-invite' &&
+    !currentTab.startsWith('portal/') &&
     currentTab !== 'verify' &&
     isSlugHidden(currentTab);
 
@@ -690,7 +745,7 @@ function AppContent({
       />
 
       {/* Main Content View with transition wrapper */}
-      <main id="main-content" className="flex-grow">
+      <main id="main-content" tabIndex={-1} className="flex-grow focus:outline-none">
         {loadingAuth && (currentTab === 'admin' || currentTab === 'MADECC-GROUP-TERMINAL') ? (
           <div className="flex flex-col items-center justify-center min-h-[60vh] gap-3">
             <div className={`w-10 h-10 border-4 rounded-full animate-spin ${theme === 'light' ? 'border-slate-300 border-t-amber-500' : 'border-slate-800 border-t-amber-500'}`} />
@@ -959,7 +1014,14 @@ function getTabFromPath(pathname: string, searchStr: string): string {
   ) {
     return 'MADECC-GROUP-TERMINAL';
   }
-  if (path === '/login' || path.startsWith('/login/')) return 'home';
+  const portalMatch = path.match(/^\/portal\/([a-z0-9-]+)\/?$/i);
+  if (portalMatch) return `portal/${portalMatch[1].toLowerCase()}`;
+  if (path === '/enterprise-control' || path.startsWith('/enterprise-control/')) return 'enterprise-control';
+  if (path === '/claim-admin' || path.startsWith('/claim-admin/')) return 'claim-admin';
+  if (path === '/forgot-password' || path.startsWith('/forgot-password/')) return 'forgot-password';
+  if (path === '/reset-password' || path.startsWith('/reset-password/')) return 'reset-password';
+  if (path === '/accept-invite' || path.startsWith('/accept-invite/')) return 'accept-invite';
+  if (path === '/login' || path.startsWith('/login/')) return 'login';
   if (path.includes('admin')) return 'admin';
   const cleanSlug = path.replace(/^\/+|\/+$/g, '');
   if (cleanSlug && /^[a-z0-9-]+$/.test(cleanSlug)) return cleanSlug;

@@ -1,5 +1,5 @@
 import express from 'express';
-import { db } from '../../db/index.ts';
+import { db, pool, getOrInitPool } from '../../db/index.ts';
 import { 
   categories, services, projects, projectProgress, blogPosts, galleryItems, heroBanners, 
   faqCategories, faqs, sustainabilityContent, sustainabilityInitiatives, socialImpactProjects, 
@@ -15,7 +15,30 @@ import { syncRootMediaToDatabase } from '../rootMediaSyncService.ts';
 import { ROOT_MEDIA_CONFIG, resolvePreferredMediaUrl } from '../../db/rootMediaConfig.ts';
 import { seedDatabase } from '../../db/seed.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
-import { getSiteSettings, upsertSiteSettings, ensureSiteSettingsTable } from '../../db/ensureSiteSettings.ts';
+import { escapeHtml } from '../publishingContract.ts';
+import {
+  getSiteSettings,
+  upsertSiteSettings,
+  ensureSiteSettingsTable,
+  getSmtpDbCredentials,
+  saveSmtpDbSettings,
+  getSiteSettingsHistory,
+} from '../../db/ensureSiteSettings.ts';
+import {
+  resolveSmtpSettings,
+  testSmtpConnection,
+  sendTestSmtpEmail,
+  invalidateMailTransporter,
+} from '../mailService.ts';
+import {
+  getActiveEncryptionKeySource,
+  getEncryptionKeyFingerprint,
+  getPreviousRotationKeyCount,
+  isPersistentEncryptionKeyConfigured,
+  reEncryptIntegrationCredentials,
+  tryDecryptIntegrationCredentials,
+} from '../integrations/cryptoHelper.ts';
+import { recordSiteSettingsHistory } from '../../db/ensureSiteSettings.ts';
 import { ensureWebsiteDevelopmentServices } from '../../db/ensureWebServices.ts';
 import {
   getAllManagedPages,
@@ -1101,14 +1124,14 @@ export function setupCmsRoutes(app: express.Express) {
               Thank you for contacting MADECC GROUP. We have safely received your inquiry:
             </p>
             <div style="background-color: #f8fafc; border-left: 4px solid #f59e0b; padding: 16px; margin-bottom: 20px; border-radius: 0 8px 8px 0;">
-              <p style="margin: 0; font-style: italic; color: #334155; font-size: 14px; line-height: 1.6;">"${question}"</p>
+              <p style="margin: 0; font-style: italic; color: #334155; font-size: 14px; line-height: 1.6;">"${escapeHtml(question)}"</p>
             </div>
             <p style="font-size: 13px; line-height: 1.6; color: #64748b; margin: 0 0 20px 0;">
               Our technical engineering desk is preparing a comprehensive answer. We will reach out to you shortly.
             </p>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
             <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-              MADECC GROUP S.A.R.L. &bull; Yaounde Mbankolo &amp; Douala, Cameroon<br />
+              MADECC GROUP &bull; Yaoundé (Mbankolo), Cameroon &bull; NIU: P030217852934P (Registration pending)<br />
               Desk: <a href="mailto:kreboya603@gmail.com" style="color: #f59e0b; text-decoration: none;">kreboya603@gmail.com</a> | Tel: +237 683 316 486
             </p>
           </div>
@@ -1145,7 +1168,13 @@ export function setupCmsRoutes(app: express.Express) {
 
   app.put('/api/cms/settings', requireStaffOrAdmin, async (req: any, res) => {
     try {
-      const data = req.body;
+      const data = { ...(req.body || {}) };
+      // SMTP secrets are exclusively managed via admin-only /api/admin/smtp-settings
+      delete data.smtpConfig;
+      delete data.smtpPasswordEncrypted;
+      delete data.smtp_config;
+      delete data.smtp_password_encrypted;
+      delete data.smtpConfigured;
       const updatedBy = req.dbUser?.displayName || req.dbUser?.email || 'MADECC Executive Admin';
       const updatedRecord = await withMediaSchemaSelfHeal(() =>
         upsertSiteSettings(data, updatedBy)
@@ -1163,6 +1192,365 @@ export function setupCmsRoutes(app: express.Express) {
       res.json({ success: true, settings: updatedRecord });
     } catch (error: any) {
       console.error('[PUT /api/cms/settings] Error:', error);
+      return sendPublishError(res, error);
+    }
+  });
+
+  // 1b. Admin-only Persistent SMTP Email Configuration (AES-256-GCM encrypted in Neon DB)
+  const isValidEmailLike = (val: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim());
+  const isSafeSmtpHost = (rawHost: string) => {
+    const h = rawHost.trim().toLowerCase();
+    if (!h || h.length > 253 || /[\s/\\?#]/.test(h)) return false;
+    if (h === '169.254.169.254' || h.startsWith('169.254.') || h === 'metadata.google.internal') return false;
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+    return /^[a-z0-9.-]+$/.test(h);
+  };
+
+  app.get('/api/admin/smtp-settings', requireAdmin, async (_req, res) => {
+    try {
+      const [dbState, resolved] = await Promise.all([
+        getSmtpDbCredentials(),
+        resolveSmtpSettings(),
+      ]);
+      res.json({
+        success: true,
+        source: resolved.source,
+        configured: Boolean(resolved.enabled && resolved.host && resolved.user && resolved.pass),
+        encryptionKeyPersistent: isPersistentEncryptionKeyConfigured(),
+        encryptionKeySource: getActiveEncryptionKeySource(),
+        decryptionFailed: dbState.decryptionFailed,
+        hasStoredPassword: dbState.hasStoredPassword,
+        passwordHint: dbState.passwordHint,
+        settings: {
+          enabled: dbState.config.enabled !== undefined ? dbState.config.enabled : resolved.enabled,
+          host: dbState.config.host || resolved.host || 'smtp.gmail.com',
+          port: Number(dbState.config.port || resolved.port || 587),
+          encryption: dbState.config.encryption || resolved.encryption || 'starttls',
+          username: dbState.config.username || resolved.user || '',
+          fromEmail: dbState.config.fromEmail || resolved.fromEmail || '',
+          fromName: dbState.config.fromName || resolved.fromName || 'MADECC GROUP',
+          replyTo: dbState.config.replyTo || resolved.replyTo || '',
+          adminNotifyEmail: dbState.config.adminNotifyEmail || resolved.adminNotifyEmail || '',
+          updatedAt: dbState.config.updatedAt || null,
+          updatedBy: dbState.config.updatedBy || null,
+        },
+      });
+    } catch (error: any) {
+      console.error('[GET /api/admin/smtp-settings] Error:', error);
+      return sendPublishError(res, error);
+    }
+  });
+
+  app.put('/api/admin/smtp-settings', requireAdmin, async (req: any, res) => {
+    try {
+      const body = req.body || {};
+      const host = String(body.host || '').trim();
+      const port = Number(body.port || 587);
+      const encryption = String(body.encryption || (port === 465 ? 'ssl' : 'starttls')).toLowerCase() as 'ssl' | 'starttls' | 'none';
+      const username = String(body.username || '').trim();
+      const fromEmail = String(body.fromEmail || username || '').trim();
+      const fromName = String(body.fromName || 'MADECC GROUP').trim().slice(0, 120);
+      const replyTo = String(body.replyTo || fromEmail || '').trim();
+      const adminNotifyEmail = String(body.adminNotifyEmail || username || '').trim();
+      const enabled = body.enabled !== false;
+
+      if (!isSafeSmtpHost(host)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Enter a valid public SMTP server hostname (for example, smtp.gmail.com or mail.yourdomain.com).',
+        });
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return res.status(400).json({
+          success: false,
+          error: 'SMTP port must be a valid number between 1 and 65535 (commonly 587 for STARTTLS or 465 for SSL).',
+        });
+      }
+      if (!['ssl', 'starttls', 'none'].includes(encryption)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Encryption mode must be SSL, STARTTLS, or None.',
+        });
+      }
+      if (!username) {
+        return res.status(400).json({
+          success: false,
+          error: 'SMTP username or email account is required.',
+        });
+      }
+      if (fromEmail && !isValidEmailLike(fromEmail)) {
+        return res.status(400).json({ success: false, error: 'From email address is invalid.' });
+      }
+      if (replyTo && !isValidEmailLike(replyTo)) {
+        return res.status(400).json({ success: false, error: 'Reply-To email address is invalid.' });
+      }
+      if (adminNotifyEmail && !isValidEmailLike(adminNotifyEmail)) {
+        return res.status(400).json({ success: false, error: 'Admin notification email address is invalid.' });
+      }
+
+      const updatedBy = req.dbUser?.displayName || req.dbUser?.email || 'Admin';
+      const saved = await saveSmtpDbSettings(
+        {
+          enabled,
+          host,
+          port,
+          encryption,
+          username,
+          fromEmail,
+          fromName,
+          replyTo,
+          adminNotifyEmail,
+          password: typeof body.password === 'string' ? body.password : undefined,
+          clearPassword: Boolean(body.clearPassword),
+        },
+        updatedBy
+      );
+      invalidateMailTransporter();
+
+      await db.insert(cmsActivityLogs).values({
+        module: 'SMTP_SETTINGS',
+        action: 'UPDATE',
+        recordId: '1',
+        recordTitle: 'SMTP Email Settings',
+        performedBy: req.dbUser?.email || updatedBy,
+        details: `Updated SMTP config (${host}:${port}, ${encryption.toUpperCase()})`,
+      }).catch(() => {});
+
+      const persistentKey = isPersistentEncryptionKeyConfigured();
+      return res.json({
+        success: true,
+        settings: saved.config,
+        hasStoredPassword: saved.hasStoredPassword,
+        passwordHint: saved.passwordHint,
+        encryptionKeyPersistent: persistentKey,
+        warning: !persistentKey
+          ? 'INTEGRATION_ENCRYPTION_KEY is not set in your server environment. Add a permanent 32+ character key so encrypted SMTP passwords survive server restarts and redeployments.'
+          : undefined,
+      });
+    } catch (error: any) {
+      console.error('[PUT /api/admin/smtp-settings] Error:', error);
+      return sendPublishError(res, error);
+    }
+  });
+
+  app.post('/api/admin/smtp-settings/test', requireAdmin, async (req: any, res) => {
+    try {
+      const body = req.body || {};
+      const sendTestTo = typeof body.sendTestTo === 'string' ? body.sendTestTo.trim() : '';
+
+      if (body.host && !isSafeSmtpHost(String(body.host))) {
+        return res.status(400).json({ success: false, error: 'Invalid or disallowed SMTP host.' });
+      }
+
+      const overridePass = typeof body.password === 'string' && body.password.trim().length > 0 ? body.password.trim() : undefined;
+      const check = await testSmtpConnection({
+        ...(body.host ? { host: String(body.host).trim() } : {}),
+        ...(body.port ? { port: Number(body.port) } : {}),
+        ...(body.encryption ? { encryption: body.encryption } : {}),
+        ...(body.username ? { user: String(body.username).trim() } : {}),
+        ...(overridePass ? { pass: overridePass } : {}),
+        ...(body.fromEmail ? { fromEmail: String(body.fromEmail).trim() } : {}),
+        ...(body.fromName ? { fromName: String(body.fromName).trim() } : {}),
+      });
+
+      if (!check.ok) {
+        return res.status(400).json({ success: false, verified: false, ...check });
+      }
+
+      if (sendTestTo) {
+        if (!isValidEmailLike(sendTestTo)) {
+          return res.status(400).json({ success: false, verified: true, error: 'Enter a valid recipient email for the test message.' });
+        }
+        const dispatch = await sendTestSmtpEmail(sendTestTo);
+        if (!dispatch.ok) {
+          return res.status(500).json({
+            success: false,
+            verified: true,
+            emailSent: false,
+            error: dispatch.error || 'SMTP connected, but test email failed to send.',
+          });
+        }
+        return res.json({
+          success: true,
+          verified: true,
+          emailSent: true,
+          messageId: dispatch.messageId,
+          source: dispatch.source,
+          message: `Connection verified and test email sent to ${sendTestTo}.`,
+        });
+      }
+
+      return res.json({ success: true, verified: true, emailSent: false, ...check });
+    } catch (error: any) {
+      console.error('[POST /api/admin/smtp-settings/test] Error:', error);
+      return sendPublishError(res, error);
+    }
+  });
+
+  app.get('/api/admin/settings-history', requireAdmin, async (req, res) => {
+    try {
+      const limit = Number(req.query.limit || 20);
+      const history = await getSiteSettingsHistory(limit);
+      res.json({ success: true, history });
+    } catch (error: any) {
+      console.error('[GET /api/admin/settings-history] Error:', error);
+      return sendPublishError(res, error);
+    }
+  });
+
+  app.get('/api/admin/security/encryption-status', requireAdmin, async (_req, res) => {
+    try {
+      const persistent = isPersistentEncryptionKeyConfigured();
+      const activePool = pool || getOrInitPool();
+      const stats = {
+        smtpEncrypted: 0,
+        smtpDecryptable: 0,
+        smtpNeedsRotation: 0,
+        smtpFailed: 0,
+        integrationsEncrypted: 0,
+        integrationsDecryptable: 0,
+        integrationsNeedsRotation: 0,
+        integrationsFailed: 0,
+      };
+
+      if (activePool) {
+        await ensureSiteSettingsTable();
+        const smtpRes = await activePool.query(
+          `SELECT smtp_password_encrypted FROM site_settings WHERE smtp_password_encrypted IS NOT NULL AND smtp_password_encrypted <> '';`
+        );
+        for (const r of smtpRes.rows) {
+          stats.smtpEncrypted++;
+          const dec = tryDecryptIntegrationCredentials(r.smtp_password_encrypted);
+          if (dec.ok) {
+            stats.smtpDecryptable++;
+            if (dec.needsRotation) stats.smtpNeedsRotation++;
+          } else {
+            stats.smtpFailed++;
+          }
+        }
+
+        const intCheck = await activePool.query(
+          `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'external_integrations') AS exists;`
+        );
+        if (intCheck.rows[0]?.exists) {
+          const intRes = await activePool.query(
+            `SELECT credentials_encrypted FROM external_integrations WHERE credentials_encrypted IS NOT NULL AND credentials_encrypted <> '';`
+          );
+          for (const r of intRes.rows) {
+            stats.integrationsEncrypted++;
+            const dec = tryDecryptIntegrationCredentials(r.credentials_encrypted);
+            if (dec.ok) {
+              stats.integrationsDecryptable++;
+              if (dec.needsRotation) stats.integrationsNeedsRotation++;
+            } else {
+              stats.integrationsFailed++;
+            }
+          }
+        }
+      }
+
+      res.json({
+        success: true,
+        persistentKeyConfigured: persistent,
+        keySource: getActiveEncryptionKeySource(),
+        keyFingerprint: getEncryptionKeyFingerprint(),
+        previousKeyCount: getPreviousRotationKeyCount(),
+        databaseConnected: Boolean(activePool),
+        stats,
+      });
+    } catch (error: any) {
+      console.error('[GET /api/admin/security/encryption-status] Error:', error);
+      return sendPublishError(res, error);
+    }
+  });
+
+  app.post('/api/admin/security/rotate-encryption-key', requireAdmin, async (req: any, res) => {
+    try {
+      if (!isPersistentEncryptionKeyConfigured()) {
+        return res.status(400).json({
+          success: false,
+          error: 'Cannot rotate keys while using an ephemeral in-memory key. Set a permanent INTEGRATION_ENCRYPTION_KEY in your hosting environment first.',
+        });
+      }
+      const activePool = pool || getOrInitPool();
+      if (!activePool) {
+        return res.status(503).json({
+          success: false,
+          error: 'Neon PostgreSQL database is not configured (DATABASE_URL missing).',
+        });
+      }
+
+      await ensureSiteSettingsTable();
+      let smtpRotated = 0;
+      let smtpSkipped = 0;
+      let smtpFailed = 0;
+      let integrationsRotated = 0;
+      let integrationsSkipped = 0;
+      let integrationsFailed = 0;
+
+      const smtpRes = await activePool.query(
+        `SELECT id, smtp_password_encrypted FROM site_settings WHERE smtp_password_encrypted IS NOT NULL AND smtp_password_encrypted <> '';`
+      );
+      for (const row of smtpRes.rows) {
+        const result = reEncryptIntegrationCredentials(row.smtp_password_encrypted);
+        if (!result.ok) {
+          smtpFailed++;
+        } else if (result.changed) {
+          await activePool.query(
+            `UPDATE site_settings SET smtp_password_encrypted = $1, updated_at = NOW() WHERE id = $2;`,
+            [result.cipherText, row.id]
+          );
+          smtpRotated++;
+        } else {
+          smtpSkipped++;
+        }
+      }
+
+      const intCheck = await activePool.query(
+        `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'external_integrations') AS exists;`
+      );
+      if (intCheck.rows[0]?.exists) {
+        const intRes = await activePool.query(
+          `SELECT id, credentials_encrypted FROM external_integrations WHERE credentials_encrypted IS NOT NULL AND credentials_encrypted <> '';`
+        );
+        for (const row of intRes.rows) {
+          const result = reEncryptIntegrationCredentials(row.credentials_encrypted);
+          if (!result.ok) {
+            integrationsFailed++;
+          } else if (result.changed) {
+            await activePool.query(
+              `UPDATE external_integrations SET credentials_encrypted = $1, updated_at = NOW() WHERE id = $2;`,
+              [result.cipherText, row.id]
+            );
+            integrationsRotated++;
+          } else {
+            integrationsSkipped++;
+          }
+        }
+      }
+
+      const performedBy = req.user?.email || 'Admin';
+      const fingerprint = getEncryptionKeyFingerprint();
+      await recordSiteSettingsHistory(
+        'security',
+        ['encryption_key_rotation'],
+        performedBy,
+        `Re-encrypted secrets under key fingerprint ${fingerprint} (SMTP rotated: ${smtpRotated}, Integrations rotated: ${integrationsRotated}, Failed: ${smtpFailed + integrationsFailed})`
+      );
+
+      res.json({
+        success: true,
+        keyFingerprint: fingerprint,
+        smtpRotated,
+        smtpSkipped,
+        smtpFailed,
+        integrationsRotated,
+        integrationsSkipped,
+        integrationsFailed,
+        message: `Key rotation completed. Re-encrypted ${smtpRotated + integrationsRotated} record(s) under key ${fingerprint}.`,
+      });
+    } catch (error: any) {
+      console.error('[POST /api/admin/security/rotate-encryption-key] Error:', error);
       return sendPublishError(res, error);
     }
   });

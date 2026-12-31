@@ -1037,7 +1037,7 @@ export default function ClientPortal({ onNavigateToTab: _onNavigateToTab }: { on
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                   <div className="md:col-span-2 relative rounded-2xl overflow-hidden aspect-video border border-slate-800">
                     <img
-                      src={getOptimizedImageUrl(currentProject.image, 1200, 80) || 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1200&q=80'}
+                      src={getOptimizedImageUrl(currentProject.image, 1200, 80) || '/images/services/site-supervision.webp'}
                       alt={currentProject.title}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"

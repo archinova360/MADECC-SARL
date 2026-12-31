@@ -50,7 +50,7 @@ export default function About() {
   const displayWhatsapp = settings?.whatsappNumber || settings?.phone || '+237 683 316 486';
   const waHref = `https://wa.me/${displayWhatsapp.replace(/[^0-9]/g, '')}`;
 
-  const DEFAULT_FALLBACK = 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=400&q=80';
+  const DEFAULT_FALLBACK = '/images/services/site-supervision.webp';
 
   const fetchDocs = async () => {
     try {

@@ -2480,11 +2480,66 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
         </div>
 
         {/* Header Right Quick Actions & Profile */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          {/* Direct Public Website (Home) Button */}
+          <button
+            onClick={() => setCurrentTab('home')}
+            className="min-h-[44px] px-3 py-1.5 font-bold text-xs rounded-xl flex items-center gap-1.5 border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 transition-all shrink-0 cursor-pointer"
+            title="Return to the public MADECC GROUP website"
+            id="admin-topbar-home-btn"
+          >
+            <Globe className="w-4 h-4 text-amber-400" />
+            <span className="hidden lg:inline">Website</span>
+          </button>
+
+          {/* Direct Dashboard Home Button */}
+          <button
+            onClick={() => setActiveAdminTab('command-center')}
+            className={`min-h-[44px] px-3 py-1.5 font-bold text-xs rounded-xl flex items-center gap-1.5 border transition-all shrink-0 cursor-pointer ${
+              activeAdminTab === 'command-center'
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700'
+            }`}
+            title="Go to Dashboard Home"
+            id="admin-topbar-dashboard-home-btn"
+          >
+            <LayoutDashboard className="w-4 h-4 text-amber-400" />
+            <span className="hidden lg:inline">Dashboard</span>
+          </button>
+
+          {/* Enterprise Control Center (Multi-Domain, Ownership, Staff & Role Portals) */}
+          <button
+            onClick={() => {
+              window.history.pushState({}, '', '/enterprise-control');
+              setCurrentTab('enterprise-control');
+            }}
+            className="min-h-[44px] px-3 py-1.5 font-bold text-xs rounded-xl flex items-center gap-1.5 border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 transition-all shrink-0 cursor-pointer"
+            title="Open Enterprise Control Center (Domains, Staff Provisioning, Roles & Portals)"
+            id="admin-topbar-enterprise-control-btn"
+          >
+            <Shield className="w-4 h-4 text-amber-400" />
+            <span className="hidden xl:inline">Enterprise Control</span>
+          </button>
+
+          {/* Direct Website & Email Settings Button */}
+          <button
+            onClick={() => setActiveAdminTab('cms-settings')}
+            className={`min-h-[44px] px-3 py-1.5 font-bold text-xs rounded-xl flex items-center gap-1.5 border transition-all shrink-0 cursor-pointer ${
+              activeAdminTab === 'cms-settings'
+                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700'
+            }`}
+            title="Open Website, SEO, AdSense, and SMTP Email Settings"
+            id="admin-topbar-settings-btn"
+          >
+            <Settings className="w-4 h-4" />
+            <span className="hidden xl:inline">Settings</span>
+          </button>
+
           {/* Direct Client Portal Access Button */}
           <button
             onClick={() => setActiveAdminTab('erp-portal' as any)}
-            className={`px-3 py-1.5 font-bold text-xs rounded-xl flex items-center gap-1.5 border transition-all shrink-0 ${
+            className={`min-h-[44px] px-3 py-1.5 font-bold text-xs rounded-xl flex items-center gap-1.5 border transition-all shrink-0 ${
               activeAdminTab === 'erp-portal' || activeAdminTab === 'erp-clients'
                 ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow'
                 : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
@@ -2499,7 +2554,7 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
           {/* Direct SaaS Cloud Control Plane Access Button */}
           <button
             onClick={() => setActiveAdminTab('saas-cloud')}
-            className={`px-3 py-1.5 font-bold text-xs rounded-xl flex items-center gap-1.5 border transition-all shrink-0 ${
+            className={`min-h-[44px] px-3 py-1.5 font-bold text-xs rounded-xl flex items-center gap-1.5 border transition-all shrink-0 ${
               activeAdminTab === 'saas-cloud'
                 ? 'bg-sky-500 text-slate-950 border-sky-400 shadow'
                 : 'bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border-sky-500/30'

@@ -34,6 +34,7 @@ require_once MADECC_CORE_DIR . 'includes/class-madecc-rest-sync.php';
 require_once MADECC_CORE_DIR . 'includes/class-madecc-admin-menus.php';
 require_once MADECC_CORE_DIR . 'includes/class-madecc-shortcodes.php';
 require_once MADECC_CORE_DIR . 'includes/class-madecc-gutenberg-blocks.php';
+require_once MADECC_CORE_DIR . 'includes/class-madecc-portal-auth-bridge.php';
 
 register_activation_hook(__FILE__, static function (): void {
     global $wpdb;
@@ -115,3 +116,4 @@ MADECC_Rest_Sync::init();
 MADECC_Admin_Menus::init();
 MADECC_Shortcodes::init();
 MADECC_Gutenberg_Blocks::init();
+MADECC_Portal_Auth_Bridge::init();

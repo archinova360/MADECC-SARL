@@ -459,7 +459,7 @@ Do NOT write any email subject lines or metadata. Output ONLY the clean HTML ema
           </p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-            MADECC GROUP S.A.R.L. &bull; Yaounde Mbankolo &amp; Douala, Cameroon<br />
+            MADECC GROUP &bull; Yaoundé (Mbankolo), Cameroon &bull; NIU: P030217852934P (Registration pending)<br />
             Email: <a href="mailto:kreboya603@gmail.com" style="color: #f59e0b; text-decoration: none;">kreboya603@gmail.com</a> | Tel: +237 683 316 486
           </p>
         </div>

@@ -2,6 +2,10 @@ import { pool, db, getOrInitPool } from './index.ts';
 import { siteSettings } from './schema.ts';
 import { eq } from 'drizzle-orm';
 import { ROOT_MEDIA_CONFIG, resolvePreferredMediaUrl } from './rootMediaConfig.ts';
+import {
+  encryptIntegrationCredentials,
+  tryDecryptIntegrationCredentials,
+} from '../server/integrations/cryptoHelper.ts';
 
 const DEFAULT_ROOT_LOGO_URL = resolvePreferredMediaUrl(
   [
@@ -58,8 +62,43 @@ export interface SiteSettingsData {
   timezone?: string;
   developerPortalConfig?: any;
   discoveryConfig?: any;
+  analyticsConfig?: {
+    enabled?: boolean;
+    gaMeasurementId?: string;
+    searchConsoleVerification?: string;
+  };
+  adsenseConfig?: {
+    enabled?: boolean;
+    publisherId?: string;
+    autoAdsEnabled?: boolean;
+    adsTxtLine?: string;
+  };
+  smtpConfigured?: boolean;
   updatedBy?: string;
   updatedAt?: string | Date;
+}
+
+export interface SmtpConfigRecord {
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  encryption?: 'ssl' | 'starttls' | 'none';
+  username?: string;
+  fromEmail?: string;
+  fromName?: string;
+  replyTo?: string;
+  adminNotifyEmail?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface SiteSettingsHistoryEntry {
+  id: number;
+  section: string;
+  changedKeys: string[];
+  performedBy: string;
+  summary: string;
+  createdAt: string;
 }
 
 export const CANONICAL_SITE_SETTINGS: Required<Omit<SiteSettingsData, 'id' | 'updatedAt'>> = {
@@ -97,7 +136,7 @@ export const CANONICAL_SITE_SETTINGS: Required<Omit<SiteSettingsData, 'id' | 'up
   themeSettings: {
     primaryColor: '#002B49',
     accentColor: '#D99B26',
-    fontHeading: 'Cabinet Grotesk',
+    fontHeading: 'Inter',
     fontBody: 'Inter',
     borderRadius: '8px'
   },
@@ -147,6 +186,18 @@ export const CANONICAL_SITE_SETTINGS: Required<Omit<SiteSettingsData, 'id' | 'up
     llmsSummary: 'MADECC GROUP — Cameroon civil engineering, building construction, cost estimation, legal governance, and developer API platform based in Yaoundé.',
     customRobotsDirectives: ''
   },
+  analyticsConfig: {
+    enabled: false,
+    gaMeasurementId: '',
+    searchConsoleVerification: ''
+  },
+  adsenseConfig: {
+    enabled: true,
+    publisherId: 'ca-pub-7227721489757915',
+    autoAdsEnabled: true,
+    adsTxtLine: 'google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0'
+  },
+  smtpConfigured: false,
   updatedBy: 'Kasah Rodrick Reboya'
 };
 
@@ -214,6 +265,10 @@ export async function ensureSiteSettingsTable(force = false): Promise<void> {
           timezone TEXT DEFAULT 'Africa/Douala',
           developer_portal_config JSONB DEFAULT '{}'::jsonb,
           discovery_config JSONB DEFAULT '{}'::jsonb,
+          smtp_config JSONB DEFAULT '{}'::jsonb,
+          smtp_password_encrypted TEXT,
+          analytics_config JSONB DEFAULT '{"enabled":false,"gaMeasurementId":"","searchConsoleVerification":""}'::jsonb,
+          adsense_config JSONB DEFAULT '{"enabled":true,"publisherId":"ca-pub-7227721489757915","autoAdsEnabled":true,"adsTxtLine":"google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0"}'::jsonb,
           updated_by TEXT DEFAULT 'Kasah Rodrick Reboya',
           updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
         );
@@ -260,6 +315,10 @@ export async function ensureSiteSettingsTable(force = false): Promise<void> {
         "timezone TEXT DEFAULT 'Africa/Douala'",
         "developer_portal_config JSONB DEFAULT '{}'::jsonb",
         "discovery_config JSONB DEFAULT '{}'::jsonb",
+        "smtp_config JSONB DEFAULT '{}'::jsonb",
+        "smtp_password_encrypted TEXT",
+        "analytics_config JSONB DEFAULT '{\"enabled\":false,\"gaMeasurementId\":\"\",\"searchConsoleVerification\":\"\"}'::jsonb",
+        "adsense_config JSONB DEFAULT '{\"enabled\":true,\"publisherId\":\"ca-pub-7227721489757915\",\"autoAdsEnabled\":true,\"adsTxtLine\":\"google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0\"}'::jsonb",
         "updated_by TEXT DEFAULT 'Kasah Rodrick Reboya'",
         "updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now()"
       ];
@@ -268,6 +327,18 @@ export async function ensureSiteSettingsTable(force = false): Promise<void> {
         const colName = colDef.split(' ')[0];
         await client.query(`ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS ${colName} ${colDef.substring(colName.length)};`);
       }
+
+      // 2b. Create configuration audit/version history table (never stores plaintext passwords)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS site_settings_history (
+          id SERIAL PRIMARY KEY,
+          section TEXT NOT NULL DEFAULT 'general',
+          changed_keys JSONB NOT NULL DEFAULT '[]'::jsonb,
+          performed_by TEXT NOT NULL DEFAULT 'Admin',
+          summary TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now() NOT NULL
+        );
+      `);
 
       // 3. Ensure singleton record with ID = 1 exists
       await client.query(
@@ -397,6 +468,19 @@ export function formatSiteSettingsRow(row: any): SiteSettingsData {
     discoveryConfig: (row.discovery_config && Object.keys(row.discovery_config).length > 0)
       ? row.discovery_config
       : (row.discoveryConfig ?? CANONICAL_SITE_SETTINGS.discoveryConfig),
+    analyticsConfig: (row.analytics_config && Object.keys(row.analytics_config).length > 0)
+      ? row.analytics_config
+      : (row.analyticsConfig ?? CANONICAL_SITE_SETTINGS.analyticsConfig),
+    adsenseConfig: (row.adsense_config && Object.keys(row.adsense_config).length > 0)
+      ? row.adsense_config
+      : (row.adsenseConfig ?? CANONICAL_SITE_SETTINGS.adsenseConfig),
+    // Never return smtp_password_encrypted or raw SMTP credentials in public site settings!
+    smtpConfigured: Boolean(
+      (row.smtp_config?.host || row.smtpConfig?.host) &&
+      (row.smtp_config?.username || row.smtpConfig?.username) &&
+      (row.smtp_password_encrypted || row.smtpPasswordEncrypted) &&
+      (row.smtp_config?.enabled !== false)
+    ),
     updatedBy: row.updated_by ?? row.updatedBy ?? CANONICAL_SITE_SETTINGS.updatedBy,
     updatedAt: row.updated_at ?? row.updatedAt ?? new Date()
   };
@@ -493,6 +577,8 @@ export async function upsertSiteSettings(
     timezone: inputData.timezone !== undefined ? inputData.timezone : current.timezone,
     developerPortalConfig: inputData.developerPortalConfig !== undefined ? inputData.developerPortalConfig : current.developerPortalConfig,
     discoveryConfig: inputData.discoveryConfig !== undefined ? inputData.discoveryConfig : current.discoveryConfig,
+    analyticsConfig: inputData.analyticsConfig !== undefined ? inputData.analyticsConfig : current.analyticsConfig,
+    adsenseConfig: inputData.adsenseConfig !== undefined ? inputData.adsenseConfig : current.adsenseConfig,
     updatedBy: updatedBy || current.updatedBy,
   };
 
@@ -508,11 +594,12 @@ export async function upsertSiteSettings(
         share_headline, share_description, logo_url, favicon_url, legal_status,
         rccm_number, niu_tax_id, theme_settings, global_seo, navigation_links,
         footer_content, emergency_banner, timezone, developer_portal_config, discovery_config,
+        analytics_config, adsense_config,
         updated_by, updated_at
       ) VALUES (
         1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
         $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34,
-        $35, $36, $37, $38, $39, $40, NOW()
+        $35, $36, $37, $38, $39, $40, $41, $42, NOW()
       )
       ON CONFLICT (id) DO UPDATE SET
         site_name = EXCLUDED.site_name,
@@ -554,6 +641,8 @@ export async function upsertSiteSettings(
         timezone = EXCLUDED.timezone,
         developer_portal_config = EXCLUDED.developer_portal_config,
         discovery_config = EXCLUDED.discovery_config,
+        analytics_config = EXCLUDED.analytics_config,
+        adsense_config = EXCLUDED.adsense_config,
         updated_by = EXCLUDED.updated_by,
         updated_at = NOW()
       RETURNING *;
@@ -599,11 +688,15 @@ export async function upsertSiteSettings(
       merged.timezone || 'Africa/Douala',
       typeof merged.developerPortalConfig === 'object' ? JSON.stringify(merged.developerPortalConfig) : (merged.developerPortalConfig || '{}'),
       typeof merged.discoveryConfig === 'object' ? JSON.stringify(merged.discoveryConfig) : (merged.discoveryConfig || '{}'),
+      typeof merged.analyticsConfig === 'object' ? JSON.stringify(merged.analyticsConfig) : (merged.analyticsConfig || '{}'),
+      typeof merged.adsenseConfig === 'object' ? JSON.stringify(merged.adsenseConfig) : (merged.adsenseConfig || '{}'),
       merged.updatedBy
     ];
 
     try {
       const res = await activePool.query(query, values);
+      const changedKeys = Object.keys(inputData || {}).filter((k) => k !== 'updatedAt' && k !== 'id');
+      await recordSiteSettingsHistory('site_settings', changedKeys, merged.updatedBy || 'Admin', `Updated site settings (${changedKeys.length} field(s))`);
       return formatSiteSettingsRow(res.rows[0]);
     } catch (err: any) {
       console.warn('[SITE_SETTINGS] Raw upsert failed, retrying after table repair:', err.message);
@@ -620,4 +713,154 @@ export async function upsertSiteSettings(
   err.status = 503;
   err.code = 'DATABASE_NOT_CONFIGURED';
   throw err;
+}
+
+/**
+ * Retrieves encrypted SMTP settings strictly for server-side mail transport & admin verification.
+ * NEVER return the plaintext `password` to any client API response.
+ */
+export async function getSmtpDbCredentials(): Promise<{
+  config: SmtpConfigRecord;
+  password: string;
+  hasStoredPassword: boolean;
+  passwordHint: string;
+  decryptionFailed: boolean;
+}> {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) {
+    return { config: {}, password: '', hasStoredPassword: false, passwordHint: '', decryptionFailed: false };
+  }
+  if (!tableEnsured) {
+    await ensureSiteSettingsTable();
+  }
+  const res = await activePool.query('SELECT smtp_config, smtp_password_encrypted FROM site_settings ORDER BY id ASC LIMIT 1;');
+  const row = res.rows[0];
+  if (!row) {
+    return { config: {}, password: '', hasStoredPassword: false, passwordHint: '', decryptionFailed: false };
+  }
+  const config: SmtpConfigRecord = (row.smtp_config && typeof row.smtp_config === 'object') ? row.smtp_config : {};
+  const cipher: string = row.smtp_password_encrypted || '';
+  if (!cipher) {
+    return { config, password: '', hasStoredPassword: false, passwordHint: '', decryptionFailed: false };
+  }
+  const decrypted = tryDecryptIntegrationCredentials(cipher);
+  if (!decrypted.ok) {
+    return { config, password: '', hasStoredPassword: true, passwordHint: 'Key mismatch — re-enter', decryptionFailed: true };
+  }
+  const pwd = decrypted.data.password || '';
+  const hint = pwd ? `••••${pwd.slice(-Math.min(4, pwd.length))}` : '';
+  return { config, password: pwd, hasStoredPassword: Boolean(pwd), passwordHint: hint, decryptionFailed: false };
+}
+
+/**
+ * Persists SMTP settings in Neon PostgreSQL with AES-256-GCM encryption for the password.
+ * If `password` is omitted/empty, preserves the existing encrypted password.
+ * Pass `clearPassword: true` to explicitly remove it.
+ */
+export async function saveSmtpDbSettings(
+  input: SmtpConfigRecord & { password?: string; clearPassword?: boolean },
+  updatedBy: string
+): Promise<{ config: SmtpConfigRecord; hasStoredPassword: boolean; passwordHint: string }> {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) {
+    const err: any = new Error('Neon PostgreSQL database is not configured (DATABASE_URL missing). SMTP settings cannot be persisted.');
+    err.status = 503;
+    err.code = 'DATABASE_NOT_CONFIGURED';
+    throw err;
+  }
+  await ensureSiteSettingsTable();
+
+  const existing = await activePool.query('SELECT smtp_config, smtp_password_encrypted FROM site_settings ORDER BY id ASC LIMIT 1;');
+  const prevRow = existing.rows[0] || {};
+  const prevCfg: SmtpConfigRecord = (prevRow.smtp_config && typeof prevRow.smtp_config === 'object') ? prevRow.smtp_config : {};
+  let encryptedPwd: string | null = prevRow.smtp_password_encrypted || null;
+  let hasStoredPassword = Boolean(encryptedPwd);
+  let passwordHint = '';
+
+  if (input.clearPassword) {
+    encryptedPwd = null;
+    hasStoredPassword = false;
+  } else if (typeof input.password === 'string' && input.password.trim().length > 0) {
+    const rawPwd = input.password.trim();
+    encryptedPwd = encryptIntegrationCredentials({ password: rawPwd });
+    hasStoredPassword = true;
+    passwordHint = `••••${rawPwd.slice(-Math.min(4, rawPwd.length))}`;
+  } else if (encryptedPwd) {
+    const dec = tryDecryptIntegrationCredentials(encryptedPwd);
+    const pwd = dec.ok ? (dec.data.password || '') : '';
+    passwordHint = pwd ? `••••${pwd.slice(-Math.min(4, pwd.length))}` : 'Encrypted';
+  }
+
+  const nextCfg: SmtpConfigRecord = {
+    enabled: input.enabled !== undefined ? Boolean(input.enabled) : (prevCfg.enabled ?? true),
+    host: (input.host ?? prevCfg.host ?? '').trim(),
+    port: Number(input.port ?? prevCfg.port ?? 587) || 587,
+    encryption: (input.encryption === 'ssl' || input.encryption === 'starttls' || input.encryption === 'none')
+      ? input.encryption
+      : (prevCfg.encryption || ((Number(input.port ?? prevCfg.port ?? 587) === 465) ? 'ssl' : 'starttls')),
+    username: (input.username ?? prevCfg.username ?? '').trim(),
+    fromEmail: (input.fromEmail ?? prevCfg.fromEmail ?? input.username ?? '').trim(),
+    fromName: (input.fromName ?? prevCfg.fromName ?? 'MADECC GROUP').trim(),
+    replyTo: (input.replyTo ?? prevCfg.replyTo ?? input.fromEmail ?? input.username ?? '').trim(),
+    adminNotifyEmail: (input.adminNotifyEmail ?? prevCfg.adminNotifyEmail ?? input.username ?? '').trim(),
+    updatedAt: new Date().toISOString(),
+    updatedBy,
+  };
+
+  await activePool.query(
+    `UPDATE site_settings SET smtp_config = $1::jsonb, smtp_password_encrypted = $2, updated_by = $3, updated_at = NOW() WHERE id = (SELECT id FROM site_settings ORDER BY id ASC LIMIT 1);`,
+    [JSON.stringify(nextCfg), encryptedPwd, updatedBy]
+  );
+
+  await recordSiteSettingsHistory(
+    'smtp',
+    ['host', 'port', 'encryption', 'username', 'fromEmail', 'fromName', 'replyTo', 'adminNotifyEmail', 'enabled', ...(input.password ? ['password(encrypted)'] : [])],
+    updatedBy,
+    `Saved SMTP configuration (${nextCfg.host}:${nextCfg.port}, ${nextCfg.encryption?.toUpperCase()})`
+  );
+
+  return { config: nextCfg, hasStoredPassword, passwordHint };
+}
+
+export async function recordSiteSettingsHistory(
+  section: string,
+  changedKeys: string[],
+  performedBy: string,
+  summary: string
+): Promise<void> {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) return;
+  try {
+    await activePool.query(
+      `INSERT INTO site_settings_history (section, changed_keys, performed_by, summary) VALUES ($1, $2::jsonb, $3, $4);`,
+      [section, JSON.stringify(changedKeys), performedBy || 'Admin', summary]
+    );
+  } catch (err: any) {
+    console.warn('[SITE_SETTINGS_HISTORY] Failed to log change:', err?.message || err);
+  }
+}
+
+export async function getSiteSettingsHistory(limit = 20): Promise<SiteSettingsHistoryEntry[]> {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) return [];
+  if (!tableEnsured) {
+    await ensureSiteSettingsTable();
+  }
+  try {
+    const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+    const res = await activePool.query(
+      `SELECT id, section, changed_keys, performed_by, summary, created_at FROM site_settings_history ORDER BY created_at DESC LIMIT $1;`,
+      [safeLimit]
+    );
+    return res.rows.map((r: any) => ({
+      id: r.id,
+      section: r.section,
+      changedKeys: Array.isArray(r.changed_keys) ? r.changed_keys : [],
+      performedBy: r.performed_by,
+      summary: r.summary,
+      createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+    }));
+  } catch {
+    return [];
+  }
 }

@@ -83,7 +83,7 @@ export function BeforeAfterGallery() {
           <div className="absolute inset-0 bg-slate-900">
             {!afterFailed ? (
               <img 
-                src={getOptimizedImageUrl('https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1200&q=80', 1200, 80)} 
+                src={getOptimizedImageUrl('/images/services/building-construction.webp', 1200, 80)} 
                 alt="Completed Structural Execution" 
                 className="w-full h-full object-cover"
                 referrerPolicy="no-referrer"
@@ -109,7 +109,7 @@ export function BeforeAfterGallery() {
           >
             {!beforeFailed ? (
               <img 
-                src={getOptimizedImageUrl('https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=1200&q=80', 1200, 80)} 
+                src={getOptimizedImageUrl('/images/services/stairwell-formwork.webp', 1200, 80)} 
                 alt="Initial Site Excavation" 
                 className="w-full h-full object-cover filter contrast-110"
                 referrerPolicy="no-referrer"

@@ -455,7 +455,7 @@ router.post('/checkout/request-access', async (req: Request, res: Response) => {
           <p style="font-size: 13px; color: #64748b; line-height: 1.5;">If you selected a paid tier, our billing team will verify your transaction reference and provision production credentials within 24 hours.</p>
           <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
           <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-            MADECC GROUP S.A.R.L. &bull; Developer Platform<br/>
+            MADECC GROUP &bull; Developer Platform &bull; NIU: P030217852934P (Registration pending)<br/>
             Tel: +237 683 316 486
           </p>
         </div>

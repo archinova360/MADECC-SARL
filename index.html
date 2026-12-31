@@ -143,8 +143,6 @@
     <!-- Performance Preconnections & Resource Hints -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="preconnect" href="https://images.unsplash.com" crossorigin />
-    <link rel="dns-prefetch" href="https://images.unsplash.com" />
 
     <!-- Non-Blocking Asynchronous Google Fonts Loading without inline onload attribute -->
     <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" />
@@ -195,15 +193,57 @@
     </script>
 
     <style>html,body{background-color:#0a0a0b;color:#e2e8f0;margin:0}main{min-height:100vh}</style>
-    <!-- Google AdSense Verification & Non-Blocking Async Tag (always discoverable on first crawl for AdSense approval) -->
+    <!-- Google AdSense Verification (always discoverable on first crawl; script loads on public pages only, never on admin/login/portal/verify routes) -->
     <meta name="google-adsense-account" content="ca-pub-7227721489757915" />
-    <script
-      async
-      src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7227721489757915"
-      crossorigin="anonymous"
-    ></script>
+    <script>
+      (function() {
+        var path = (window.location && window.location.pathname || '/').toLowerCase();
+        var privatePrefixes = ['/admin', '/madecc-group-terminal', '/super-admin', '/client-portal', '/portal', '/client/', '/login', '/register', '/verify', '/auth'];
+        var isPrivate = privatePrefixes.some(function(p) {
+          return path === p || path.indexOf(p.endsWith('/') ? p : p + '/') === 0;
+        });
+        if (!isPrivate) {
+          var s = document.createElement('script');
+          s.async = true;
+          s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7227721489757915';
+          s.crossOrigin = 'anonymous';
+          document.head.appendChild(s);
+        }
+      })();
+    </script>
   </head>
   <body>
+    <noscript>
+      <main style="max-width:960px;margin:0 auto;padding:32px 20px;font-family:Inter,Arial,sans-serif;line-height:1.65;color:#e2e8f0;background:#0a0a0b;">
+        <h1>MADECC GROUP — Construction &amp; Civil Engineering in Cameroon</h1>
+        <p>MADECC GROUP is a founder-led civil engineering, construction management, quantity surveying, and digital construction solutions enterprise based in Mbankolo, Yaoundé, Cameroon (individual establishment registration pending; Taxpayer Identification Number NIU: P030217852934P; Founder: Kasah Rodrick Reboya).</p>
+        <h2>Core Services</h2>
+        <ul>
+          <li>Civil &amp; Structural Engineering (reinforced concrete, foundations, structural steelwork)</li>
+          <li>Architectural Design, Site Planning &amp; 3D Visualization</li>
+          <li>Quantity Surveying, Bills of Quantities (BoQ) &amp; Construction Cost Estimation</li>
+          <li>Building Construction, MEP Plumbing &amp; Drainage, and Turnkey Project Supervision</li>
+          <li>Web Development &amp; Digital Construction Management Tools</li>
+        </ul>
+        <h2>Contact &amp; Official Pages</h2>
+        <p>Address: Mbankolo, Yaoundé, Centre Region, Cameroon | Phone: +237 671 063 511 | Email: contact@madeccgroup.online</p>
+        <nav aria-label="Primary pages">
+          <a href="/">Home</a> |
+          <a href="/about">About Us</a> |
+          <a href="/services">Services</a> |
+          <a href="/projects">Projects</a> |
+          <a href="/blog">Blog &amp; Insights</a> |
+          <a href="/budget-calculator">Budget Calculator</a> |
+          <a href="/construction-cost-guide">Cost Guide</a> |
+          <a href="/faq">Help &amp; FAQ</a> |
+          <a href="/contact">Contact</a> |
+          <a href="/privacy">Privacy Policy</a> |
+          <a href="/cookies">Cookie Policy</a> |
+          <a href="/terms">Terms of Service</a> |
+          <a href="/disclaimer">Disclaimer</a>
+        </nav>
+      </main>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
 

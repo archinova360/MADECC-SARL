@@ -432,6 +432,18 @@ export interface SiteSettings {
     linkUrl?: string;
     badgeType?: 'info' | 'warning' | 'urgent';
   };
+  analyticsConfig?: {
+    enabled?: boolean;
+    gaMeasurementId?: string;
+    searchConsoleVerification?: string;
+  };
+  adsenseConfig?: {
+    enabled?: boolean;
+    publisherId?: string;
+    autoAdsEnabled?: boolean;
+    adsTxtLine?: string;
+  };
+  smtpConfigured?: boolean;
   updatedBy?: string;
   updatedAt: string;
 }

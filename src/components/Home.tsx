@@ -73,7 +73,7 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
       id: 2,
       title: `${tenant.name} — Precision Civil Engineering & Execution`,
       subtitle: `${tenant.settings?.tagline || 'Structural calculation, zero-harm standards, and transparent BOQ deliverables.'} Operating across ${tenant.country || 'Cameroon'}.`,
-      imageUrl: 'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1600&q=80',
+      imageUrl: '/images/services/building-construction.webp',
       displayOrder: 2,
       active: true,
     }
@@ -111,7 +111,7 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
           id: 2,
           title: `${profile.tenant.name} — Civil Engineering & Project Execution`,
           subtitle: `${profile.tenant.settings?.tagline || 'Structural calculations and engineered deliverables.'} Standards-aligned execution in ${profile.tenant.country || 'Cameroon'}.`,
-          imageUrl: 'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=1600&q=80',
+          imageUrl: '/images/services/building-construction.webp',
           displayOrder: 2,
           active: true,
         }

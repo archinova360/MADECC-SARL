@@ -289,14 +289,14 @@ export default function Navbar({
                       setToolsDropdownOpen(false);
                       setCompanyDropdownOpen(false);
                     }}
-                    className={`relative px-3 py-2 rounded-md font-sans text-sm font-medium transition-colors cursor-pointer select-none whitespace-nowrap ${
+                    className={`relative min-h-[44px] px-3 py-2 rounded-md font-sans text-[15px] font-medium transition-colors cursor-pointer select-none whitespace-nowrap inline-flex items-center ${
                       isActive 
                         ? theme === 'light'
                           ? 'bg-amber-500/15 text-amber-800 font-bold border border-amber-500/30'
                           : 'bg-slate-800/80 text-amber-400 font-bold border border-amber-500/20'
                         : theme === 'light'
                           ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
-                          : 'text-slate-300 hover:text-white'
+                          : 'text-slate-200 hover:text-white'
                     }`}
                     id={`nav-link-${item.id}`}
                     aria-current={isActive ? 'page' : undefined}

@@ -32,6 +32,7 @@ import { notifyCmsContentUpdated } from '../lib/cmsSync.ts';
 import { uploadMediaAssetDirect, SAFE_ADMIN_IMAGE_ACCEPT } from '../lib/directMediaUpload.ts';
 import { parseSafeJsonResponse } from '../lib/safeApiFetch.ts';
 import CmsMediaLibrary from './CmsMediaLibrary.tsx';
+import AdminSmtpAndSeoSettings from './AdminSmtpAndSeoSettings.tsx';
 
 export default function CmsSiteSettings() {
   const { refreshSettings } = useSiteSettings();
@@ -43,7 +44,7 @@ export default function CmsSiteSettings() {
   const [mediaPickerTarget, setMediaPickerTarget] = useState<'logoUrl' | 'faviconUrl' | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [activeSubTab, setActiveSubTab] = useState<'general' | 'contacts' | 'payments' | 'appearance' | 'social_share' | 'navigation' | 'footer' | 'emergency'>('general');
+  const [activeSubTab, setActiveSubTab] = useState<'general' | 'contacts' | 'payments' | 'appearance' | 'social_share' | 'navigation' | 'footer' | 'emergency' | 'analytics_adsense' | 'email_smtp'>('general');
 
   const isDirty = Boolean(settings && lastSavedSnapshot && JSON.stringify(settings) !== lastSavedSnapshot);
 
@@ -206,6 +207,8 @@ export default function CmsSiteSettings() {
           { id: 'social_share', label: 'Social & Share Links', icon: Share2 },
           { id: 'navigation', label: 'Header Navigation', icon: Navigation },
           { id: 'footer', label: 'Footer & Certifications', icon: Sliders },
+          { id: 'analytics_adsense', label: 'Analytics & AdSense', icon: Sparkles },
+          { id: 'email_smtp', label: 'Email & SMTP Server', icon: Mail },
           { id: 'emergency', label: 'Emergency Banner', icon: ShieldAlert }
         ].map(tab => {
           const Icon = tab.icon;
@@ -356,10 +359,10 @@ export default function CmsSiteSettings() {
                   <label className="block text-[11px] text-slate-300 mb-1">Legal Status / Entity</label>
                   <input
                     type="text"
-                    value={settings.legalStatus || 'SARL (Société à Responsabilité Limitée)'}
+                    value={settings.legalStatus || 'Individual establishment registration pending'}
                     onChange={e => setSettings({ ...settings, legalStatus: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-750 rounded px-2.5 py-1.5 text-xs text-white focus:border-amber-500"
-                    placeholder="e.g. SARL"
+                    className="w-full min-h-[44px] bg-slate-900 border border-slate-750 rounded px-2.5 py-2 text-sm text-white focus:border-amber-500"
+                    placeholder="e.g. Individual establishment registration pending"
                   />
                 </div>
                 <div>
@@ -1358,7 +1361,129 @@ export default function CmsSiteSettings() {
             </div>
           </div>
         )}
+
+        {/* 6. Google Analytics & AdSense Settings (Persisted in Neon PostgreSQL) */}
+        {activeSubTab === 'analytics_adsense' && (
+          <div className="space-y-6">
+            <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-xl space-y-4">
+              <h4 className="text-base font-bold text-amber-400">Google Analytics &amp; Search Console</h4>
+              <p className="text-sm text-slate-300">
+                Save your official measurement and site verification codes permanently to Neon PostgreSQL.
+              </p>
+              <label className="flex items-center gap-3 cursor-pointer text-sm font-semibold text-white min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.analyticsConfig?.enabled)}
+                  onChange={e => setSettings({
+                    ...settings,
+                    analyticsConfig: { ...settings.analyticsConfig, enabled: e.target.checked }
+                  })}
+                  className="w-5 h-5 accent-amber-500 rounded"
+                />
+                Enable Google Analytics Tracking
+              </label>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-200 mb-1.5">GA4 Measurement ID</label>
+                  <input
+                    type="text"
+                    value={settings.analyticsConfig?.gaMeasurementId || ''}
+                    onChange={e => setSettings({
+                      ...settings,
+                      analyticsConfig: { ...settings.analyticsConfig, gaMeasurementId: e.target.value.trim() }
+                    })}
+                    placeholder="G-XXXXXXXXXX"
+                    className="w-full min-h-[44px] bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-base font-mono text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-200 mb-1.5">Google Search Console Meta Verification</label>
+                  <input
+                    type="text"
+                    value={settings.analyticsConfig?.searchConsoleVerification || ''}
+                    onChange={e => setSettings({
+                      ...settings,
+                      analyticsConfig: { ...settings.analyticsConfig, searchConsoleVerification: e.target.value.trim() }
+                    })}
+                    placeholder="Paste verification content token"
+                    className="w-full min-h-[44px] bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-base font-mono text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="p-5 bg-slate-950/80 border border-slate-800 rounded-xl space-y-4">
+              <h4 className="text-base font-bold text-amber-400">Google AdSense Publisher Settings</h4>
+              <p className="text-sm text-slate-300">
+                Ads are automatically blocked on private routes (Admin, Client Portal, Login, and Verification pages) to stay compliant with Google AdSense policies.
+              </p>
+              <label className="flex items-center gap-3 cursor-pointer text-sm font-semibold text-white min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={settings.adsenseConfig?.enabled !== false}
+                  onChange={e => setSettings({
+                    ...settings,
+                    adsenseConfig: { ...settings.adsenseConfig, enabled: e.target.checked }
+                  })}
+                  className="w-5 h-5 accent-amber-500 rounded"
+                />
+                Enable Google AdSense on Public Content Pages
+              </label>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-200 mb-1.5">Publisher ID</label>
+                  <input
+                    type="text"
+                    value={settings.adsenseConfig?.publisherId || 'ca-pub-7227721489757915'}
+                    onChange={e => setSettings({
+                      ...settings,
+                      adsenseConfig: { ...settings.adsenseConfig, publisherId: e.target.value.trim() }
+                    })}
+                    placeholder="ca-pub-XXXXXXXXXXXXXXXX"
+                    className="w-full min-h-[44px] bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-base font-mono text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <label className="flex items-center gap-3 cursor-pointer text-sm font-semibold text-slate-200 min-h-[44px]">
+                    <input
+                      type="checkbox"
+                      checked={settings.adsenseConfig?.autoAdsEnabled !== false}
+                      onChange={e => setSettings({
+                        ...settings,
+                        adsenseConfig: { ...settings.adsenseConfig, autoAdsEnabled: e.target.checked }
+                      })}
+                      className="w-5 h-5 accent-amber-500 rounded"
+                    />
+                    Allow Auto Ads on Public Pages
+                  </label>
+                </div>
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-slate-200 mb-1.5">Authorized ads.txt Entry</label>
+                <input
+                  type="text"
+                  value={settings.adsenseConfig?.adsTxtLine || 'google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0'}
+                  onChange={e => setSettings({
+                    ...settings,
+                    adsenseConfig: { ...settings.adsenseConfig, adsTxtLine: e.target.value.trim() }
+                  })}
+                  className="w-full min-h-[44px] bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm font-mono text-emerald-300 focus:border-amber-500 focus:outline-none"
+                />
+                <p className="text-xs text-slate-400 mt-1.5">
+                  Verify your live file anytime at <span className="font-mono text-slate-200">/ads.txt</span>. Remember to keep your static <code className="font-mono">public/ads.txt</code> file matching this line.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
       </form>
+
+      {/* 7. Dedicated Encrypted SMTP Panel (renders outside parent form to prevent nested <form>) */}
+      {activeSubTab === 'email_smtp' && (
+        <div className="pt-2">
+          <AdminSmtpAndSeoSettings />
+        </div>
+      )}
 
       {/* Media Library Picker Modal for Logo / Favicon */}
       {mediaPickerTarget && (

@@ -1,6 +1,4 @@
 import { Request, Response, NextFunction } from 'express';
-import { adminAuth } from '../lib/firebase-admin.ts';
-import { DecodedIdToken } from 'firebase-admin/auth';
 import { db, pool, getOrInitPool } from '../db/index.ts';
 import { users, reviewerCredentials, authSessions } from '../db/schema.ts';
 import { eq, and, sql } from 'drizzle-orm';
@@ -17,7 +15,7 @@ export type CorporateAdminRole =
   | 'STANDARD';
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken | any;
+  user?: any;
   dbUser?: {
     id: number;
     uid: string;
@@ -379,71 +377,20 @@ export const requireAuth = async (
     });
   }
 
-  try {
-    const decodedToken = await adminAuth.verifyIdToken(token);
-    req.user = decodedToken;
-
-    const decodedEmail = (decodedToken.email || '').toLowerCase().trim();
-    const emailVerified = decodedToken.email_verified === true;
-    const authz = await resolveAuthorizedLoginEmail(decodedEmail);
-    if (!authz.authorized) {
-      void recordAuthSecurityEvent(req, {
-        eventCategory: 'RBAC_DENIED',
-        threatType: 'UNAUTHORIZED_LOGIN_EMAIL',
-        httpStatus: 403,
-        actorEmail: decodedEmail || null,
-        actorUserId: decodedToken.uid,
-        reason: `Blocked Firebase token for unauthorized account ${decodedEmail || 'unknown'} (${authz.reason || 'NOT_ASSIGNED'})`,
-      });
-      return res.status(403).json({
-        error:
-          authz.reason === 'SUSPENDED'
-            ? 'Forbidden: Your staff login access has been suspended by the administrator.'
-            : authz.reason === 'EXPIRED'
-              ? 'Forbidden: Your assigned staff login access has expired.'
-              : 'Forbidden: This account is not authorized to sign in. Please contact the administrator.',
-      });
-    }
-    if (!emailVerified) {
-      void recordAuthSecurityEvent(req, {
-        eventCategory: 'AUTH_FAILURE',
-        threatType: 'UNVERIFIED_ADMIN_EMAIL',
-        httpStatus: 403,
-        actorEmail: decodedEmail,
-        actorUserId: decodedToken.uid,
-        reason: 'Blocked unverified token for authorized account',
-      });
-      return res.status(403).json({
-        error: 'Forbidden: Your Google email address must be verified before signing in.',
-      });
-    }
-
-    // Retrieve or create database user profile synced with primary admin or admin-assigned staff role
-    const dbUser = await getOrCreateUser(
-      decodedToken.uid,
-      decodedEmail,
-      authz.fullName || decodedToken.name || decodedEmail.split('@')[0] || 'MADECC User',
-      authz.isPrimaryAdmin
-        ? { emailVerified: true }
-        : {
-            emailVerified: true,
-            assignedRole: authz.role as 'staff' | 'social_media_reviewer',
-            assignedAdminRole: authz.adminRole,
-          }
-    );
-    req.dbUser = dbUser;
-
-    next();
-  } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
-    void recordAuthSecurityEvent(req, {
-      eventCategory: 'AUTH_FAILURE',
-      threatType: 'INVALID_BEARER_TOKEN',
-      httpStatus: 401,
-      reason: 'Firebase ID token verification failed',
-    });
-    return res.status(401).json({ error: 'Unauthorized: Invalid token' });
-  }
+  // 2. Firebase Auth is permanently disabled — reject any non-Neon token immediately
+  void recordAuthSecurityEvent(req, {
+    eventCategory: 'AUTH_FAILURE',
+    threatType: 'INVALID_BEARER_TOKEN',
+    httpStatus: 401,
+    reason: trimmedToken.startsWith('MADECC_AUTH_')
+      ? 'Neon database session token expired or revoked'
+      : 'Rejected non-Neon authentication token (Firebase Auth disabled)',
+  });
+  return res.status(401).json({
+    error: trimmedToken.startsWith('MADECC_AUTH_')
+      ? 'Unauthorized: Session has expired or been revoked. Please sign in again.'
+      : 'Unauthorized: Only Neon PostgreSQL sessions are accepted. Firebase Authentication is disabled.',
+  });
 };
 
 // Exclusive guard for owner-only actions (e.g. assigning/revoking staff login emails)
@@ -639,31 +586,8 @@ export async function resolveOptionalStaffOrAdmin(req: AuthRequest): Promise<Aut
       return dbUser;
     }
 
-    if (trimmed.startsWith('MADECC_AUTH_')) return null;
-
-    const decodedToken = await adminAuth.verifyIdToken(trimmed);
-    const decodedEmail = (decodedToken.email || '').toLowerCase().trim();
-    if (decodedToken.email_verified !== true) return null;
-    const authz = await resolveAuthorizedLoginEmail(decodedEmail);
-    if (!authz.authorized) return null;
-
-    const dbUser = await getOrCreateUser(
-      decodedToken.uid,
-      decodedEmail,
-      authz.fullName || decodedToken.name || decodedEmail.split('@')[0] || 'MADECC User',
-      authz.isPrimaryAdmin
-        ? { emailVerified: true }
-        : {
-            emailVerified: true,
-            assignedRole: authz.role as 'staff' | 'social_media_reviewer',
-            assignedAdminRole: authz.adminRole,
-          }
-    );
-    const isPrimary = dbUser.role === 'admin' && isAuthorizedAdminEmail(dbUser.email);
-    const isStaff = dbUser.role === 'staff' || dbUser.role === 'social_media_reviewer';
-    if (!isPrimary && !isStaff) return null;
-    req.dbUser = dbUser;
-    return dbUser;
+    // Firebase Auth is permanently disabled; only Neon PostgreSQL sessions are accepted.
+    return null;
   } catch {
     return null;
   }

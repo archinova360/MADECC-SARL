@@ -21,7 +21,7 @@ import {
   validateDatabaseSession,
   getAuthSessionHealth,
 } from '../../lib/sessionService.ts';
-import { getFirebaseAdminStatus, FIREBASE_PROJECT_ID } from '../../lib/firebase-admin.ts';
+import { pool, getOrInitPool } from '../../db/index.ts';
 import { recordAuthSecurityEvent } from '../securityMonitorService.ts';
 import {
   PRIMARY_ADMIN_EMAIL,
@@ -267,468 +267,71 @@ export function setupAuthRoutes(app: express.Express) {
   // --- AUTH ENDPOINTS ---
   // ==========================================
 
-  // Public non-sensitive authentication provider readiness endpoint
+  // Public non-sensitive authentication provider readiness endpoint (Neon PostgreSQL ONLY)
   app.get('/api/auth/google-config', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      googleAuthEnabled: true,
-      provider: 'google.com',
+      googleAuthEnabled: false,
+      neonAuthOnly: true,
+      provider: 'neon_postgresql',
       adminKeyEnabled: Boolean(getConfiguredAdminAccessKey()),
     });
   });
 
-  // Strictly non-secret authentication diagnostics for production troubleshooting (Netlify / Vercel / cPanel)
+  // Strictly non-secret authentication diagnostics (Neon PostgreSQL ONLY)
   app.get('/api/auth/diagnostics', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
-      const [fbStatus, dbHealth] = await Promise.all([
-        Promise.resolve(getFirebaseAdminStatus()),
-        getAuthSessionHealth(),
-      ]);
+      const dbHealth = await getAuthSessionHealth();
       const requestHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      let claimingOpen = false;
+      const activePool = pool || getOrInitPool();
+      if (activePool) {
+        try {
+          const own = await activePool.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 LIMIT 1;`);
+          claimingOpen = own.rows[0] ? !(own.rows[0].claimed || own.rows[0].claim_disabled) : true;
+        } catch {
+          claimingOpen = true;
+        }
+      }
       res.json({
         success: true,
-        firebaseProjectId: fbStatus.projectId,
-        clientProjectId: fbStatus.clientProjectId,
-        projectIdMismatch: fbStatus.projectIdMismatch,
-        adminSdkInitialized: fbStatus.initialized,
-        hasServiceAccountCredentials: fbStatus.hasServiceAccountCredentials,
-        googleAuthEnabled: true,
+        authProvider: 'neon_postgresql',
+        firebaseDisabled: true,
+        googleAuthEnabled: false,
         adminKeyEnabled: Boolean(getConfiguredAdminAccessKey()),
         databaseConnected: dbHealth.databaseConnected,
         authSessionsTableReady: dbHealth.authSessionsTableReady,
+        claimingOpen,
+        bootstrapConfigured: Boolean((process.env.SUPER_ADMIN_BOOTSTRAP_TOKEN || process.env.ADMIN_ACCESS_KEY || '').trim().length >= 16),
         requestHost,
         isHttpsRequest: isHttpsRequest(req),
-        authorizedDomainHint: fbStatus.projectIdMismatch
-          ? `Server FIREBASE_PROJECT_ID (${fbStatus.projectId}) does not match frontend (${fbStatus.clientProjectId}). Align Netlify env vars to "${fbStatus.clientProjectId}".`
-          : requestHost
-            ? `Verify "${requestHost.split(':')[0]}" is added in Firebase Console → Authentication → Settings → Authorized domains.`
-            : 'Verify your production hostname is added in Firebase Console Authorized domains.',
       });
     } catch (err: any) {
       res.status(500).json({
         success: false,
-        error: err?.message || 'Unable to inspect authentication diagnostics.',
+        error: err?.message || 'Unable to inspect Neon authentication diagnostics.',
       });
     }
   });
 
-  function classifyFirebaseVerifyError(verifyErr: any, mode: 'google' | 'firebase'): {
-    status: number;
-    code: string;
-    error: string;
-    reasonCode: string;
-  } {
-    const errCode = typeof verifyErr?.code === 'string' ? verifyErr.code : 'invalid-token';
-    const errMsg = typeof verifyErr?.message === 'string' ? verifyErr.message : '';
-    const lowerMsg = errMsg.toLowerCase();
-
-    if (errCode === 'auth/id-token-expired') {
-      return {
-        status: 401,
-        code: 'TOKEN_EXPIRED',
-        reasonCode: errCode,
-        error:
-          mode === 'google'
-            ? 'Your Google sign-in token expired. Please click Continue with Google again.'
-            : 'Your sign-in token expired. Please authenticate again.',
-      };
-    }
-
-    if (errCode === 'auth/id-token-revoked') {
-      return {
-        status: 401,
-        code: 'TOKEN_REVOKED',
-        reasonCode: errCode,
-        error: 'Your authentication session was revoked. Please sign in again.',
-      };
-    }
-
-    if (
-      lowerMsg.includes('aud') ||
-      lowerMsg.includes('iss') ||
-      lowerMsg.includes('project') ||
-      lowerMsg.includes('audience')
-    ) {
-      const fbStatus = getFirebaseAdminStatus();
-      return {
-        status: 401,
-        code: 'FIREBASE_PROJECT_MISMATCH',
-        reasonCode: `${errCode}:project-mismatch`,
-        error: `Firebase project mismatch during token verification (server="${FIREBASE_PROJECT_ID}", app="${fbStatus.clientProjectId}"). Align Netlify FIREBASE_PROJECT_ID / service account credentials.`,
-      };
-    }
-
-    if (
-      lowerMsg.includes('etimedout') ||
-      lowerMsg.includes('econnreset') ||
-      lowerMsg.includes('enotfound') ||
-      lowerMsg.includes('certificate') ||
-      lowerMsg.includes('fetch') ||
-      lowerMsg.includes('network')
-    ) {
-      return {
-        status: 503,
-        code: 'GOOGLE_CERTS_UNAVAILABLE',
-        reasonCode: `${errCode}:upstream-network`,
-        error: 'Unable to reach Google public key servers to verify your token right now. Please wait a moment and try again.',
-      };
-    }
-
-    return {
-      status: 401,
-      code: mode === 'google' ? 'INVALID_GOOGLE_TOKEN' : 'INVALID_FIREBASE_TOKEN',
-      reasonCode: errCode,
-      error:
-        mode === 'google'
-          ? 'Google sign-in could not be verified. Please try again with a genuine Google account.'
-          : 'Authentication token could not be verified. Check Firebase project alignment.',
-    };
-  }
-
-  // Unified Verified Firebase Admin/Staff Login (supports Google OAuth and verified Email/Password ID tokens)
-  app.post('/api/auth/firebase-admin-login', async (req, res) => {
+  // Legacy Firebase/Google endpoints permanently disabled — Neon PostgreSQL is the sole auth authority
+  app.post('/api/auth/firebase-admin-login', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, private');
-    try {
-      let idToken = '';
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        idToken = authHeader.slice('Bearer '.length).trim();
-      } else if (typeof req.body?.idToken === 'string') {
-        idToken = req.body.idToken.trim();
-      }
-
-      if (!idToken || idToken.length > 8192 || !JWT_SHAPE_REGEX.test(idToken)) {
-        return res.status(400).json({
-          success: false,
-          code: 'MISSING_ID_TOKEN',
-          error: 'A valid Firebase authentication token is required.',
-        });
-      }
-
-      const { adminAuth } = await import('../../lib/firebase-admin.ts');
-      let decodedToken: any;
-      try {
-        decodedToken = await adminAuth.verifyIdToken(idToken);
-      } catch (verifyErr: any) {
-        const classified = classifyFirebaseVerifyError(verifyErr, 'firebase');
-        void recordAuthSecurityEvent(req, {
-          eventCategory: 'AUTH_FAILURE',
-          threatType: 'INVALID_FIREBASE_ID_TOKEN',
-          httpStatus: classified.status,
-          reason: `Firebase ID token verification rejected (${classified.reasonCode})`,
-        });
-        return res.status(classified.status).json({
-          success: false,
-          code: classified.code,
-          error: classified.error,
-        });
-      }
-
-      const signInProvider = String(decodedToken?.firebase?.sign_in_provider || '');
-      if (signInProvider !== 'google.com' && signInProvider !== 'password') {
-        return res.status(403).json({
-          success: false,
-          code: 'UNSUPPORTED_AUTH_PROVIDER',
-          error: `Sign-in provider "${signInProvider || 'unknown'}" is not permitted for admin access.`,
-        });
-      }
-
-      const normalizedEmail =
-        typeof decodedToken.email === 'string' ? decodedToken.email.toLowerCase().trim() : '';
-      const emailVerified = decodedToken.email_verified === true;
-
-      if (!normalizedEmail) {
-        return res.status(403).json({
-          success: false,
-          code: 'EMAIL_REQUIRED',
-          error: 'Authenticated account is missing an email address.',
-        });
-      }
-      if (!emailVerified) {
-        return res.status(403).json({
-          success: false,
-          code: 'EMAIL_NOT_VERIFIED',
-          error: 'Please verify your email address in Firebase Authentication or sign in using Google OAuth.',
-        });
-      }
-
-      const authz = await resolveAuthorizedLoginEmail(normalizedEmail);
-      if (!authz.authorized) {
-        let denialMessage = `Access denied for ${normalizedEmail}. This account is not authorized to sign in. Please contact the administrator to request staff access.`;
-        if (authz.reason === 'SUSPENDED') {
-          denialMessage = `Access denied for ${normalizedEmail}. Your staff login access has been suspended by the administrator.`;
-        } else if (authz.reason === 'EXPIRED') {
-          denialMessage = `Access denied for ${normalizedEmail}. Your assigned staff login access has expired.`;
-        }
-        void recordAuthSecurityEvent(req, {
-          eventCategory: 'RBAC_DENIED',
-          threatType: 'FIREBASE_ADMIN_DENIED',
-          httpStatus: 403,
-          actorEmail: normalizedEmail,
-          actorUserId: decodedToken.uid,
-          reason: `Rejected Firebase login for ${normalizedEmail} (reason: ${authz.reason || 'NOT_ASSIGNED'})`,
-        });
-        return res.status(403).json({
-          success: false,
-          code: authz.reason || 'ADMIN_ACCESS_DENIED',
-          email: normalizedEmail,
-          error: denialMessage,
-        });
-      }
-
-      const displayName =
-        (!authz.isPrimaryAdmin && authz.fullName) ||
-        (typeof decodedToken.name === 'string' && decodedToken.name.trim()) ||
-        normalizedEmail.split('@')[0] ||
-        (authz.isPrimaryAdmin ? 'MADECC Administrator' : 'MADECC Staff');
-
-      const dbUser = await getOrCreateUser(
-        decodedToken.uid,
-        normalizedEmail,
-        displayName,
-        authz.isPrimaryAdmin
-          ? { emailVerified: true }
-          : {
-              emailVerified: true,
-              assignedRole: authz.role as 'staff' | 'social_media_reviewer',
-              assignedAdminRole: authz.adminRole,
-            }
-      );
-
-      const allowedRoles = authz.isPrimaryAdmin ? ['admin'] : ['staff', 'social_media_reviewer'];
-      if (!dbUser || !allowedRoles.includes(dbUser.role)) {
-        return res.status(403).json({
-          success: false,
-          code: 'ADMIN_ACCESS_DENIED',
-          error: 'Access denied. Only authorized administrator and admin-assigned staff accounts may sign in.',
-        });
-      }
-
-      if (!authz.isPrimaryAdmin) {
-        void touchAuthorizedStaffLastLogin(normalizedEmail).catch(() => {});
-      }
-
-      const { sessionToken, expiresAt, persistedInDb } = await createDatabaseSession(
-        dbUser.uid || decodedToken.uid,
-        normalizedEmail,
-        dbUser.role
-      );
-
-      try {
-        await logAudit(
-          dbUser.uid || decodedToken.uid,
-          normalizedEmail,
-          authz.isPrimaryAdmin ? 'ADMIN_FIREBASE_LOGIN' : 'STAFF_FIREBASE_LOGIN',
-          `Verified Firebase login (${signInProvider}) succeeded for ${normalizedEmail} (role: ${dbUser.role}, persisted=${persistedInDb})`
-        );
-      } catch (auditErr) {
-        console.warn('[FIREBASE_LOGIN_AUDIT_NOTICE]', auditErr);
-      }
-
-      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-      res.cookie('madecc_auth_session', sessionToken, getSessionCookieOptions(req, sevenDaysMs));
-
-      return res.json({
-        success: true,
-        provider: signInProvider,
-        emailVerified: true,
-        isPrimaryAdmin: authz.isPrimaryAdmin,
-        persistedInDb,
-        expiresAt: expiresAt.toISOString(),
-        token: sessionToken,
-        user: dbUser,
-      });
-    } catch (err: any) {
-      console.error('[FIREBASE_ADMIN_LOGIN_ERROR]', err);
-      return res.status(500).json({
-        success: false,
-        code: 'FIREBASE_AUTH_SERVER_ERROR',
-        error: 'Unable to complete sign-in right now. Please try again.',
-      });
-    }
+    return res.status(410).json({
+      success: false,
+      code: 'FIREBASE_AUTH_DISABLED',
+      error: 'Firebase Authentication is permanently disabled. Please sign in with your Neon PostgreSQL email and password.',
+    });
   });
 
-  // Production-Ready Admin Google Login Endpoint
-  // Strictly verifies RS256 Google-backed Firebase ID tokens against Google's public X.509 certificates,
-  // enforces sign_in_provider === 'google.com', enforces email_verified === true, verifies admin/staff RBAC,
-  // and issues a revocable 256-bit Neon PostgreSQL session + HttpOnly/Secure/SameSite=None/Partitioned cookie.
-  app.post('/api/auth/google-admin-login', async (req, res) => {
+  app.post('/api/auth/google-admin-login', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, private');
-    try {
-      let idToken = '';
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        idToken = authHeader.slice('Bearer '.length).trim();
-      } else if (typeof req.body?.idToken === 'string') {
-        idToken = req.body.idToken.trim();
-      }
-
-      if (!idToken || idToken.length > 8192 || !JWT_SHAPE_REGEX.test(idToken)) {
-        void recordAuthSecurityEvent(req, {
-          eventCategory: 'AUTH_FAILURE',
-          threatType: 'MALFORMED_GOOGLE_ID_TOKEN',
-          httpStatus: 400,
-          reason: 'Missing or malformed Google ID token on /api/auth/google-admin-login',
-        });
-        return res.status(400).json({
-          success: false,
-          code: 'MISSING_ID_TOKEN',
-          error: 'A valid Google sign-in token is required.',
-        });
-      }
-
-      const { adminAuth } = await import('../../lib/firebase-admin.ts');
-      let decodedToken: any;
-      try {
-        decodedToken = await adminAuth.verifyIdToken(idToken);
-      } catch (verifyErr: any) {
-        const classified = classifyFirebaseVerifyError(verifyErr, 'google');
-        void recordAuthSecurityEvent(req, {
-          eventCategory: 'AUTH_FAILURE',
-          threatType: 'INVALID_GOOGLE_ID_TOKEN',
-          httpStatus: classified.status,
-          reason: `Google ID token verification rejected (${classified.reasonCode})`,
-        });
-        return res.status(classified.status).json({
-          success: false,
-          code: classified.code,
-          error: classified.error,
-        });
-      }
-
-      const signInProvider = decodedToken?.firebase?.sign_in_provider;
-      if (signInProvider !== 'google.com') {
-        void recordAuthSecurityEvent(req, {
-          eventCategory: 'AUTH_FAILURE',
-          threatType: 'NON_GOOGLE_PROVIDER_REJECTED',
-          httpStatus: 403,
-          actorEmail: typeof decodedToken?.email === 'string' ? decodedToken.email.toLowerCase() : null,
-          actorUserId: decodedToken?.uid || null,
-          reason: `Rejected provider "${signInProvider || 'unknown'}" on Google admin login endpoint`,
-        });
-        return res.status(403).json({
-          success: false,
-          code: 'GOOGLE_PROVIDER_REQUIRED',
-          error: 'This endpoint only accepts verified Google OAuth sign-ins.',
-        });
-      }
-
-      const normalizedEmail =
-        typeof decodedToken.email === 'string' ? decodedToken.email.toLowerCase().trim() : '';
-      const emailVerified = decodedToken.email_verified === true;
-
-      if (!normalizedEmail || !emailVerified) {
-        void recordAuthSecurityEvent(req, {
-          eventCategory: 'AUTH_FAILURE',
-          threatType: 'UNVERIFIED_GOOGLE_EMAIL',
-          httpStatus: 403,
-          actorEmail: normalizedEmail || null,
-          actorUserId: decodedToken?.uid || null,
-          reason: 'Google account email missing or not verified by Google',
-        });
-        return res.status(403).json({
-          success: false,
-          code: 'EMAIL_NOT_VERIFIED',
-          error: 'Your Google account must have a verified email address to sign in.',
-        });
-      }
-
-      // Authoritative check: ONLY kreboya603@gmail.com OR an active, unexpired admin-assigned staff email
-      const authz = await resolveAuthorizedLoginEmail(normalizedEmail);
-      if (!authz.authorized) {
-        let denialMessage = `Access denied for ${normalizedEmail}. This account is not authorized to sign in. Please contact the administrator to request staff access.`;
-        if (authz.reason === 'SUSPENDED') {
-          denialMessage = `Access denied for ${normalizedEmail}. Your staff login access has been suspended by the administrator.`;
-        } else if (authz.reason === 'EXPIRED') {
-          denialMessage = `Access denied for ${normalizedEmail}. Your assigned staff login access has expired. Please contact the administrator to renew it.`;
-        }
-
-        void recordAuthSecurityEvent(req, {
-          eventCategory: 'RBAC_DENIED',
-          threatType: 'GOOGLE_ADMIN_DENIED',
-          httpStatus: 403,
-          actorEmail: normalizedEmail,
-          actorUserId: decodedToken.uid,
-          reason: `Rejected Google login for ${normalizedEmail} (reason: ${authz.reason || 'NOT_ASSIGNED'})`,
-        });
-        return res.status(403).json({
-          success: false,
-          code: authz.reason || 'ADMIN_ACCESS_DENIED',
-          email: normalizedEmail,
-          error: denialMessage,
-        });
-      }
-
-      const displayName =
-        (!authz.isPrimaryAdmin && authz.fullName) ||
-        (typeof decodedToken.name === 'string' && decodedToken.name.trim()) ||
-        normalizedEmail.split('@')[0] ||
-        (authz.isPrimaryAdmin ? 'MADECC Administrator' : 'MADECC Staff');
-
-      const dbUser = await getOrCreateUser(
-        decodedToken.uid,
-        normalizedEmail,
-        displayName,
-        authz.isPrimaryAdmin
-          ? { emailVerified: true }
-          : {
-              emailVerified: true,
-              assignedRole: authz.role as 'staff' | 'social_media_reviewer',
-              assignedAdminRole: authz.adminRole,
-            }
-      );
-
-      const allowedRoles = authz.isPrimaryAdmin ? ['admin'] : ['staff', 'social_media_reviewer'];
-      if (!dbUser || !allowedRoles.includes(dbUser.role)) {
-        return res.status(403).json({
-          success: false,
-          code: 'ADMIN_ACCESS_DENIED',
-          error: 'Access denied. Only authorized administrator and admin-assigned staff accounts may sign in.',
-        });
-      }
-
-      if (!authz.isPrimaryAdmin) {
-        void touchAuthorizedStaffLastLogin(normalizedEmail).catch(() => {});
-      }
-
-      const { sessionToken, expiresAt } = await createDatabaseSession(
-        dbUser.uid || decodedToken.uid,
-        normalizedEmail,
-        dbUser.role
-      );
-
-      try {
-        await logAudit(
-          dbUser.uid || decodedToken.uid,
-          normalizedEmail,
-          authz.isPrimaryAdmin ? 'ADMIN_GOOGLE_LOGIN' : 'STAFF_GOOGLE_LOGIN',
-          `Verified Google OAuth login succeeded for ${normalizedEmail} (role: ${dbUser.role}, scope: ${authz.adminRole})`
-        );
-      } catch (auditErr) {
-        console.warn('[GOOGLE_LOGIN_AUDIT_NOTICE]', auditErr);
-      }
-
-      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-      res.cookie('madecc_auth_session', sessionToken, getSessionCookieOptions(req, sevenDaysMs));
-
-      return res.json({
-        success: true,
-        provider: 'google.com',
-        emailVerified: true,
-        isPrimaryAdmin: authz.isPrimaryAdmin,
-        expiresAt: expiresAt.toISOString(),
-        token: sessionToken,
-        user: dbUser,
-      });
-    } catch (err: any) {
-      console.error('[GOOGLE_ADMIN_LOGIN_ERROR]', err);
-      return res.status(500).json({
-        success: false,
-        code: 'GOOGLE_AUTH_SERVER_ERROR',
-        error: 'Unable to complete Google sign-in right now. Please try again.',
-      });
-    }
+    return res.status(410).json({
+      success: false,
+      code: 'FIREBASE_AUTH_DISABLED',
+      error: 'Google/Firebase Sign-In is permanently disabled. Please sign in with your Neon PostgreSQL email and password.',
+    });
   });
 
   // Dedicated Admin Command Key Login Endpoint (strictly environment-backed, zero hardcoded secrets)
@@ -1107,6 +710,56 @@ export function setupAuthRoutes(app: express.Express) {
 
       const dbSession = await validateDatabaseSession(token);
       if (dbSession) {
+        // Check Neon enterprise identity (user_credentials + user_roles) first
+        const activePool = pool || getOrInitPool();
+        if (activePool) {
+          try {
+            const entRes = await activePool.query(
+              `SELECT u.id, u.uid, u.email, u.name, u.role, u.admin_role,
+                      c.status AS cred_status,
+                      COALESCE(array_agg(DISTINCT r.slug) FILTER (WHERE r.slug IS NOT NULL), '{}') AS role_slugs
+               FROM users u
+               LEFT JOIN user_credentials c ON c.user_id = u.id
+               LEFT JOIN user_roles ur ON ur.user_id = u.id
+               LEFT JOIN roles r ON r.id = ur.role_id AND r.is_active = TRUE
+               WHERE LOWER(u.email) = $1
+               GROUP BY u.id, u.uid, u.email, u.name, u.role, u.admin_role, c.status
+               LIMIT 1;`,
+              [dbSession.email.toLowerCase().trim()]
+            );
+            const ent = entRes.rows[0];
+            if (ent) {
+              const slugs: string[] = Array.isArray(ent.role_slugs) ? ent.role_slugs : [];
+              const hasCred = Boolean(ent.cred_status);
+              const isActive = !ent.cred_status || ent.cred_status === 'ACTIVE';
+              const isSuper = slugs.includes('super_admin') || (hasCred && ent.role === 'admin' && ent.admin_role === 'SUPER_ADMIN');
+              const isStaff = slugs.length > 0 || (hasCred && (ent.role === 'staff' || ent.role === 'admin'));
+              if (isActive && (isSuper || isStaff)) {
+                return res.status(200).json({
+                  authenticated: true,
+                  isPrimaryAdmin: isSuper,
+                  authProvider: 'neon_postgresql',
+                  user: {
+                    id: Number(ent.id),
+                    uid: String(ent.uid),
+                    email: String(ent.email),
+                    name: String(ent.name || ent.email),
+                    role: isSuper ? 'admin' : ent.role === 'admin' ? 'admin' : 'staff',
+                    adminRole: isSuper ? 'SUPER_ADMIN' : ent.admin_role || 'CONTENT_ADMIN',
+                  },
+                });
+              }
+              if (!isActive) {
+                await revokeDatabaseSession(token, dbSession.email, dbSession.userId).catch(() => {});
+                res.clearCookie('madecc_auth_session', getSessionCookieOptions(req));
+                return res.status(200).json({ authenticated: false, user: null });
+              }
+            }
+          } catch {
+            // Fall through to legacy authorized_login_emails check if enterprise tables aren't created yet
+          }
+        }
+
         const authz = await resolveAuthorizedLoginEmail(dbSession.email);
         if (!authz.authorized) {
           await revokeDatabaseSession(token, dbSession.email, dbSession.userId).catch(() => {});
@@ -1130,50 +783,13 @@ export function setupAuthRoutes(app: express.Express) {
         return res.status(200).json({
           authenticated: true,
           isPrimaryAdmin: authz.isPrimaryAdmin,
+          authProvider: 'neon_postgresql',
           user: dbUser,
         });
       }
 
-      if (
-        token.startsWith('MADECC_AUTH_') ||
-        token.startsWith('META_REVIEWER_SESSION:') ||
-        token.toUpperCase().startsWith('ADMIN_BYPASS:')
-      ) {
-        return res.status(200).json({ authenticated: false, user: null });
-      }
-
-      try {
-        const { adminAuth } = await import('../../lib/firebase-admin.ts');
-        const decodedToken = await adminAuth.verifyIdToken(token);
-        const decodedEmail = (decodedToken.email || '').toLowerCase().trim();
-        const emailVerified = decodedToken.email_verified === true;
-        const authz = await resolveAuthorizedLoginEmail(decodedEmail);
-        if (!emailVerified || !authz.authorized) {
-          return res.status(200).json({ authenticated: false, user: null });
-        }
-        const dbUser = await getOrCreateUser(
-          decodedToken.uid,
-          decodedEmail,
-          (!authz.isPrimaryAdmin && authz.fullName) ||
-            decodedToken.name ||
-            decodedEmail.split('@')[0] ||
-            (authz.isPrimaryAdmin ? 'MADECC Admin' : 'MADECC Staff'),
-          authz.isPrimaryAdmin
-            ? { emailVerified: true }
-            : {
-                emailVerified: true,
-                assignedRole: authz.role as 'staff' | 'social_media_reviewer',
-                assignedAdminRole: authz.adminRole,
-              }
-        );
-        return res.status(200).json({
-          authenticated: true,
-          isPrimaryAdmin: authz.isPrimaryAdmin,
-          user: dbUser,
-        });
-      } catch {
-        return res.status(200).json({ authenticated: false, user: null });
-      }
+      // Firebase Auth is permanently disabled; do not verify any external JWT tokens.
+      return res.status(200).json({ authenticated: false, user: null });
     } catch {
       return res.status(200).json({ authenticated: false, user: null });
     }

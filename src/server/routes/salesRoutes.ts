@@ -818,21 +818,27 @@ export function setupSalesRoutes(app: express.Express) {
           try {
             const { validateDatabaseSession } = await import('../../lib/sessionService.ts');
             const sess = await validateDatabaseSession(bearerToken);
-            const { isAuthorizedAdminEmail, getOrCreateUser } = await import('../../middleware/auth.ts');
-            if (sess && sess.role === 'admin' && isAuthorizedAdminEmail(sess.email)) {
-              isVerifiedAdmin = true;
-            } else if (!bearerToken.startsWith('MADECC_AUTH_') && !bearerToken.startsWith('META_REVIEWER_SESSION:')) {
-              const { adminAuth } = await import('../../lib/firebase-admin.ts');
-              const decoded = await adminAuth.verifyIdToken(bearerToken);
-              const decodedEmail = (decoded.email || '').toLowerCase().trim();
-              if (decoded.email_verified === true && isAuthorizedAdminEmail(decodedEmail)) {
-                const dbU = await getOrCreateUser(
-                  decoded.uid,
-                  decodedEmail,
-                  decoded.name || 'MADECC Admin',
-                  { emailVerified: true }
-                );
-                if (dbU?.role === 'admin') isVerifiedAdmin = true;
+            if (sess) {
+              const { isAuthorizedAdminEmail } = await import('../../middleware/auth.ts');
+              if (sess.role === 'admin' && isAuthorizedAdminEmail(sess.email)) {
+                isVerifiedAdmin = true;
+              } else {
+                const { pool, getOrInitPool } = await import('../../db/index.ts');
+                const activePool = pool || getOrInitPool();
+                if (activePool) {
+                  const roleCheck = await activePool.query(
+                    `SELECT 1 FROM users u
+                     LEFT JOIN user_roles ur ON ur.user_id = u.id
+                     LEFT JOIN roles r ON r.id = ur.role_id AND r.is_active = TRUE
+                     WHERE LOWER(u.email) = $1
+                       AND (r.slug = 'super_admin' OR (u.role = 'admin' AND u.admin_role = 'SUPER_ADMIN'))
+                     LIMIT 1;`,
+                    [sess.email.toLowerCase().trim()]
+                  );
+                  if (roleCheck.rows.length > 0) {
+                    isVerifiedAdmin = true;
+                  }
+                }
               }
             }
           } catch {

@@ -1080,33 +1080,24 @@ export default function App() {
     }
   }, []);
 
-  // Sync backend session (via HttpOnly secure cookies), pending Google redirect flows, and Firebase auth cleanly
+  // Sync backend session exclusively via Neon PostgreSQL HttpOnly cookie (Firebase Auth removed)
   useEffect(() => {
     let active = true;
     setLoadingAuth(true);
 
-    // 1. Check backend session silently via HttpOnly cookie (/api/auth/session always returns 200 OK)
-    let hasFirebaseHint = false;
-    let hasPendingRedirect = false;
+    // Scrub any legacy bearer tokens or Firebase session keys from browser storage
     try {
-      hasPendingRedirect = sessionStorage.getItem('madecc_google_redirect_pending') === '1';
-      if (localStorage.getItem('madecc_fb_session_hint') === '1') {
-        hasFirebaseHint = true;
-      } else {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith('firebase:authUser:')) {
-            hasFirebaseHint = true;
-            break;
-          }
-        }
-      }
-      // Scrub any legacy bearer tokens left in browser storage from prior sessions
       localStorage.removeItem('madecc_auth_token');
       sessionStorage.removeItem('madecc_auth_token');
+      localStorage.removeItem('madecc_fb_session_hint');
+      sessionStorage.removeItem('madecc_google_redirect_pending');
+      const fbKeys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('firebase:')) fbKeys.push(k);
+      }
+      for (const k of fbKeys) localStorage.removeItem(k);
     } catch (_) {}
-
-    let sessionResolved = false;
 
     fetch('/api/auth/session', {
       credentials: 'include',
@@ -1115,98 +1106,23 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data?.user) {
-          sessionResolved = true;
           setDbUser(data.user);
         }
       })
       .catch((err) => {
-        console.warn('Session check notice:', err);
+        console.warn('Neon session check notice:', err);
       })
       .finally(() => {
-        if (active && !hasPendingRedirect) setLoadingAuth(false);
+        if (active) setLoadingAuth(false);
       });
 
-    // Complete pending signInWithRedirect() Google flow if returning from mobile/popup-blocked redirect
-    if (hasPendingRedirect) {
-      import('./lib/firebase.ts')
-        .then(({ completeGoogleRedirectSignIn }) => completeGoogleRedirectSignIn())
-        .then((res) => {
-          if (!active) return;
-          if (res.result?.user) {
-            sessionResolved = true;
-            setDbUser(res.result.user);
-          } else if (res.error?.message) {
-            try {
-              sessionStorage.setItem('madecc_last_auth_error', res.error.message);
-            } catch {}
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (active) setLoadingAuth(false);
-        });
-    }
-
-    // Fallback safety timer: ensure loadingAuth resolves quickly even on slow connections
     const fallbackTimer = setTimeout(() => {
       if (active) setLoadingAuth(false);
     }, 1500);
 
-    // 2. Dynamically load Firebase Auth SDK only if user has an active Firebase/Google sign-in hint
-    let unsubscribe = () => {};
-    if (hasFirebaseHint || hasPendingRedirect) {
-      Promise.all([import('./lib/firebase.ts'), import('firebase/auth')])
-        .then(async ([{ getFirebaseAuth, exchangeGoogleIdTokenForAdminSession, setFirebaseSessionHint }, { onAuthStateChanged }]) => {
-          if (!active) return;
-          const firebaseAuth = await getFirebaseAuth();
-          if (!active) return;
-          unsubscribe = onAuthStateChanged(
-            firebaseAuth,
-            async (firebaseUser) => {
-              if (firebaseUser) {
-                try {
-                  const isGoogleUser = firebaseUser.providerData.some(
-                    (p) => p?.providerId === 'google.com'
-                  );
-                  const token = await firebaseUser.getIdToken();
-                  if (isGoogleUser && !sessionResolved) {
-                    const result = await exchangeGoogleIdTokenForAdminSession(token, '/api/auth/google-admin-login');
-                    if (active && result?.user) {
-                      sessionResolved = true;
-                      setDbUser(result.user);
-                    }
-                  } else if (!sessionResolved) {
-                    const result = await exchangeGoogleIdTokenForAdminSession(token, '/api/auth/firebase-admin-login');
-                    if (active && result?.user) {
-                      sessionResolved = true;
-                      setDbUser(result.user);
-                    }
-                  }
-                } catch (error) {
-                  console.warn('Error synchronizing authenticated profile:', error);
-                }
-              } else {
-                setFirebaseSessionHint(false);
-              }
-              if (active) setLoadingAuth(false);
-              clearTimeout(fallbackTimer);
-            },
-            (error) => {
-              console.warn('Firebase onAuthStateChanged network notice:', error?.message || error);
-              if (active) setLoadingAuth(false);
-              clearTimeout(fallbackTimer);
-            }
-          );
-        })
-        .catch(() => {
-          if (active) setLoadingAuth(false);
-        });
-    }
-
     return () => {
       active = false;
       clearTimeout(fallbackTimer);
-      unsubscribe();
     };
   }, []);
 

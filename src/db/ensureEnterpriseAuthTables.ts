@@ -352,10 +352,73 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
     // Backfill uid for any pre-existing user rows missing it
     await client.query(`UPDATE users SET uid = 'neon_' || id::text WHERE uid IS NULL OR uid = ''`).catch(() => {});
 
+    // Auto-repair legacy NOT NULL columns with missing defaults (prevents 23502 on older Neon schemas)
+    // and restore missing sequences on integer `id` columns.
+    const managedTables = ['users', 'user_credentials', 'user_roles', 'roles', 'super_admin_claim_allowlist', 'platform_ownership'];
+    const protectedRequired = new Set(['id', 'uid', 'email', 'user_id', 'role_id', 'password_hash', 'slug']);
+    const safeIdent = (val: unknown): string | null => {
+      const s = String(val || '');
+      return /^[a-z_][a-z0-9_]*$/i.test(s) ? s : null;
+    };
+
+    try {
+      const colMeta = await client.query(
+        `SELECT table_name, column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = ANY($1::text[])
+           AND is_nullable = 'NO'
+           AND is_identity = 'NO'
+           AND column_default IS NULL;`,
+        [managedTables]
+      );
+      for (const row of colMeta.rows) {
+        const tbl = safeIdent(row.table_name);
+        const col = safeIdent(row.column_name);
+        const dtype = String(row.data_type || '').toLowerCase();
+        if (!tbl || !col) continue;
+
+        // Restore missing auto-increment sequence for integer `id` primary keys
+        if (col === 'id' && tbl !== 'platform_ownership' && (dtype === 'integer' || dtype === 'bigint' || dtype === 'smallint')) {
+          const seqName = `${tbl}_id_seq`;
+          await client.query(`CREATE SEQUENCE IF NOT EXISTS "${seqName}"`).catch(() => {});
+          await client.query(`SELECT setval('"${seqName}"', COALESCE((SELECT MAX("id") FROM "${tbl}"), 0) + 1, false)`).catch(() => {});
+          await client.query(`ALTER TABLE "${tbl}" ALTER COLUMN "id" SET DEFAULT nextval('"${seqName}"'::regclass)`).catch(() => {});
+          continue;
+        }
+
+        if (protectedRequired.has(col)) continue;
+
+        let defaultExpr: string | null = null;
+        if (dtype === 'boolean') defaultExpr = col === 'is_active' ? 'TRUE' : 'FALSE';
+        else if (dtype.includes('timestamp')) defaultExpr = 'NOW()';
+        else if (dtype === 'date') defaultExpr = 'CURRENT_DATE';
+        else if (dtype === 'integer' || dtype === 'bigint' || dtype === 'smallint' || dtype === 'numeric' || dtype === 'double precision' || dtype === 'real') defaultExpr = '0';
+        else if (dtype === 'jsonb') defaultExpr = "'{}'::jsonb";
+        else if (dtype === 'json') defaultExpr = "'{}'::json";
+        else if (dtype === 'uuid') defaultExpr = 'gen_random_uuid()';
+        else if (dtype === 'text' || dtype === 'character varying' || dtype === 'character') {
+          if (col === 'status') defaultExpr = "'ACTIVE'";
+          else if (col === 'theme') defaultExpr = "'dark'";
+          else if (col === 'hash_algorithm') defaultExpr = "'argon2id'";
+          else if (col === 'role') defaultExpr = "'client'";
+          else if (col === 'admin_role') defaultExpr = "'STANDARD'";
+          else defaultExpr = "''";
+        }
+        if (defaultExpr) {
+          await client.query(`ALTER TABLE "${tbl}" ALTER COLUMN "${col}" SET DEFAULT ${defaultExpr}`).catch((defErr: any) => {
+            console.warn('[ENTERPRISE_AUTH_DEFAULT_WARN]', `${tbl}.${col}`, defErr?.message || defErr);
+          });
+        }
+      }
+    } catch (metaErr: any) {
+      console.warn('[ENTERPRISE_AUTH_COLMETA_WARN]', metaErr?.message || metaErr);
+    }
+
     // Ensure singleton ownership row exists (unclaimed until securely claimed)
     await client.query(`
-      INSERT INTO platform_ownership (id, claimed, claim_disabled)
-      VALUES (1, FALSE, FALSE)
+      INSERT INTO platform_ownership (id, claimed, claim_disabled, updated_at)
+      VALUES (1, FALSE, FALSE, NOW())
       ON CONFLICT (id) DO NOTHING;
     `);
 

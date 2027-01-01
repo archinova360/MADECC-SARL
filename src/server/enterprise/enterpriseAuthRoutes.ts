@@ -682,7 +682,7 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
           } else {
             const uid = `neon_${crypto.randomUUID()}`;
             const ins = await client.query(
-              `INSERT INTO users (uid, email, name, role, admin_role) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN') RETURNING id, uid;`,
+              `INSERT INTO users (uid, email, name, role, admin_role, theme, created_at) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN', 'dark', NOW()) RETURNING id, uid;`,
               [uid, email, fullName]
             );
             userId = Number(ins.rows[0].id);
@@ -710,8 +710,8 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
           );
           if ((updatedCred.rowCount ?? 0) === 0) {
             await client.query(
-              `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, must_change_password, password_changed_at, email_verified_at, status, failed_attempts, locked_until, updated_at)
-               VALUES ($1, $2, $3, 'argon2id', FALSE, NOW(), NOW(), 'ACTIVE', 0, NULL, NOW());`,
+              `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, must_change_password, password_changed_at, email_verified_at, status, failed_attempts, locked_until, created_at, updated_at)
+               VALUES ($1, $2, $3, 'argon2id', FALSE, NOW(), NOW(), 'ACTIVE', 0, NULL, NOW(), NOW());`,
               [userId, email, passwordHash]
             );
           }
@@ -726,8 +726,8 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
             );
             if ((existingUr.rowCount ?? 0) === 0) {
               await client.query(
-                `INSERT INTO user_roles (user_id, role_id, is_primary, assigned_by)
-                 VALUES ($1, $2, TRUE, 'temp_password_claim');`,
+                `INSERT INTO user_roles (user_id, role_id, is_primary, assigned_by, created_at)
+                 VALUES ($1, $2, TRUE, 'temp_password_claim', NOW());`,
                 [userId, superRoleId]
               );
             }
@@ -753,8 +753,8 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
         txOutcome = await executeClaimTx();
       } catch (firstErr: any) {
         const pgCode = String(firstErr?.code || '');
-        if (pgCode === '42703' || pgCode === '42P01') {
-          console.warn('[CLAIM_TEMP_PASSWORD_SCHEMA_RETRY]', pgCode, firstErr?.message || firstErr);
+        if (pgCode === '42703' || pgCode === '42P01' || pgCode === '23502') {
+          console.warn('[CLAIM_TEMP_PASSWORD_SCHEMA_RETRY]', pgCode, firstErr?.table || '', firstErr?.column || '', firstErr?.message || firstErr);
           resetEnterpriseTablesCacheForTests();
           const healed = await ensureEnterpriseAuthTables();
           if (!healed) {
@@ -834,6 +834,25 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
           error: safeTarget
             ? `Neon PostgreSQL schema mismatch (${pgCode}): missing ${safeTarget}. Verify the users and user_credentials tables are writable and retry.`
             : `Neon PostgreSQL schema mismatch (${pgCode}) while saving Super Admin credentials. Verify the users and user_credentials tables are writable and retry.`,
+        });
+      }
+      if (pgCode === '23502') {
+        const safeTbl = /^[a-zA-Z0-9_]+$/.test(String(err?.table || '')) ? String(err.table) : '';
+        const safeCol = /^[a-zA-Z0-9_]+$/.test(String(err?.column || '')) ? String(err.column) : '';
+        const msgMatch = String(err?.message || '').match(/null value in column "([a-zA-Z0-9_]+)"(?: of relation "([a-zA-Z0-9_]+)")?/i);
+        const target =
+          safeTbl && safeCol
+            ? `${safeTbl}.${safeCol}`
+            : msgMatch
+              ? (msgMatch[2] ? `${msgMatch[2]}.${msgMatch[1]}` : msgMatch[1])
+              : safeCol;
+        return res.status(500).json({
+          success: false,
+          code: 'NOT_NULL_VIOLATION',
+          missing: target || undefined,
+          error: target
+            ? `Neon PostgreSQL rejected a required column (${target}) with code 23502 while saving Super Admin credentials. Retry after redeploying.`
+            : 'Neon PostgreSQL rejected a required column (code 23502) while saving Super Admin credentials. Retry after redeploying.',
         });
       }
       if (pgCode === '23505') {

@@ -74,6 +74,17 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
   const client = await activePool.connect();
   try {
     const ddlStatements: string[] = [
+      `CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        uid TEXT NOT NULL UNIQUE,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'client',
+        admin_role TEXT DEFAULT 'STANDARD',
+        corporate_permissions JSONB,
+        theme TEXT NOT NULL DEFAULT 'dark',
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )`,
       `CREATE TABLE IF NOT EXISTS user_credentials (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL UNIQUE,
@@ -283,6 +294,46 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
     ];
 
     for (const stmt of ddlStatements) {
+      await client.query(stmt);
+    }
+
+    // Idempotent column upgrades for existing/older Neon PostgreSQL schemas
+    const alterStatements: string[] = [
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT DEFAULT 'STANDARD'`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS corporate_permissions JSONB`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS theme TEXT NOT NULL DEFAULT 'dark'`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT NOW()`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS hash_algorithm TEXT NOT NULL DEFAULT 'argon2id'`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS failed_attempts INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMP`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ACTIVE'`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT NOW()`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`,
+      `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS claimed BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS claimed_by_user_id INTEGER`,
+      `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS claimed_by_email TEXT`,
+      `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP`,
+      `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS claim_disabled BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`,
+      `ALTER TABLE super_admin_claim_allowlist ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE super_admin_claim_allowlist ADD COLUMN IF NOT EXISTS added_by TEXT NOT NULL DEFAULT 'system_seed'`,
+      `ALTER TABLE super_admin_claim_allowlist ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP`,
+      `ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS tenant_id INTEGER`,
+      `ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS assigned_by TEXT NOT NULL DEFAULT 'system'`,
+      `ALTER TABLE roles ADD COLUMN IF NOT EXISTS portal_slug TEXT NOT NULL DEFAULT 'staff'`,
+      `ALTER TABLE roles ADD COLUMN IF NOT EXISTS is_system BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE roles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE login_audit_logs ADD COLUMN IF NOT EXISTS tenant_id INTEGER`,
+      `ALTER TABLE login_audit_logs ADD COLUMN IF NOT EXISTS domain TEXT`,
+      `ALTER TABLE login_audit_logs ADD COLUMN IF NOT EXISTS ip_address TEXT`,
+      `ALTER TABLE login_audit_logs ADD COLUMN IF NOT EXISTS user_agent TEXT`,
+    ];
+    for (const stmt of alterStatements) {
       await client.query(stmt);
     }
 

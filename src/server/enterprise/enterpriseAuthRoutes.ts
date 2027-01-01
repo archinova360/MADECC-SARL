@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import express from 'express';
 import { pool, getOrInitPool } from '../../db/index.ts';
-import { ensureEnterpriseAuthTables } from '../../db/ensureEnterpriseAuthTables.ts';
+import { ensureEnterpriseAuthTables, resetEnterpriseTablesCacheForTests } from '../../db/ensureEnterpriseAuthTables.ts';
 import { sendEmail, resolveSmtpSettings, type MailDispatchResult } from '../mailService.ts';
 import {
   createDatabaseSession,
@@ -612,126 +612,241 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
         return res.status(403).json({ success: false, error: 'Invalid email address or temporary password.' });
       }
 
-      const client = await activePool.connect();
-      try {
-        await client.query('BEGIN');
-        const lockRes = await client.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 FOR UPDATE;`);
-        if (lockRes.rows[0]?.claimed || lockRes.rows[0]?.claim_disabled) {
-          await client.query('ROLLBACK');
-          await recordLoginAudit({
-            email,
-            action: 'CLAIM_TEMP_PASSWORD',
-            status: 'BLOCKED',
-            domain: host,
-            ipAddress: ip,
-            userAgent: req.headers['user-agent'],
-            details: 'Blocked temp-password claim after ownership already claimed.',
-          });
-          return res.status(403).json({ success: false, error: 'Super Admin ownership has already been claimed. Public claiming is permanently disabled.' });
-        }
+      // Hash with Argon2id before acquiring row locks so platform_ownership isn't locked during CPU work.
+      const passwordHash = hashPasswordArgon2id(newPassword);
 
-        const allowRes = await client.query(
-          `SELECT id, email FROM super_admin_claim_allowlist WHERE LOWER(email) = $1 AND is_active = TRUE LIMIT 1;`,
-          [email]
-        );
-        if (allowRes.rows.length === 0) {
-          await client.query('ROLLBACK');
-          await recordLoginAudit({
-            email,
-            action: 'CLAIM_TEMP_PASSWORD',
-            status: 'BLOCKED',
-            domain: host,
-            ipAddress: ip,
-            userAgent: req.headers['user-agent'],
-            details: 'Email not on super_admin_claim_allowlist.',
-          });
-          return res.status(403).json({ success: false, error: 'This email address is not authorized to claim the Super Admin portal.' });
-        }
+      const executeClaimTx = async (): Promise<
+        | { ok: false; status: number; code: string; error: string }
+        | { ok: true; userId: number; userUid: string }
+      > => {
+        const client = await activePool.connect();
+        try {
+          await client.query('BEGIN');
+          let lockRes = await client.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 FOR UPDATE;`);
+          if (!lockRes.rows[0]) {
+            await client.query(`INSERT INTO platform_ownership (id, claimed, claim_disabled) VALUES (1, FALSE, FALSE) ON CONFLICT (id) DO NOTHING;`);
+            lockRes = await client.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 FOR UPDATE;`);
+          }
+          if (lockRes.rows[0]?.claimed || lockRes.rows[0]?.claim_disabled) {
+            await client.query('ROLLBACK');
+            await recordLoginAudit({
+              email,
+              action: 'CLAIM_TEMP_PASSWORD',
+              status: 'BLOCKED',
+              domain: host,
+              ipAddress: ip,
+              userAgent: req.headers['user-agent'],
+              details: 'Blocked temp-password claim after ownership already claimed.',
+            });
+            return {
+              ok: false,
+              status: 403,
+              code: 'ALREADY_CLAIMED',
+              error: 'Super Admin ownership has already been claimed. Public claiming is permanently disabled.',
+            };
+          }
 
-        const existingUser = await client.query(`SELECT id, uid FROM users WHERE LOWER(email) = $1 LIMIT 1;`, [email]);
-        let userId: number;
-        let userUid: string;
-        if (existingUser.rows[0]) {
-          userId = Number(existingUser.rows[0].id);
-          userUid = String(existingUser.rows[0].uid);
+          const allowRes = await client.query(
+            `SELECT id, email FROM super_admin_claim_allowlist WHERE LOWER(email) = $1 AND is_active = TRUE LIMIT 1;`,
+            [email]
+          );
+          if (allowRes.rows.length === 0) {
+            await client.query('ROLLBACK');
+            await recordLoginAudit({
+              email,
+              action: 'CLAIM_TEMP_PASSWORD',
+              status: 'BLOCKED',
+              domain: host,
+              ipAddress: ip,
+              userAgent: req.headers['user-agent'],
+              details: 'Email not on super_admin_claim_allowlist.',
+            });
+            return {
+              ok: false,
+              status: 403,
+              code: 'EMAIL_NOT_ALLOWLISTED',
+              error: 'This email address is not authorized to claim the Super Admin portal.',
+            };
+          }
+
+          const existingUser = await client.query(`SELECT id, uid FROM users WHERE LOWER(email) = $1 LIMIT 1;`, [email]);
+          let userId: number;
+          let userUid: string;
+          if (existingUser.rows[0]) {
+            userId = Number(existingUser.rows[0].id);
+            userUid = String(existingUser.rows[0].uid);
+            await client.query(
+              `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN' WHERE id = $2;`,
+              [fullName, userId]
+            );
+          } else {
+            const uid = `neon_${crypto.randomUUID()}`;
+            const ins = await client.query(
+              `INSERT INTO users (uid, email, name, role, admin_role) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN') RETURNING id, uid;`,
+              [uid, email, fullName]
+            );
+            userId = Number(ins.rows[0].id);
+            userUid = String(ins.rows[0].uid);
+          }
+
+          // Clear any orphaned credential row holding the same email for a different user_id
+          await client.query(`DELETE FROM user_credentials WHERE LOWER(email) = $1 AND user_id <> $2;`, [email, userId]);
+
+          // Upsert Super Admin credential safely (works even if a legacy table lacked UNIQUE(user_id))
+          const updatedCred = await client.query(
+            `UPDATE user_credentials
+             SET email = $2,
+                 password_hash = $3,
+                 hash_algorithm = 'argon2id',
+                 must_change_password = FALSE,
+                 password_changed_at = NOW(),
+                 email_verified_at = NOW(),
+                 status = 'ACTIVE',
+                 failed_attempts = 0,
+                 locked_until = NULL,
+                 updated_at = NOW()
+             WHERE user_id = $1;`,
+            [userId, email, passwordHash]
+          );
+          if ((updatedCred.rowCount ?? 0) === 0) {
+            await client.query(
+              `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, must_change_password, password_changed_at, email_verified_at, status, failed_attempts, locked_until, updated_at)
+               VALUES ($1, $2, $3, 'argon2id', FALSE, NOW(), NOW(), 'ACTIVE', 0, NULL, NOW());`,
+              [userId, email, passwordHash]
+            );
+          }
+
+          // Assign super_admin role safely without failing if unique index differs
+          const superRoleRes = await client.query(`SELECT id FROM roles WHERE slug = 'super_admin' LIMIT 1;`);
+          const superRoleId = superRoleRes.rows[0]?.id;
+          if (superRoleId) {
+            const existingUr = await client.query(
+              `UPDATE user_roles SET is_primary = TRUE WHERE user_id = $1 AND role_id = $2;`,
+              [userId, superRoleId]
+            );
+            if ((existingUr.rowCount ?? 0) === 0) {
+              await client.query(
+                `INSERT INTO user_roles (user_id, role_id, is_primary, assigned_by)
+                 VALUES ($1, $2, TRUE, 'temp_password_claim');`,
+                [userId, superRoleId]
+              );
+            }
+          }
+
+          await client.query(`UPDATE super_admin_claim_allowlist SET claimed_at = NOW() WHERE LOWER(email) = $1;`, [email]);
           await client.query(
-            `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN' WHERE id = $2;`,
-            [fullName, userId]
+            `UPDATE platform_ownership SET claimed = TRUE, claimed_by_user_id = $1, claimed_by_email = $2, claimed_at = NOW(), claim_disabled = TRUE, updated_at = NOW() WHERE id = 1;`,
+            [userId, email]
           );
-        } else {
-          const uid = `neon_${crypto.randomUUID()}`;
-          const ins = await client.query(
-            `INSERT INTO users (uid, email, name, role, admin_role) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN') RETURNING id, uid;`,
-            [uid, email, fullName]
-          );
-          userId = Number(ins.rows[0].id);
-          userUid = String(ins.rows[0].uid);
+          await client.query('COMMIT');
+          return { ok: true, userId, userUid };
+        } catch (txErr) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
         }
+      };
 
-        const passwordHash = hashPasswordArgon2id(newPassword);
-        await client.query(
-          `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, must_change_password, password_changed_at, email_verified_at, status, failed_attempts, locked_until, updated_at)
-           VALUES ($1, $2, $3, 'argon2id', FALSE, NOW(), NOW(), 'ACTIVE', 0, NULL, NOW())
-           ON CONFLICT (user_id) DO UPDATE SET
-             email = EXCLUDED.email,
-             password_hash = EXCLUDED.password_hash,
-             hash_algorithm = 'argon2id',
-             must_change_password = FALSE,
-             password_changed_at = NOW(),
-             email_verified_at = NOW(),
-             status = 'ACTIVE',
-             failed_attempts = 0,
-             locked_until = NULL,
-             updated_at = NOW();`,
-          [userId, email, passwordHash]
-        );
-
-        await client.query(
-          `INSERT INTO user_roles (user_id, role_id, is_primary, assigned_by)
-           SELECT $1, id, TRUE, 'temp_password_claim' FROM roles WHERE slug = 'super_admin'
-           ON CONFLICT (user_id, role_id) DO UPDATE SET is_primary = TRUE;`,
-          [userId]
-        );
-
-        await client.query(`UPDATE super_admin_claim_allowlist SET claimed_at = NOW() WHERE LOWER(email) = $1;`, [email]);
-        await client.query(
-          `UPDATE platform_ownership SET claimed = TRUE, claimed_by_user_id = $1, claimed_by_email = $2, claimed_at = NOW(), claim_disabled = TRUE, updated_at = NOW() WHERE id = 1;`,
-          [userId, email]
-        );
-        await client.query('COMMIT');
-
-        await recordLoginAudit({
-          userId,
-          email,
-          action: 'SUPER_ADMIN_CLAIMED',
-          status: 'SUCCESS',
-          domain: host,
-          ipAddress: ip,
-          userAgent: req.headers['user-agent'],
-          details: 'Super Admin claimed ownership with temporary password and replaced it with a permanent Argon2id password; public claiming permanently disabled.',
-        });
-
-        const sess = await createDatabaseSession(userUid, email, 'admin');
-        res.cookie('madecc_auth_session', sess.sessionToken, cookieOpts(req, 7 * 24 * 60 * 60 * 1000));
-        const access = await resolveUserRolesAndPermissions(userId, 'admin', 'SUPER_ADMIN');
-        return res.json({
-          success: true,
-          sessionToken: sess.sessionToken,
-          mustChangePassword: false,
-          user: { id: userId, uid: userUid, email, name: fullName, role: 'admin', adminRole: 'SUPER_ADMIN' },
-          access,
-          redirectPath: '/enterprise-control',
-          message: 'Super Admin ownership claimed and permanent password saved. Public claiming is now permanently disabled.',
-        });
-      } catch (txErr) {
-        await client.query('ROLLBACK').catch(() => {});
-        throw txErr;
-      } finally {
-        client.release();
+      let txOutcome: { ok: false; status: number; code: string; error: string } | { ok: true; userId: number; userUid: string };
+      try {
+        txOutcome = await executeClaimTx();
+      } catch (firstErr: any) {
+        const pgCode = String(firstErr?.code || '');
+        if (pgCode === '42703' || pgCode === '42P01') {
+          console.warn('[CLAIM_TEMP_PASSWORD_SCHEMA_RETRY]', pgCode, firstErr?.message || firstErr);
+          resetEnterpriseTablesCacheForTests();
+          await ensureEnterpriseAuthTables();
+          txOutcome = await executeClaimTx();
+        } else {
+          throw firstErr;
+        }
       }
+
+      if (txOutcome.ok === false) {
+        return res.status(txOutcome.status).json({
+          success: false,
+          code: txOutcome.code,
+          error: txOutcome.error,
+        });
+      }
+
+      const { userId, userUid } = txOutcome;
+
+      // Post-COMMIT operations must never turn a completed ownership claim into an HTTP 500
+      await recordLoginAudit({
+        userId,
+        email,
+        action: 'SUPER_ADMIN_CLAIMED',
+        status: 'SUCCESS',
+        domain: host,
+        ipAddress: ip,
+        userAgent: req.headers['user-agent'],
+        details: 'Super Admin claimed ownership with temporary password and replaced it with a permanent Argon2id password; public claiming permanently disabled.',
+      }).catch(() => {});
+
+      const fallbackAccess = {
+        roles: [{ id: 0, slug: 'super_admin', name: 'Super Admin', portalSlug: 'admin', department: 'Executive', isPrimary: true, tenantId: null }],
+        permissions: ENTERPRISE_PORTALS.map((p) => p.requiredPermission).concat(['ownership:manage', 'platform:manage', 'roles:manage', 'domains:manage', 'staff:manage', 'audit:view', 'sessions:revoke']),
+        primaryPortalSlug: 'admin',
+        primaryPortalPath: '/enterprise-control',
+        availablePortals: ENTERPRISE_PORTALS,
+        isSuperAdmin: true,
+      };
+      const access = await resolveUserRolesAndPermissions(userId, 'admin', 'SUPER_ADMIN').catch((accErr) => {
+        console.warn('[CLAIM_TEMP_PASSWORD_ACCESS_WARN]', accErr);
+        return fallbackAccess;
+      });
+      const sess = await createDatabaseSession(userUid, email, 'admin');
+      res.cookie('madecc_auth_session', sess.sessionToken, cookieOpts(req, 7 * 24 * 60 * 60 * 1000));
+
+      return res.json({
+        success: true,
+        sessionToken: sess.sessionToken,
+        mustChangePassword: false,
+        user: { id: userId, uid: userUid, email, name: fullName, role: 'admin', adminRole: 'SUPER_ADMIN' },
+        access,
+        redirectPath: '/enterprise-control',
+        message: 'Super Admin ownership claimed and permanent password saved. Public claiming is now permanently disabled.',
+      });
     } catch (err: any) {
-      console.error('[CLAIM_TEMP_PASSWORD_ERROR]', err?.code || '', err?.message || err);
-      return res.status(500).json({ success: false, error: 'Failed to complete temporary-password claiming.' });
+      const pgCode = String(err?.code || '');
+      console.error('[CLAIM_TEMP_PASSWORD_ERROR]', pgCode, err?.constraint || '', err?.column || '', err?.table || '', err?.message || err);
+      if (pgCode === '42703' || pgCode === '42P01') {
+        return res.status(500).json({
+          success: false,
+          code: 'AUTH_SCHEMA_MISMATCH',
+          error: `Neon PostgreSQL schema mismatch (${pgCode}) while saving Super Admin credentials. Verify the users and user_credentials tables are writable and retry.`,
+        });
+      }
+      if (pgCode === '23505') {
+        return res.status(409).json({
+          success: false,
+          code: 'ACCOUNT_CONFLICT',
+          error: 'An existing administrator record conflicted with this email or account ID in Neon PostgreSQL.',
+        });
+      }
+      if (pgCode === '42501') {
+        return res.status(503).json({
+          success: false,
+          code: 'DATABASE_PERMISSION_DENIED',
+          error: 'Neon PostgreSQL denied write permissions for the authentication tables.',
+        });
+      }
+      if (pgCode === '08001' || pgCode === '08006' || pgCode === 'ECONNREFUSED' || pgCode === 'ETIMEDOUT' || pgCode === '57P01') {
+        return res.status(503).json({
+          success: false,
+          code: 'DATABASE_UNAVAILABLE',
+          error: 'Could not maintain a connection to Neon PostgreSQL while claiming Super Admin ownership. Please retry.',
+        });
+      }
+      return res.status(500).json({
+        success: false,
+        code: pgCode ? `DB_${pgCode}` : 'CLAIM_TEMP_PASSWORD_FAILED',
+        error: pgCode
+          ? `Failed to complete temporary-password claiming (database code ${pgCode}). Please retry.`
+          : 'Failed to complete temporary-password claiming.',
+      });
     }
   });
 

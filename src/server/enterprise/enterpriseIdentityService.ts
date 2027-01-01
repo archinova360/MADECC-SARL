@@ -422,6 +422,22 @@ export function getBootstrapSecret(): string | null {
   return raw;
 }
 
+export function getSuperAdminTempPassword(): string | null {
+  const raw = (process.env.SUPER_ADMIN_TEMP_PASSWORD || '').trim();
+  const lower = raw.toLowerCase();
+  if (
+    !raw ||
+    raw.length < 12 ||
+    lower.startsWith('your_') ||
+    lower.includes('change_me') ||
+    lower.includes('placeholder') ||
+    lower.includes('example')
+  ) {
+    return null;
+  }
+  return raw;
+}
+
 export function hashForStorage(value: string): string {
   return hashTokenSha256(value);
 }

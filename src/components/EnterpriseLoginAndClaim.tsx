@@ -41,6 +41,7 @@ interface AuthStatusInfo {
   databaseConfigured: boolean;
   claimingOpen: boolean;
   bootstrapConfigured: boolean;
+  tempPasswordConfigured?: boolean;
   smtpConfigured?: boolean;
   domain?: {
     domain: string;
@@ -101,6 +102,14 @@ export default function EnterpriseLoginAndClaim({
   const [verificationCode, setVerificationCode] = useState('');
   const [claimToken, setClaimToken] = useState('');
   const [claimStep, setClaimStep] = useState<1 | 2>(1);
+  const [claimMethod, setClaimMethod] = useState<'temp-password' | 'email-code'>('temp-password');
+  const [tempPassword, setTempPassword] = useState('');
+  const [mustChangeState, setMustChangeState] = useState<{
+    currentPassword: string;
+    user: any;
+    redirectPath: string;
+    portals: PortalOption[];
+  } | null>(null);
   const [urlToken, setUrlToken] = useState(() => getQueryToken());
   const [showPassword, setShowPassword] = useState(false);
 
@@ -146,7 +155,12 @@ export default function EnterpriseLoginAndClaim({
         return data;
       })
       .then((data) => {
-        if (active && data?.success) setStatusInfo(data);
+        if (active && data?.success) {
+          setStatusInfo(data);
+          if (data.tempPasswordConfigured === false && data.bootstrapConfigured) {
+            setClaimMethod('email-code');
+          }
+        }
       })
       .catch(() => {
         if (active) {
@@ -208,9 +222,23 @@ export default function EnterpriseLoginAndClaim({
         setErrorMsg(data?.error || 'Could not sign in. Please check your email and password.');
         return;
       }
+      const usedPassword = password;
       setPassword('');
       const targetPath = data.redirectPath || '/portal/staff';
       const portals: PortalOption[] = data.access?.availablePortals || [];
+
+      if (data.mustChangePassword) {
+        setConfirmPassword('');
+        setMustChangeState({
+          currentPassword: usedPassword,
+          user: data.user,
+          redirectPath: targetPath,
+          portals,
+        });
+        setSuccessMsg('Temporary password verified. Create your permanent password below to unlock your dashboard.');
+        return;
+      }
+
       onAuthenticated(data.user, targetPath);
 
       if (portals.length > 1) {
@@ -222,6 +250,104 @@ export default function EnterpriseLoginAndClaim({
       }
     } catch {
       setErrorMsg('Network error while contacting the authentication server. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleMandatoryPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mustChangeState) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (password !== confirmPassword) {
+      setErrorMsg('New passwords do not match.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/enterprise-auth/password/change', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
+        body: JSON.stringify({
+          currentPassword: mustChangeState.currentPassword,
+          newPassword: password,
+        }),
+      });
+      if (!res.ok) {
+        setErrorMsg(await readAuthError(res, 'Unable to save your permanent password.'));
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.success) {
+        setErrorMsg(data?.error || 'Unable to save your permanent password.');
+        return;
+      }
+      const { user, redirectPath, portals } = mustChangeState;
+      setMustChangeState(null);
+      setPassword('');
+      setConfirmPassword('');
+      onAuthenticated(user, redirectPath);
+      if (portals.length > 1) {
+        setSignedInUser(user);
+        setPortalChoices(portals);
+        setSuccessMsg(data.message || 'Permanent password saved! Choose your workspace below.');
+      } else {
+        setSuccessMsg(data.message || 'Permanent password saved! Opening your dashboard...');
+        setTimeout(() => handlePortalNavigate(redirectPath), 600);
+      }
+    } catch {
+      setErrorMsg('Network error while updating your password.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleClaimWithTempPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (password !== confirmPassword) {
+      setErrorMsg('New passwords do not match.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/enterprise-auth/claim/temp-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
+        body: JSON.stringify({
+          email: email.trim(),
+          tempPassword,
+          fullName: fullName.trim() || 'Super Admin',
+          newPassword: password,
+        }),
+      });
+      if (!res.ok) {
+        setErrorMsg(await readAuthError(res, 'Unable to claim Super Admin portal.'));
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.success) {
+        setErrorMsg(data?.error || 'Unable to claim Super Admin portal.');
+        return;
+      }
+      setTempPassword('');
+      setPassword('');
+      setConfirmPassword('');
+      setSuccessMsg(data.message || 'Super Admin ownership claimed! Redirecting to the Enterprise Control Center...');
+      onAuthenticated(data.user, '/enterprise-control');
+      setTimeout(() => handlePortalNavigate('/enterprise-control'), 800);
+    } catch {
+      setErrorMsg('Network error while completing Super Admin claim.');
     } finally {
       setSubmitting(false);
     }
@@ -479,7 +605,9 @@ export default function EnterpriseLoginAndClaim({
                   {siteName}
                 </p>
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                  {portalChoices
+                  {mustChangeState
+                    ? 'Set Your Permanent Password'
+                    : portalChoices
                     ? 'Choose Your Workspace'
                     : mode === 'login'
                     ? 'Staff & Admin Sign In'
@@ -494,12 +622,14 @@ export default function EnterpriseLoginAndClaim({
               </div>
             </div>
             <p className="text-base text-slate-300 leading-relaxed">
-              {portalChoices
+              {mustChangeState
+                ? `Welcome, ${mustChangeState.user?.email}. You signed in with a temporary password. Replace it with a strong permanent password to unlock your portal and permanently lock initial claiming.`
+                : portalChoices
                 ? `Welcome, ${signedInUser?.name || signedInUser?.email}. Your account has access to multiple portals below.`
                 : mode === 'login'
                 ? 'Sign in with your verified staff or administrator account stored securely in Neon PostgreSQL.'
                 : mode === 'claim-admin'
-                ? 'One-time ownership setup for authorized administrators. Requires your allowlisted email, deployment authorization secret, and a 6-digit email verification code.'
+                ? 'One-time ownership setup for authorized administrators stored in Neon PostgreSQL. Choose temporary-password claim or email verification code below.'
                 : mode === 'forgot-password'
                 ? 'Enter your account email and we will send you a secure, single-use reset link.'
                 : mode === 'reset-password'
@@ -537,7 +667,7 @@ export default function EnterpriseLoginAndClaim({
               </div>
             )}
 
-            {mode === 'claim-admin' && !loadingStatus && statusInfo?.databaseConfigured && statusInfo.claimingOpen && (!statusInfo.bootstrapConfigured || statusInfo.smtpConfigured === false) && (
+            {mode === 'claim-admin' && !loadingStatus && statusInfo?.databaseConfigured && statusInfo.claimingOpen && claimMethod === 'email-code' && (!statusInfo.bootstrapConfigured || statusInfo.smtpConfigured === false) && (
               <div
                 role="status"
                 className="p-4 rounded-xl bg-amber-950/50 border border-amber-500/40 text-amber-100 flex items-start gap-3 text-sm"
@@ -555,6 +685,21 @@ export default function EnterpriseLoginAndClaim({
                       Email delivery (SMTP) is not configured yet. Add <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, and <code>SMTP_PASS</code> (use a Gmail App Password for Gmail) in your hosting environment variables.
                     </p>
                   )}
+                </div>
+              </div>
+            )}
+
+            {mode === 'claim-admin' && !loadingStatus && statusInfo?.databaseConfigured && statusInfo.claimingOpen && claimMethod === 'temp-password' && statusInfo.tempPasswordConfigured === false && (
+              <div
+                role="status"
+                className="p-4 rounded-xl bg-amber-950/50 border border-amber-500/40 text-amber-100 flex items-start gap-3 text-sm"
+              >
+                <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold">Temporary Password Not Configured in This Environment</p>
+                  <p className="text-amber-200/90">
+                    Add <code>SUPER_ADMIN_TEMP_PASSWORD</code> (at least 12 characters) in your hosting environment variables (Vercel / Netlify) and redeploy. Never commit real passwords to GitHub.
+                  </p>
                 </div>
               </div>
             )}
@@ -579,8 +724,52 @@ export default function EnterpriseLoginAndClaim({
               </div>
             )}
 
-            {/* MULTI-ROLE PORTAL CHOOSER */}
-            {portalChoices ? (
+            {/* MANDATORY PASSWORD CHANGE AFTER TEMP-PASSWORD LOGIN */}
+            {mustChangeState ? (
+              <form onSubmit={handleMandatoryPasswordChange} className="space-y-5">
+                <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-100 text-sm">
+                  For your security, you must replace the temporary password before accessing the dashboard.
+                </div>
+                <div>
+                  <label htmlFor="mc-new-pw" className="block text-base font-semibold text-slate-200 mb-2">
+                    New Permanent Password
+                  </label>
+                  <input
+                    id="mc-new-pw"
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Min 10 chars, upper, lower, number, symbol"
+                    className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="mc-new-pw2" className="block text-base font-semibold text-slate-200 mb-2">
+                    Confirm Permanent Password
+                  </label>
+                  <input
+                    id="mc-new-pw2"
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your permanent password"
+                    className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {submitting && <Loader2 className="w-5 h-5 animate-spin" />}
+                  Save Permanent Password &amp; Open Dashboard
+                </button>
+              </form>
+            ) : portalChoices ? (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {portalChoices.map((portal) => (
@@ -710,116 +899,241 @@ export default function EnterpriseLoginAndClaim({
                     Go to Sign In
                   </button>
                 </div>
-              ) : claimStep === 1 ? (
-                <form onSubmit={handleClaimRequestCode} className="space-y-5">
-                  <div>
-                    <label htmlFor="claim-email" className="block text-base font-semibold text-slate-200 mb-2">
-                      Authorized Administrator Email
-                    </label>
-                    <input
-                      id="claim-email"
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="authorized-admin@example.com"
-                      className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="claim-bootstrap" className="block text-base font-semibold text-slate-200 mb-2">
-                      Deployment Authorization Secret
-                    </label>
-                    <div className="relative">
-                      <KeyRound className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="claim-bootstrap"
-                        type="password"
-                        required
-                        value={bootstrapToken}
-                        onChange={(e) => setBootstrapToken(e.target.value)}
-                        placeholder="Enter SUPER_ADMIN_BOOTSTRAP_TOKEN"
-                        className="w-full min-h-[48px] pl-12 pr-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {submitting && <Loader2 className="w-5 h-5 animate-spin" />}
-                    Send 6-Digit Verification Code
-                  </button>
-                </form>
               ) : (
-                <form onSubmit={handleClaimComplete} className="space-y-5">
-                  <div>
-                    <label htmlFor="claim-name" className="block text-base font-semibold text-slate-200 mb-2">
-                      Full Name
-                    </label>
-                    <input
-                      id="claim-name"
-                      type="text"
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Your full name"
-                      className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
-                    />
+                <div className="space-y-5">
+                  <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950 border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClaimMethod('temp-password');
+                        setErrorMsg('');
+                        setSuccessMsg('');
+                      }}
+                      className={`min-h-[42px] px-3 rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+                        claimMethod === 'temp-password'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Temporary Password
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClaimMethod('email-code');
+                        setErrorMsg('');
+                        setSuccessMsg('');
+                      }}
+                      className={`min-h-[42px] px-3 rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+                        claimMethod === 'email-code'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Email Verification Code
+                    </button>
                   </div>
-                  <div>
-                    <label htmlFor="claim-code" className="block text-base font-semibold text-slate-200 mb-2">
-                      6-Digit Email Verification Code
-                    </label>
-                    <input
-                      id="claim-code"
-                      type="text"
-                      inputMode="numeric"
-                      required
-                      value={verificationCode}
-                      onChange={(e) => setVerificationCode(e.target.value)}
-                      placeholder="123456"
-                      className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-xl tracking-[0.35em] font-mono text-amber-300"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="claim-pw" className="block text-base font-semibold text-slate-200 mb-2">
-                      Strong New Password
-                    </label>
-                    <input
-                      id="claim-pw"
-                      type="password"
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Min 10 chars, upper, lower, number, symbol"
-                      className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="claim-pw2" className="block text-base font-semibold text-slate-200 mb-2">
-                      Confirm Password
-                    </label>
-                    <input
-                      id="claim-pw2"
-                      type="password"
-                      required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Re-enter your password"
-                      className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {submitting && <Loader2 className="w-5 h-5 animate-spin" />}
-                    Complete Super Admin Claim
-                  </button>
-                </form>
+
+                  {claimMethod === 'temp-password' ? (
+                    <form onSubmit={handleClaimWithTempPassword} className="space-y-5">
+                      <div>
+                        <label htmlFor="claim-temp-email" className="block text-base font-semibold text-slate-200 mb-2">
+                          Authorized Administrator Email
+                        </label>
+                        <input
+                          id="claim-temp-email"
+                          type="email"
+                          required
+                          autoComplete="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="authorized-admin@example.com"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="claim-temp-pw" className="block text-base font-semibold text-slate-200 mb-2">
+                          Temporary Password
+                        </label>
+                        <div className="relative">
+                          <KeyRound className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
+                          <input
+                            id="claim-temp-pw"
+                            type="password"
+                            required
+                            autoComplete="current-password"
+                            value={tempPassword}
+                            onChange={(e) => setTempPassword(e.target.value)}
+                            placeholder="Enter SUPER_ADMIN_TEMP_PASSWORD"
+                            className="w-full min-h-[48px] pl-12 pr-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label htmlFor="claim-temp-name" className="block text-base font-semibold text-slate-200 mb-2">
+                          Full Name
+                        </label>
+                        <input
+                          id="claim-temp-name"
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="Your full name"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="claim-temp-newpw" className="block text-base font-semibold text-slate-200 mb-2">
+                          New Permanent Password
+                        </label>
+                        <input
+                          id="claim-temp-newpw"
+                          type="password"
+                          required
+                          autoComplete="new-password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Min 10 chars, upper, lower, number, symbol"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="claim-temp-newpw2" className="block text-base font-semibold text-slate-200 mb-2">
+                          Confirm Permanent Password
+                        </label>
+                        <input
+                          id="claim-temp-newpw2"
+                          type="password"
+                          required
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="Re-enter your permanent password"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        {submitting && <Loader2 className="w-5 h-5 animate-spin" />}
+                        Claim Super Admin &amp; Save Permanent Password
+                      </button>
+                    </form>
+                  ) : claimStep === 1 ? (
+                    <form onSubmit={handleClaimRequestCode} className="space-y-5">
+                      <div>
+                        <label htmlFor="claim-email" className="block text-base font-semibold text-slate-200 mb-2">
+                          Authorized Administrator Email
+                        </label>
+                        <input
+                          id="claim-email"
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="authorized-admin@example.com"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="claim-bootstrap" className="block text-base font-semibold text-slate-200 mb-2">
+                          Deployment Authorization Secret
+                        </label>
+                        <div className="relative">
+                          <KeyRound className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
+                          <input
+                            id="claim-bootstrap"
+                            type="password"
+                            required
+                            value={bootstrapToken}
+                            onChange={(e) => setBootstrapToken(e.target.value)}
+                            placeholder="Enter SUPER_ADMIN_BOOTSTRAP_TOKEN"
+                            className="w-full min-h-[48px] pl-12 pr-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        {submitting && <Loader2 className="w-5 h-5 animate-spin" />}
+                        Send 6-Digit Verification Code
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleClaimComplete} className="space-y-5">
+                      <div>
+                        <label htmlFor="claim-name" className="block text-base font-semibold text-slate-200 mb-2">
+                          Full Name
+                        </label>
+                        <input
+                          id="claim-name"
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="Your full name"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="claim-code" className="block text-base font-semibold text-slate-200 mb-2">
+                          6-Digit Email Verification Code
+                        </label>
+                        <input
+                          id="claim-code"
+                          type="text"
+                          inputMode="numeric"
+                          required
+                          value={verificationCode}
+                          onChange={(e) => setVerificationCode(e.target.value)}
+                          placeholder="123456"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-xl tracking-[0.35em] font-mono text-amber-300"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="claim-pw" className="block text-base font-semibold text-slate-200 mb-2">
+                          Strong New Password
+                        </label>
+                        <input
+                          id="claim-pw"
+                          type="password"
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Min 10 chars, upper, lower, number, symbol"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="claim-pw2" className="block text-base font-semibold text-slate-200 mb-2">
+                          Confirm Password
+                        </label>
+                        <input
+                          id="claim-pw2"
+                          type="password"
+                          required
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="Re-enter your password"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        {submitting && <Loader2 className="w-5 h-5 animate-spin" />}
+                        Complete Super Admin Claim
+                      </button>
+                    </form>
+                  )}
+                </div>
               )
             ) : mode === 'forgot-password' ? (
               <form onSubmit={handleForgotPassword} className="space-y-5">

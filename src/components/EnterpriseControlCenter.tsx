@@ -101,6 +101,8 @@ export default function EnterpriseControlCenter({
   });
 
   const [busy, setBusy] = useState(false);
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [pwError, setPwError] = useState('');
 
   const notify = (type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
@@ -122,6 +124,10 @@ export default function EnterpriseControlCenter({
       return;
     }
     setMe(meRes.data);
+    if (meRes.data?.mustChangePassword) {
+      setLoading(false);
+      return;
+    }
 
     const [allowRes, staffRes, roleRes, permRes, domRes, audRes] = await Promise.all([
       apiFetch('/api/enterprise-admin/claim-allowlist'),
@@ -159,6 +165,31 @@ export default function EnterpriseControlCenter({
     onSignOut();
     window.history.pushState({}, '', '/login');
     onNavigate('login');
+  };
+
+  const handleMandatoryPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError('');
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      setPwError('New passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    const res = await apiFetch('/api/enterprise-auth/password/change', {
+      method: 'POST',
+      body: JSON.stringify({
+        currentPassword: pwForm.currentPassword,
+        newPassword: pwForm.newPassword,
+      }),
+    });
+    setBusy(false);
+    if (!res.ok || !res.data?.success) {
+      setPwError(res.data?.error || 'Could not update your password. Please try again.');
+      return;
+    }
+    setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    notify('success', res.data?.message || 'Permanent password saved!');
+    loadAll();
   };
 
   const handleAddAllowlist = async (e: React.FormEvent) => {
@@ -333,6 +364,93 @@ export default function EnterpriseControlCenter({
               Home
             </button>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (me?.mustChangePassword) {
+    return (
+      <div className="min-h-[75vh] bg-[#0A0A0B] text-slate-100 py-14 px-4">
+        <div className="max-w-lg mx-auto bg-[#111114] border border-amber-500/40 rounded-2xl p-8 space-y-6">
+          <div className="flex items-center gap-3">
+            <KeyRound className="w-10 h-10 text-amber-400 shrink-0" />
+            <div>
+              <h1 className="text-2xl font-extrabold text-white">Change Temporary Password</h1>
+              <p className="text-sm text-amber-300">{me?.user?.email}</p>
+            </div>
+          </div>
+          <p className="text-base text-slate-300">
+            For security, you must replace your temporary password with a strong permanent password before opening the Enterprise Control Center.
+          </p>
+          {pwError && (
+            <div role="alert" className="p-3.5 rounded-xl bg-red-950/60 border border-red-500/50 text-red-100 text-sm flex items-start gap-2">
+              <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+              <span>{pwError}</span>
+            </div>
+          )}
+          <form onSubmit={handleMandatoryPasswordChange} className="space-y-4">
+            <div>
+              <label htmlFor="ecc-cur-pw" className="block text-sm font-semibold text-slate-200 mb-1.5">
+                Current Temporary Password
+              </label>
+              <input
+                id="ecc-cur-pw"
+                type="password"
+                required
+                autoComplete="current-password"
+                value={pwForm.currentPassword}
+                onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="ecc-new-pw" className="block text-sm font-semibold text-slate-200 mb-1.5">
+                New Permanent Password
+              </label>
+              <input
+                id="ecc-new-pw"
+                type="password"
+                required
+                autoComplete="new-password"
+                placeholder="Min 10 chars, upper, lower, number, symbol"
+                value={pwForm.newPassword}
+                onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="ecc-conf-pw" className="block text-sm font-semibold text-slate-200 mb-1.5">
+                Confirm Permanent Password
+              </label>
+              <input
+                id="ecc-conf-pw"
+                type="password"
+                required
+                autoComplete="new-password"
+                value={pwForm.confirmPassword}
+                onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-white"
+              />
+            </div>
+            <div className="flex flex-wrap gap-3 pt-2">
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex-1 min-h-[48px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-base cursor-pointer inline-flex items-center justify-center gap-2"
+              >
+                {busy && <Loader2 className="w-5 h-5 animate-spin" />}
+                Save &amp; Unlock Control Center
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="min-h-[48px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-base cursor-pointer"
+              >
+                Sign Out
+              </button>
+            </div>
+          </form>
         </div>
       </div>
     );

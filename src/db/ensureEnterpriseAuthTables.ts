@@ -387,6 +387,11 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
           continue;
         }
 
+        if (tbl === 'users' && col === 'password_hash') {
+          await client.query(`ALTER TABLE "users" ALTER COLUMN "password_hash" DROP NOT NULL`).catch(() => {});
+          continue;
+        }
+
         if (protectedRequired.has(col)) continue;
 
         let defaultExpr: string | null = null;

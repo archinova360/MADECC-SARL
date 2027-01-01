@@ -466,6 +466,13 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
         return res.status(403).json({ success: false, error: 'Super Admin ownership has already been claimed.' });
       }
 
+      const passwordHash = hashPasswordArgon2id(password);
+      const userHasLegacyPwCol = Boolean(
+        (await client.query(
+          `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'password_hash' LIMIT 1;`
+        )).rows[0]
+      );
+
       // Upsert user into authoritative users table
       const uid = `neon_${crypto.randomUUID()}`;
       const existingUser = await client.query(`SELECT id, uid FROM users WHERE LOWER(email) = $1 LIMIT 1;`, [email]);
@@ -474,20 +481,30 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
       if (existingUser.rows[0]) {
         userId = Number(existingUser.rows[0].id);
         userUid = String(existingUser.rows[0].uid);
-        await client.query(
-          `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN' WHERE id = $2;`,
-          [fullName, userId]
-        );
+        if (userHasLegacyPwCol) {
+          await client.query(
+            `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN', password_hash = $3 WHERE id = $2;`,
+            [fullName, userId, passwordHash]
+          );
+        } else {
+          await client.query(
+            `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN' WHERE id = $2;`,
+            [fullName, userId]
+          );
+        }
       } else {
-        const ins = await client.query(
-          `INSERT INTO users (uid, email, name, role, admin_role) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN') RETURNING id, uid;`,
-          [uid, email, fullName]
-        );
+        const ins = userHasLegacyPwCol
+          ? await client.query(
+              `INSERT INTO users (uid, email, name, role, admin_role, password_hash, theme, created_at) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN', $4, 'dark', NOW()) RETURNING id, uid;`,
+              [uid, email, fullName, passwordHash]
+            )
+          : await client.query(
+              `INSERT INTO users (uid, email, name, role, admin_role, theme, created_at) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN', 'dark', NOW()) RETURNING id, uid;`,
+              [uid, email, fullName]
+            );
         userId = Number(ins.rows[0].id);
         userUid = String(ins.rows[0].uid);
       }
-
-      const passwordHash = hashPasswordArgon2id(password);
       await client.query(
         `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, password_changed_at, email_verified_at, status, updated_at)
          VALUES ($1, $2, $3, 'argon2id', NOW(), NOW(), 'ACTIVE', NOW())
@@ -669,22 +686,40 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
             };
           }
 
+          const userHasLegacyPwCol = Boolean(
+            (await client.query(
+              `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'password_hash' LIMIT 1;`
+            )).rows[0]
+          );
+
           const existingUser = await client.query(`SELECT id, uid FROM users WHERE LOWER(email) = $1 LIMIT 1;`, [email]);
           let userId: number;
           let userUid: string;
           if (existingUser.rows[0]) {
             userId = Number(existingUser.rows[0].id);
             userUid = String(existingUser.rows[0].uid);
-            await client.query(
-              `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN' WHERE id = $2;`,
-              [fullName, userId]
-            );
+            if (userHasLegacyPwCol) {
+              await client.query(
+                `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN', password_hash = $3 WHERE id = $2;`,
+                [fullName, userId, passwordHash]
+              );
+            } else {
+              await client.query(
+                `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN' WHERE id = $2;`,
+                [fullName, userId]
+              );
+            }
           } else {
             const uid = `neon_${crypto.randomUUID()}`;
-            const ins = await client.query(
-              `INSERT INTO users (uid, email, name, role, admin_role, theme, created_at) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN', 'dark', NOW()) RETURNING id, uid;`,
-              [uid, email, fullName]
-            );
+            const ins = userHasLegacyPwCol
+              ? await client.query(
+                  `INSERT INTO users (uid, email, name, role, admin_role, password_hash, theme, created_at) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN', $4, 'dark', NOW()) RETURNING id, uid;`,
+                  [uid, email, fullName, passwordHash]
+                )
+              : await client.query(
+                  `INSERT INTO users (uid, email, name, role, admin_role, theme, created_at) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN', 'dark', NOW()) RETURNING id, uid;`,
+                  [uid, email, fullName]
+                );
             userId = Number(ins.rows[0].id);
             userUid = String(ins.rows[0].uid);
           }

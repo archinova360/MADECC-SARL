@@ -299,10 +299,17 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
 
     // Idempotent column upgrades for existing/older Neon PostgreSQL schemas
     const alterStatements: string[] = [
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS uid TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS name TEXT`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'client'`,
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT DEFAULT 'STANDARD'`,
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS corporate_permissions JSONB`,
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS theme TEXT NOT NULL DEFAULT 'dark'`,
       `ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT NOW()`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS user_id INTEGER`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS email TEXT`,
+      `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS password_hash TEXT`,
       `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS hash_algorithm TEXT NOT NULL DEFAULT 'argon2id'`,
       `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE`,
       `ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP`,
@@ -319,12 +326,17 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
       `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP`,
       `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS claim_disabled BOOLEAN NOT NULL DEFAULT FALSE`,
       `ALTER TABLE platform_ownership ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`,
+      `ALTER TABLE super_admin_claim_allowlist ADD COLUMN IF NOT EXISTS email TEXT`,
       `ALTER TABLE super_admin_claim_allowlist ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`,
       `ALTER TABLE super_admin_claim_allowlist ADD COLUMN IF NOT EXISTS added_by TEXT NOT NULL DEFAULT 'system_seed'`,
       `ALTER TABLE super_admin_claim_allowlist ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP`,
+      `ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS user_id INTEGER`,
+      `ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS role_id INTEGER`,
       `ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS tenant_id INTEGER`,
       `ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT FALSE`,
       `ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS assigned_by TEXT NOT NULL DEFAULT 'system'`,
+      `ALTER TABLE roles ADD COLUMN IF NOT EXISTS slug TEXT`,
+      `ALTER TABLE roles ADD COLUMN IF NOT EXISTS name TEXT`,
       `ALTER TABLE roles ADD COLUMN IF NOT EXISTS portal_slug TEXT NOT NULL DEFAULT 'staff'`,
       `ALTER TABLE roles ADD COLUMN IF NOT EXISTS is_system BOOLEAN NOT NULL DEFAULT FALSE`,
       `ALTER TABLE roles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`,
@@ -336,6 +348,9 @@ export async function ensureEnterpriseAuthTables(): Promise<boolean> {
     for (const stmt of alterStatements) {
       await client.query(stmt);
     }
+
+    // Backfill uid for any pre-existing user rows missing it
+    await client.query(`UPDATE users SET uid = 'neon_' || id::text WHERE uid IS NULL OR uid = ''`).catch(() => {});
 
     // Ensure singleton ownership row exists (unclaimed until securely claimed)
     await client.query(`

@@ -756,7 +756,10 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
         if (pgCode === '42703' || pgCode === '42P01') {
           console.warn('[CLAIM_TEMP_PASSWORD_SCHEMA_RETRY]', pgCode, firstErr?.message || firstErr);
           resetEnterpriseTablesCacheForTests();
-          await ensureEnterpriseAuthTables();
+          const healed = await ensureEnterpriseAuthTables();
+          if (!healed) {
+            throw firstErr;
+          }
           txOutcome = await executeClaimTx();
         } else {
           throw firstErr;
@@ -813,10 +816,24 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
       const pgCode = String(err?.code || '');
       console.error('[CLAIM_TEMP_PASSWORD_ERROR]', pgCode, err?.constraint || '', err?.column || '', err?.table || '', err?.message || err);
       if (pgCode === '42703' || pgCode === '42P01') {
+        const rawMsg = String(err?.message || '');
+        const colMatch = rawMsg.match(/column "([a-zA-Z0-9_]+)"(?: of relation "([a-zA-Z0-9_]+)")? does not exist/i);
+        const colDotMatch = rawMsg.match(/column ([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+) does not exist/i);
+        const tblMatch = rawMsg.match(/relation "([a-zA-Z0-9_]+)" does not exist/i);
+        const safeTarget = colMatch
+          ? (colMatch[2] ? `${colMatch[2]}.${colMatch[1]}` : colMatch[1])
+          : colDotMatch
+            ? `${colDotMatch[1]}.${colDotMatch[2]}`
+            : tblMatch
+              ? tblMatch[1]
+              : '';
         return res.status(500).json({
           success: false,
           code: 'AUTH_SCHEMA_MISMATCH',
-          error: `Neon PostgreSQL schema mismatch (${pgCode}) while saving Super Admin credentials. Verify the users and user_credentials tables are writable and retry.`,
+          missing: safeTarget || undefined,
+          error: safeTarget
+            ? `Neon PostgreSQL schema mismatch (${pgCode}): missing ${safeTarget}. Verify the users and user_credentials tables are writable and retry.`
+            : `Neon PostgreSQL schema mismatch (${pgCode}) while saving Super Admin credentials. Verify the users and user_credentials tables are writable and retry.`,
         });
       }
       if (pgCode === '23505') {

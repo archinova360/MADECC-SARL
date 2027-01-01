@@ -34,13 +34,18 @@ const externalizePackagesPlugin = {
 const apiDir = path.resolve('api');
 fs.mkdirSync(apiDir, { recursive: true });
 
+const staleCjsEntry = path.join(apiDir, 'index.cjs');
+if (fs.existsSync(staleCjsEntry)) {
+  fs.unlinkSync(staleCjsEntry);
+}
+
 await esbuild.build({
   entryPoints: ['src/server/vercelHandler.ts'],
   bundle: true,
   platform: 'node',
   target: 'node22',
   format: 'cjs',
-  outfile: 'api/index.cjs',
+  outfile: 'api/_server.cjs',
   plugins: [externalizePackagesPlugin],
   footer: {
     js: `
@@ -55,4 +60,4 @@ if (module.exports && typeof module.exports.default === 'function') {
   logLevel: 'info',
 });
 
-console.log('Built api/index.cjs successfully.');
+console.log('Built api/_server.cjs successfully (served via api/index.js).');

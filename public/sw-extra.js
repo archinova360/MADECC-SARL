@@ -80,16 +80,40 @@ self.addEventListener('sync', function(event) {
   }
 });
 
-// 4. Periodic Background Sync Listener (Cost Benchmarks & Cache Refresh)
+// 4. Activate Cleanup (remove legacy unversioned caches so old manifests/HTML never stick)
+self.addEventListener('activate', function(event) {
+  event.waitUntil(
+    (async function() {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter(function(key) {
+            return key === 'madecc-periodic-cache';
+          })
+          .map(function(key) {
+            return caches.delete(key);
+          })
+      );
+      if (self.clients && self.clients.claim) {
+        await self.clients.claim();
+      }
+    })()
+  );
+});
+
+// 5. Periodic Background Sync Listener (Cost Benchmarks & Cache Refresh)
 self.addEventListener('periodicsync', function(event) {
   if (event.tag === 'update-cost-benchmarks' || event.tag === 'sync-tenders' || event.tag === 'daily-cache-refresh') {
     event.waitUntil(
       (async function() {
         console.log('[Service Worker] Executing Periodic Sync:', event.tag);
-        // Silently re-validate critical public endpoints (pricing guides, tender notices)
+        // Always fetch fresh copy from network without reading stale HTTP cache
         try {
-          const cache = await caches.open('madecc-periodic-cache');
-          await cache.add('/manifest.json');
+          const fresh = await fetch('/manifest.json?t=' + Date.now(), { cache: 'no-store' });
+          if (fresh.ok) {
+            const cache = await caches.open('madecc-meta-cache');
+            await cache.put('/manifest.json', fresh.clone());
+          }
         } catch (e) {
           // Offline or transient error
         }
@@ -98,9 +122,24 @@ self.addEventListener('periodicsync', function(event) {
   }
 });
 
-// 5. Message Event Handler
+// 6. Message Event Handler
 self.addEventListener('message', function(event) {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+  }
+  if (event.data && event.data.type === 'CLEAR_RUNTIME_CACHES') {
+    event.waitUntil(
+      caches.keys().then(function(keys) {
+        return Promise.all(
+          keys
+            .filter(function(key) {
+              return key !== 'google-fonts-cache' && key !== 'gstatic-fonts-cache';
+            })
+            .map(function(key) {
+              return caches.delete(key);
+            })
+        );
+      })
+    );
   }
 });

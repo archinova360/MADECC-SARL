@@ -267,10 +267,11 @@ export async function getApp(): Promise<express.Express> {
     res.setHeader('Cache-Control', 'no-store, private');
     next();
   });
-  app.use('/api', (req, res, next) => {
-    if (req.method === 'GET' && !res.getHeader('Cache-Control')) {
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  app.use('/api', (_req, res, next) => {
+    if (!res.getHeader('Cache-Control')) {
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
       res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
     }
     next();
   });
@@ -311,7 +312,7 @@ export async function getApp(): Promise<express.Express> {
 
   // Dynamic sitemap.xml handler (Neon DB backed with public/ fallback)
   app.get('/sitemap.xml', async (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     try {
       const xml = await generateDynamicSitemapXml();
       if (xml && xml.includes('<urlset')) {
@@ -336,7 +337,7 @@ export async function getApp(): Promise<express.Express> {
 
   // Dynamic robots.txt handler (always enforces /admin and /api exclusion)
   app.get('/robots.txt', async (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     try {
       const robots = await generateDynamicRobotsTxt();
       if (robots) {
@@ -361,7 +362,7 @@ export async function getApp(): Promise<express.Express> {
 
   // Explicit ads.txt handler (guarantees AdSense crawler gets plain text 200 response immediately)
   app.get('/ads.txt', (req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     const adsPath = path.join(process.cwd(), 'public', 'ads.txt');
     if (fs.existsSync(adsPath)) {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -378,7 +379,7 @@ export async function getApp(): Promise<express.Express> {
 
   // Explicit AI-Agent Discovery handlers (/llms.txt and /ai-catalog.json)
   app.get('/llms.txt', async (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     try {
       const txt = await generateDynamicLlmsTxt();
       if (txt) {
@@ -399,7 +400,7 @@ export async function getApp(): Promise<express.Express> {
   });
 
   app.get('/ai-catalog.json', (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     const publicPath = path.join(process.cwd(), 'public', 'ai-catalog.json');
     const distPath = path.join(process.cwd(), 'dist', 'ai-catalog.json');
     const target = fs.existsSync(publicPath) ? publicPath : distPath;
@@ -408,6 +409,41 @@ export async function getApp(): Promise<express.Express> {
       return res.sendFile(target);
     }
     res.status(404).json({ error: 'ai-catalog.json not found' });
+  });
+
+  // Live Deployment Version Endpoint (zero secrets; lets monitors & WordPress verify latest build)
+  app.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    const versionFile = path.join(process.cwd(), 'dist', 'version.json');
+    let manifest: Record<string, unknown> = {};
+    if (fs.existsSync(versionFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(versionFile, 'utf8'));
+        if (parsed && typeof parsed === 'object') manifest = parsed;
+      } catch {
+        // Ignore malformed local version file
+      }
+    }
+    const commit = (
+      (typeof manifest.commit === 'string' && manifest.commit !== 'unknown' ? manifest.commit : '') ||
+      process.env.VERCEL_GIT_COMMIT_SHA ||
+      process.env.COMMIT_REF ||
+      process.env.GITHUB_SHA ||
+      'unknown'
+    ).trim();
+    const runtime = process.env.VERCEL
+      ? 'vercel'
+      : process.env.NETLIFY
+        ? 'netlify'
+        : 'node';
+    res.json({
+      ok: true,
+      buildId: typeof manifest.buildId === 'string' ? manifest.buildId : `${commit.slice(0, 12) || 'local'}-runtime`,
+      commit,
+      builtAt: typeof manifest.builtAt === 'string' ? manifest.builtAt : null,
+      runtime,
+    });
   });
 
   // Base Health and Diagnostic Endpoints (Guaranteed JSON responses)
@@ -591,7 +627,7 @@ export async function getApp(): Promise<express.Express> {
             const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
             const buf = Buffer.from(await upstream.arrayBuffer());
             res.setHeader('Content-Type', contentType);
-            res.setHeader('Cache-Control', 'public, max-age=86400');
+            res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
             return res.status(200).send(buf);
           }
         }

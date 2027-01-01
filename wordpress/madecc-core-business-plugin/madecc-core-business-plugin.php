@@ -86,18 +86,27 @@ function madecc_core_register_post_types(): void {
 }
 add_action('init', 'madecc_core_register_post_types');
 
+function madecc_core_asset_version(string $relative_path): string {
+    $full_path = MADECC_CORE_DIR . ltrim($relative_path, '/');
+    if (file_exists($full_path)) {
+        return MADECC_CORE_VERSION . '.' . (string)filemtime($full_path);
+    }
+    return MADECC_CORE_VERSION;
+}
+
 add_action('wp_enqueue_scripts', static function (): void {
     wp_register_script(
         'madecc-core-portal',
         MADECC_CORE_URL . 'assets/portal.js',
         [],
-        MADECC_CORE_VERSION,
+        madecc_core_asset_version('assets/portal.js'),
         true
     );
     wp_localize_script('madecc-core-portal', 'madeccCorePortal', [
         'restRoot'  => esc_url_raw(rest_url('madecc-core/v1/')),
         'nonce'     => wp_create_nonce('wp_rest'),
         'platform'  => esc_url_raw((string)get_option('madecc_core_api_base', 'https://madeccgroup.online')),
+        'version'   => madecc_core_asset_version('assets/portal.js'),
     ]);
 });
 
@@ -107,7 +116,7 @@ add_action('admin_enqueue_scripts', static function (string $hook): void {
             'madecc-core-admin',
             MADECC_CORE_URL . 'assets/admin.css',
             [],
-            MADECC_CORE_VERSION
+            madecc_core_asset_version('assets/admin.css')
         );
     }
 });

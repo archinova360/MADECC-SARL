@@ -67,21 +67,32 @@ export async function startServer() {
     }));
     app.use(express.static(distPath, {
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.html')) {
+        const base = nodePath.basename(filePath).toLowerCase();
+        if (
+          filePath.endsWith('.html') ||
+          base === 'sw.js' ||
+          base === 'sw-extra.js' ||
+          base === 'registersw.js' ||
+          base === 'manifest.json' ||
+          base === 'manifest.webmanifest' ||
+          base === 'version.json'
+        ) {
           res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        } else if (filePath.endsWith('.woff2')) {
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
+        } else if (filePath.endsWith('.woff2') || /^workbox-.*\.js$/i.test(base)) {
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-        } else if (/\.(png|jpe?g|webp|svg|ico)$/i.test(filePath)) {
-          res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
-        } else if (filePath.endsWith('sw.js')) {
-          res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        } else if (/\.(png|jpe?g|webp|svg|ico|mp4|webm)$/i.test(filePath)) {
+          res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
         } else {
-          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
         }
       },
     }));
     app.get('*', (req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(nodePath.join(distPath, 'index.html'));
     });
   }

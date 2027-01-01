@@ -59,23 +59,32 @@ add_action('widgets_init', static function (): void {
     ]);
 });
 
+function madecc_theme_asset_version(string $relative_path): string {
+    $full_path = MADECC_THEME_DIR . '/' . ltrim($relative_path, '/');
+    if (file_exists($full_path)) {
+        return MADECC_THEME_VERSION . '.' . (string)filemtime($full_path);
+    }
+    return MADECC_THEME_VERSION;
+}
+
 add_action('wp_enqueue_scripts', static function (): void {
     wp_enqueue_style(
         'madecc-theme-main',
         MADECC_THEME_URI . '/assets/css/madecc-theme.css',
         [],
-        MADECC_THEME_VERSION
+        madecc_theme_asset_version('assets/css/madecc-theme.css')
     );
     wp_enqueue_script(
         'madecc-theme-js',
         MADECC_THEME_URI . '/assets/js/madecc-theme.js',
         [],
-        MADECC_THEME_VERSION,
+        madecc_theme_asset_version('assets/js/madecc-theme.js'),
         true
     );
     wp_localize_script('madecc-theme-js', 'madeccThemeConfig', [
         'lang'    => madecc_get_lang(),
         'homeUrl' => esc_url(home_url('/')),
+        'version' => madecc_theme_asset_version('assets/js/madecc-theme.js'),
     ]);
 });
 

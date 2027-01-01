@@ -268,6 +268,11 @@ export default async function apiHandler(
 
     applyStrictCorsHeaders(responseHeaders, origin);
 
+    if (normalizedPath.startsWith('/api') && !responseHeaders.has('cache-control')) {
+      responseHeaders.set('cache-control', 'no-store, max-age=0');
+      responseHeaders.set('pragma', 'no-cache');
+    }
+
     if (NULL_BODY_STATUSES.has(status) || method === 'HEAD') {
       return new Response(null, { status, headers: responseHeaders });
     }
@@ -282,6 +287,8 @@ export default async function apiHandler(
     console.error('[NETLIFY_FUNCTION_FATAL_ERROR]', err);
     const errorHeaders = new Headers({
       'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store, max-age=0',
+      pragma: 'no-cache',
       ...buildCorsHeadersForOrigin(origin),
     });
     return new Response(

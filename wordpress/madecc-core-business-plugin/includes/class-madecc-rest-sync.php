@@ -14,6 +14,24 @@ if (!defined('ABSPATH')) {
 class MADECC_Rest_Sync {
     public static function init(): void {
         add_action('rest_api_init', [__CLASS__, 'register_routes']);
+        add_filter('rest_post_dispatch', [__CLASS__, 'apply_nocache_headers'], 10, 3);
+    }
+
+    public static function apply_nocache_headers($result, $server, WP_REST_Request $request) {
+        $route = (string)$request->get_route();
+        if (
+            strpos($route, '/madecc-connector/v1') === 0 ||
+            strpos($route, '/madecc-core/v1') === 0
+        ) {
+            $response = rest_ensure_response($result);
+            if ($response instanceof WP_REST_Response) {
+                $response->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+                $response->header('Pragma', 'no-cache');
+                $response->header('Expires', '0');
+            }
+            return $response;
+        }
+        return $result;
     }
 
     public static function verify_request(WP_REST_Request $request) {

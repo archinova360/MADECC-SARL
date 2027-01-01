@@ -16,42 +16,106 @@ if (typeof document !== 'undefined') {
 }
 
 // Defer PWA service worker registration so initial render & LCP are unobstructed,
-// and actively poll for newly deployed versions so live users see updates quickly.
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+// and actively verify newly deployed builds so live users always see the latest release.
+if (typeof window !== 'undefined') {
+  const SW_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
+  const RELOADED_BUILD_KEY = 'madecc_reloaded_build_id';
   let reloadingForSwUpdate = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloadingForSwUpdate) return;
-    reloadingForSwUpdate = true;
-    window.location.reload();
-  });
+  let activeRegistration: ServiceWorkerRegistration | null = null;
 
-  const scheduleSw = () => {
-    registerSW({
-      immediate: true,
-      onRegisteredSW(_swUrl, registration) {
-        if (!registration) return;
-        const checkUpdate = () => {
-          if (document.visibilityState === 'visible') {
-            registration.update().catch(() => {});
-          }
-        };
-        document.addEventListener('visibilitychange', checkUpdate);
-        window.setInterval(checkUpdate, 30 * 60 * 1000);
-      },
-    });
-  };
-  const triggerDeferredSw = () => {
-    const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number };
-    if (typeof win.requestIdleCallback === 'function') {
-      win.requestIdleCallback(scheduleSw, { timeout: 2500 });
-    } else {
-      window.setTimeout(scheduleSw, 1200);
+  const purgeNonFontCaches = async () => {
+    if (!('caches' in window)) return;
+    try {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key !== 'google-fonts-cache' && key !== 'gstatic-fonts-cache')
+          .map((key) => caches.delete(key))
+      );
+    } catch {
+      // Ignore cache purge errors on restricted origins
     }
   };
-  if (document.readyState === 'complete') {
-    triggerDeferredSw();
-  } else {
-    window.addEventListener('load', triggerDeferredSw, { once: true });
+
+  const checkLiveBuildVersion = async () => {
+    if (import.meta.env.DEV || typeof __APP_BUILD_ID__ === 'undefined') return;
+    if (document.visibilityState !== 'visible') return;
+    try {
+      const res = await fetch(`/version.json?t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      const liveBuildId = typeof data?.buildId === 'string' ? data.buildId : '';
+      if (!liveBuildId || liveBuildId === __APP_BUILD_ID__) return;
+      if (window.sessionStorage.getItem(RELOADED_BUILD_KEY) === liveBuildId) return;
+      window.sessionStorage.setItem(RELOADED_BUILD_KEY, liveBuildId);
+      await purgeNonFontCaches();
+      await activeRegistration?.update().catch(() => {});
+      if (!reloadingForSwUpdate) {
+        reloadingForSwUpdate = true;
+        window.location.reload();
+      }
+    } catch {
+      // Offline or transient network error
+    }
+  };
+
+  if ('serviceWorker' in navigator) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloadingForSwUpdate) return;
+      reloadingForSwUpdate = true;
+      window.location.reload();
+    });
+
+    const scheduleSw = () => {
+      const updateSW = registerSW({
+        immediate: true,
+        onNeedRefresh() {
+          purgeNonFontCaches().finally(() => {
+            updateSW(true).catch(() => {});
+          });
+        },
+        onRegisteredSW(_swUrl, registration) {
+          if (!registration) return;
+          activeRegistration = registration;
+          const checkUpdate = () => {
+            if (document.visibilityState === 'visible') {
+              registration.update().catch(() => {});
+              void checkLiveBuildVersion();
+            }
+          };
+          registration.update().catch(() => {});
+          document.addEventListener('visibilitychange', checkUpdate);
+          window.addEventListener('focus', checkUpdate);
+          window.addEventListener('online', checkUpdate);
+          window.setInterval(checkUpdate, SW_UPDATE_INTERVAL_MS);
+        },
+      });
+      void checkLiveBuildVersion();
+    };
+    const triggerDeferredSw = () => {
+      const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number };
+      if (typeof win.requestIdleCallback === 'function') {
+        win.requestIdleCallback(scheduleSw, { timeout: 2000 });
+      } else {
+        window.setTimeout(scheduleSw, 800);
+      }
+    };
+    if (document.readyState === 'complete') {
+      triggerDeferredSw();
+    } else {
+      window.addEventListener('load', triggerDeferredSw, { once: true });
+    }
+  } else if (!import.meta.env.DEV) {
+    window.addEventListener('load', () => {
+      void checkLiveBuildVersion();
+      document.addEventListener('visibilitychange', () => void checkLiveBuildVersion());
+      window.addEventListener('focus', () => void checkLiveBuildVersion());
+      window.setInterval(() => void checkLiveBuildVersion(), SW_UPDATE_INTERVAL_MS);
+    }, { once: true });
   }
 }
 

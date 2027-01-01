@@ -4,11 +4,48 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const rawCommitSha = (
+  process.env.VERCEL_GIT_COMMIT_SHA ||
+  process.env.COMMIT_REF ||
+  process.env.GITHUB_SHA ||
+  process.env.SOURCE_VERSION ||
+  ''
+).trim();
+const shortCommit = rawCommitSha ? rawCommitSha.slice(0, 12) : 'local';
+const buildTimestamp = new Date().toISOString();
+const buildId = `${shortCommit}-${Date.now().toString(36)}`;
+
+function madeccVersionManifestPlugin() {
+  return {
+    name: 'madecc-version-manifest',
+    generateBundle(this: { emitFile: (file: { type: 'asset'; fileName: string; source: string }) => void }) {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: JSON.stringify(
+          {
+            buildId,
+            commit: rawCommitSha || 'unknown',
+            shortCommit,
+            builtAt: buildTimestamp,
+          },
+          null,
+          2
+        ),
+      });
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      madeccVersionManifestPlugin(),
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: 'auto',
@@ -197,7 +234,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2,webp,json}'],
+          globPatterns: ['**/*.{js,css,ico,svg,woff,woff2,webp}'],
           globIgnores: [
             '**/madecc_logo_*.jpg',
             '**/madecc_favicon_*.jpg',
@@ -205,28 +242,53 @@ export default defineConfig(() => {
             '**/logo.png',
             '**/pwa-*.png',
             '**/screenshot-*.png',
-            '**/apple-touch-icon*.png'
+            '**/apple-touch-icon*.png',
+            '**/version.json',
+            '**/manifest.json',
+            '**/manifest.webmanifest',
+            '**/sw.js',
+            '**/sw-extra.js',
+            '**/registerSW.js',
+            '**/ai-catalog.json',
+            '**/widget-template.json'
           ],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [
-            /^\/api\//,
-            /^\/\.netlify\//,
-            /^\/ads\.txt$/,
-            /^\/app-ads\.txt$/,
-            /^\/sitemap\.xml$/,
-            /^\/robots\.txt$/,
-            /^\/llms\.txt$/,
-            /^\/ai-catalog\.json$/,
-            /^\/\.well-known\//,
-            /^\/uploads\//,
-            /^\/images\//,
-            /^\/assets\//,
-            /^\/videos\//,
-            /^\/screenshots\//,
-            /\.(?:png|jpe?g|webp|gif|svg|ico|avif|mp4|webm|mov|mp3|wav|pdf|docx?|xlsx?|pptx?|zip|gpg)$/i
-          ],
+          navigateFallback: null,
           importScripts: ['/sw-extra.js'],
           runtimeCaching: [
+            {
+              urlPattern: /\/(?:api\/.*|\.netlify\/.*|version\.json|sw\.js|sw-extra\.js|registerSW\.js)(?:\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'madecc-html-cache',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/(?:manifest\.(?:json|webmanifest)|ai-catalog\.json|widget-template\.json|sitemap\.xml|robots\.txt|ads\.txt|llms\.txt)(?:\?.*)?$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'madecc-meta-cache',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 12,
+                  maxAgeSeconds: 60 * 60,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -254,10 +316,6 @@ export default defineConfig(() => {
                   statuses: [0, 200],
                 },
               },
-            },
-            {
-              urlPattern: /\/api\/.*/i,
-              handler: 'NetworkOnly',
             },
             {
               urlPattern: /^https:\/\/(?:res\.cloudinary\.com|[^/]+\.(?:storage\.)?supabase\.co)\/.*/i,

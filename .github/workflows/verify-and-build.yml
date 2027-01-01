@@ -37,3 +37,20 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Verify deployment freshness artifacts
+        run: |
+          node -e "
+            const fs = require('fs');
+            const v = JSON.parse(fs.readFileSync('dist/version.json', 'utf8'));
+            if (!v.buildId || !v.builtAt) throw new Error('Invalid dist/version.json');
+            if (!fs.existsSync('dist/index.html')) throw new Error('Missing dist/index.html');
+            if (!fs.existsSync('api/index.js')) throw new Error('Missing api/index.js');
+            if (!fs.existsSync('api/_server.cjs')) throw new Error('Missing api/_server.cjs');
+            if (fs.existsSync('api/index.cjs')) throw new Error('Stale api/index.cjs must not exist');
+            const vercel = JSON.parse(fs.readFileSync('vercel.json', 'utf8'));
+            if (!vercel.functions?.['api/index.js']?.includeFiles?.includes('api/_server.cjs')) {
+              throw new Error('vercel.json missing api/_server.cjs includeFiles');
+            }
+            console.log('Deployment freshness artifacts OK:', v.buildId);
+          "

@@ -98,7 +98,7 @@ export const DEFAULT_PLANS: SaaSPlan[] = [
       'Dedicated Cloud Database & Storage Partition',
       'Custom Eurocode & Local Parametric Libraries',
       '100 GB High-Speed Storage',
-      '24/7 Dedicated Account Director & Engineering Support'
+      'Dedicated engineering contact & email support'
     ],
     isPopular: false,
     status: 'ACTIVE',
@@ -111,12 +111,12 @@ export const DEFAULT_PLANS: SaaSPlan[] = [
 ];
 
 export class SubscriptionService {
-  private static cachedPlans: SaaSPlan[] = DEFAULT_PLANS;
+  private static cachedPlans: SaaSPlan[] = [];
   private static cachedConfig: DirectPaymentConfig = DIRECT_PAYMENT_CONFIG;
 
   static async fetchPlansFromApi(options?: { includeUnpublished?: boolean }): Promise<SaaSPlan[]> {
     const query = options?.includeUnpublished ? '?includeUnpublished=true' : '';
-    const res = await fetch(`/api/saas/plans${query}`);
+    const res = await fetch(`/api/saas/plans${query}`, { credentials: 'include' });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -124,7 +124,7 @@ export class SubscriptionService {
         return data;
       }
     }
-    return this.cachedPlans;
+    return [];
   }
 
   static getPlans(): SaaSPlan[] {

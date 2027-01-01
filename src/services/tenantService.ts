@@ -22,27 +22,25 @@ export async function uploadSaasAssetFile(
 }
 
 export class TenantService {
-  private static cachedTenants: Tenant[] = INITIAL_PILOT_TENANTS;
+  private static cachedTenants: Tenant[] = [];
 
   static async fetchTenantsFromApi(options?: { publishedOnly?: boolean }): Promise<Tenant[]> {
     const qs = options?.publishedOnly ? '?publishedOnly=true' : '';
-    const res = await fetch(`/api/saas/tenants${qs}`);
+    const res = await fetch(`/api/saas/tenants${qs}`, { credentials: 'include' });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) {
-        this.cachedTenants = data.map((apiTenant: Tenant) => {
-          const rich = TenantContentService.getProfile(apiTenant.id);
-          return {
-            ...rich.tenant,
-            ...apiTenant,
-            settings: {
-              ...(rich.tenant.settings || {}),
-              ...(apiTenant.settings || {})
-            }
-          };
-        });
+        this.cachedTenants = data.map((apiTenant: Tenant) => ({
+          ...apiTenant,
+          settings: {
+            ...(apiTenant.settings || {})
+          }
+        }));
         return this.cachedTenants;
       }
+    }
+    if (!options?.publishedOnly) {
+      return [];
     }
     return this.cachedTenants;
   }

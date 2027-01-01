@@ -31,6 +31,7 @@ import { isCloudinaryConfigured, isSupabaseConfigured } from './storageService.t
 
 import { setupAuthRoutes } from './routes/authRoutes.ts';
 import { setupEnterpriseAuthRoutes } from './enterprise/enterpriseAuthRoutes.ts';
+import { setupPortalDutyRoutes } from './enterprise/portalDutyRoutes.ts';
 import { setupGeminiRoutes } from './routes/geminiRoutes.ts';
 import { setupUploadRoutes } from './routes/uploadRoutes.ts';
 import { setupCmsRoutes } from './routes/cmsRoutes.ts';
@@ -648,6 +649,7 @@ export async function getApp(): Promise<express.Express> {
   // Register modular API routes
   setupAuthRoutes(app);
   setupEnterpriseAuthRoutes(app);
+  setupPortalDutyRoutes(app);
   setupGeminiRoutes(app);
   setupUploadRoutes(app);
   setupCmsPublishingRoutes(app);

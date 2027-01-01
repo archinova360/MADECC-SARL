@@ -232,17 +232,31 @@ export default function Admin({ dbUser, setDbUser, setCurrentTab, setVerificatio
     }
   };
 
-  // Navigation internal to admin
-  const [activeAdminTab, setActiveAdminTab] = useState<string>(() => dbUser?.role === 'social_media_reviewer' ? 'social-studio' : 'command-center');
+  // Navigation internal to admin (supports deep links like /admin?section=erp-inventory from duty posts)
+  const [activeAdminTab, setActiveAdminTab] = useState<string>(() => {
+    if (dbUser?.role === 'social_media_reviewer') return 'social-studio';
+    if (typeof window !== 'undefined') {
+      const sec = new URLSearchParams(window.location.search).get('section')?.trim() || '';
+      if (/^[a-z0-9-]+$/i.test(sec)) return sec;
+    }
+    return 'command-center';
+  });
   const [activeSyllabus, setActiveSyllabus] = useState<any | null>(null);
   const [cmsEditorSlug, setCmsEditorSlug] = useState<string>('home');
   const [cmsReviewSlug, setCmsReviewSlug] = useState<string>('home');
 
-  // Lock and default reviewer to Social Media Studio
+  // Lock and default reviewer to Social Media Studio, otherwise honor ?section= deep links
   useEffect(() => {
     if (dbUser?.role === 'social_media_reviewer') {
       setActiveAdminTab('social-studio');
+      return;
     }
+    const syncSection = () => {
+      const sec = new URLSearchParams(window.location.search).get('section')?.trim() || '';
+      if (/^[a-z0-9-]+$/i.test(sec)) setActiveAdminTab(sec);
+    };
+    window.addEventListener('popstate', syncSection);
+    return () => window.removeEventListener('popstate', syncSection);
   }, [dbUser]);
 
   // Enterprise Navigation & Header UI State

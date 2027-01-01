@@ -157,7 +157,7 @@ export async function resolveAuthenticatedEnterpriseUser(req: express.Request): 
   };
 }
 
-function requireNeonAuth(
+export function requireNeonAuth(
   req: express.Request,
   res: express.Response,
   next: express.NextFunction
@@ -192,7 +192,7 @@ function requireEnterprisePermission(permissionCode: string) {
   };
 }
 
-function requireSameOriginOrHeader(
+export function requireSameOriginOrHeader(
   req: express.Request,
   res: express.Response,
   next: express.NextFunction
@@ -2090,132 +2090,4 @@ export function setupEnterpriseAuthRoutes(app: express.Application) {
     res.json({ success: true, message: 'Domain settings saved to Neon PostgreSQL.' });
   });
 
-  // =========================================================================
-  // 9. SERVER-AUTHORITATIVE ROLE-BASED PORTAL OVERVIEW API
-  // =========================================================================
-  app.get('/api/portal/:portalSlug/overview', requireNeonAuth, async (req, res) => {
-    const user: AuthenticatedEnterpriseUser = (req as any).enterpriseUser;
-    const slug = String(req.params.portalSlug || '').toLowerCase().trim();
-    const portalDef = ENTERPRISE_PORTALS.find((p) => p.slug === slug);
-    if (!portalDef) {
-      return res.status(404).json({ success: false, error: 'Portal not found.' });
-    }
-    const isLegacyPrimary = user.role === 'admin' && isAuthorizedAdminEmail(user.email);
-    if (!user.access.isSuperAdmin && !isLegacyPrimary && !user.access.permissions.includes(portalDef.requiredPermission)) {
-      await recordLoginAudit({
-        userId: user.id,
-        email: user.email,
-        action: 'PORTAL_ACCESS_DENIED',
-        status: 'BLOCKED',
-        domain: getRequestHostname(req.headers),
-        details: `Denied access to portal /portal/${slug} (missing ${portalDef.requiredPermission}).`,
-      });
-      return res.status(403).json({
-        success: false,
-        error: `You do not have permission to access the ${portalDef.label}.`,
-      });
-    }
-
-    const activePool = pool || getOrInitPool();
-    const metrics: { label: string; value: string | number; hint?: string }[] = [];
-    const records: { title: string; subtitle: string; status: string; date?: string }[] = [];
-
-    if (activePool) {
-      const safeCount = async (sqlText: string): Promise<number> => {
-        try {
-          const r = await activePool.query(sqlText);
-          return Number(r.rows[0]?.cnt ?? 0);
-        } catch {
-          return 0;
-        }
-      };
-      const safeRows = async (sqlText: string): Promise<any[]> => {
-        try {
-          const r = await activePool.query(sqlText);
-          return r.rows;
-        } catch {
-          return [];
-        }
-      };
-
-      if (slug === 'hr') {
-        const total = await safeCount(`SELECT COUNT(*)::int AS cnt FROM staff_profiles;`);
-        const active = await safeCount(`SELECT COUNT(*)::int AS cnt FROM staff_profiles WHERE status = 'ACTIVE';`);
-        const pending = await safeCount(`SELECT COUNT(*)::int AS cnt FROM staff_profiles WHERE status = 'PENDING_INVITE';`);
-        metrics.push({ label: 'Total Staff', value: total }, { label: 'Active Accounts', value: active }, { label: 'Pending Invites', value: pending });
-        for (const r of await safeRows(`SELECT full_name, department, position, status, created_at FROM staff_profiles ORDER BY created_at DESC LIMIT 12;`)) {
-          records.push({ title: r.full_name, subtitle: `${r.department} • ${r.position}`, status: r.status, date: r.created_at });
-        }
-      } else if (slug === 'finance') {
-        const receipts = await safeCount(`SELECT COUNT(*)::int AS cnt FROM signed_receipts;`);
-        const contracts = await safeCount(`SELECT COUNT(*)::int AS cnt FROM signed_contracts;`);
-        const orders = await safeCount(`SELECT COUNT(*)::int AS cnt FROM sales_orders;`);
-        metrics.push({ label: 'Issued Receipts', value: receipts }, { label: 'Signed Contracts', value: contracts }, { label: 'Store Orders', value: orders });
-        for (const r of await safeRows(`SELECT receipt_no, client_name, amount_paid, status, created_at FROM signed_receipts ORDER BY created_at DESC LIMIT 10;`)) {
-          records.push({ title: `Receipt ${r.receipt_no || ''}`, subtitle: `${r.client_name || 'Client'} • ${r.amount_paid || 0} XAF`, status: r.status || 'ISSUED', date: r.created_at });
-        }
-      } else if (slug === 'projects' || slug === 'construction') {
-        const projCount = await safeCount(`SELECT COUNT(*)::int AS cnt FROM projects;`);
-        const quoteCount = await safeCount(`SELECT COUNT(*)::int AS cnt FROM quote_requests;`);
-        const boqCount = await safeCount(`SELECT COUNT(*)::int AS cnt FROM boqs;`);
-        metrics.push({ label: 'Projects', value: projCount }, { label: 'Quote Requests', value: quoteCount }, { label: 'BOQ Records', value: boqCount });
-        for (const r of await safeRows(`SELECT title, location, status, created_at FROM projects ORDER BY created_at DESC LIMIT 10;`)) {
-          records.push({ title: r.title, subtitle: r.location || 'Cameroon', status: r.status || 'active', date: r.created_at });
-        }
-      } else if (slug === 'procurement' || slug === 'inventory') {
-        const suppliers = await safeCount(`SELECT COUNT(*)::int AS cnt FROM supplier_applications;`);
-        const subs = await safeCount(`SELECT COUNT(*)::int AS cnt FROM subcontractor_applications;`);
-        const tenders = await safeCount(`SELECT COUNT(*)::int AS cnt FROM tenders;`);
-        metrics.push({ label: 'Supplier Applications', value: suppliers }, { label: 'Subcontractors', value: subs }, { label: 'Active Tenders', value: tenders });
-        for (const r of await safeRows(`SELECT company_name, supplier_category, status, created_at FROM supplier_applications ORDER BY created_at DESC LIMIT 10;`)) {
-          records.push({ title: r.company_name, subtitle: r.supplier_category || 'Supplier', status: r.status || 'SUBMITTED', date: r.created_at });
-        }
-      } else if (slug === 'real-estate') {
-        const props = await safeCount(`SELECT COUNT(*)::int AS cnt FROM real_estate_projects;`);
-        metrics.push({ label: 'Properties & Projects', value: props });
-        for (const r of await safeRows(`SELECT title, location, development_stage, created_at FROM real_estate_projects ORDER BY created_at DESC LIMIT 10;`)) {
-          records.push({ title: r.title, subtitle: r.location || 'Cameroon', status: r.development_stage || 'PROPOSED', date: r.created_at });
-        }
-      } else if (slug === 'marketing') {
-        const posts = await safeCount(`SELECT COUNT(*)::int AS cnt FROM blog_posts;`);
-        const subs = await safeCount(`SELECT COUNT(*)::int AS cnt FROM newsletter_subscribers;`);
-        const reviews = await safeCount(`SELECT COUNT(*)::int AS cnt FROM reviews;`);
-        metrics.push({ label: 'Blog Articles', value: posts }, { label: 'Subscribers', value: subs }, { label: 'Client Reviews', value: reviews });
-        for (const r of await safeRows(`SELECT title, category, publish_status, created_at FROM blog_posts ORDER BY created_at DESC LIMIT 10;`)) {
-          records.push({ title: r.title, subtitle: r.category || 'Article', status: r.publish_status || 'DRAFT', date: r.created_at });
-        }
-      } else if (slug === 'support') {
-        const msgs = await safeCount(`SELECT COUNT(*)::int AS cnt FROM contact_messages;`);
-        const appts = await safeCount(`SELECT COUNT(*)::int AS cnt FROM appointments;`);
-        const faqs = await safeCount(`SELECT COUNT(*)::int AS cnt FROM faqs;`);
-        metrics.push({ label: 'Inquiries', value: msgs }, { label: 'Consultations', value: appts }, { label: 'FAQ Entries', value: faqs });
-        for (const r of await safeRows(`SELECT name, subject, status, created_at FROM contact_messages ORDER BY created_at DESC LIMIT 10;`)) {
-          records.push({ title: r.subject || 'Inquiry', subtitle: r.name || 'Visitor', status: r.status || 'unread', date: r.created_at });
-        }
-      } else if (slug === 'it') {
-        const domCount = await safeCount(`SELECT COUNT(*)::int AS cnt FROM domain_settings;`);
-        const sessCount = await safeCount(`SELECT COUNT(*)::int AS cnt FROM auth_sessions WHERE is_active = TRUE AND expires_at > NOW();`);
-        const failCount = await safeCount(`SELECT COUNT(*)::int AS cnt FROM login_audit_logs WHERE status = 'FAILED';`);
-        metrics.push({ label: 'Registered Domains', value: domCount }, { label: 'Active Sessions', value: sessCount }, { label: 'Failed Logins', value: failCount });
-        for (const r of await safeRows(`SELECT action, email, status, created_at FROM login_audit_logs ORDER BY created_at DESC LIMIT 12;`)) {
-          records.push({ title: r.action, subtitle: r.email || 'system', status: r.status, date: r.created_at });
-        }
-      } else {
-        const annCount = await safeCount(`SELECT COUNT(*)::int AS cnt FROM staff_announcements;`);
-        metrics.push({ label: 'Announcements', value: annCount }, { label: 'Your Roles', value: user.access.roles.length || 1 });
-        for (const r of await safeRows(`SELECT title, department, priority, created_at FROM staff_announcements ORDER BY created_at DESC LIMIT 10;`)) {
-          records.push({ title: r.title, subtitle: r.department || 'ALL', status: r.priority || 'NORMAL', date: r.created_at });
-        }
-      }
-    }
-
-    res.json({
-      success: true,
-      portal: portalDef,
-      user: { name: user.name, email: user.email, roles: user.access.roles },
-      metrics,
-      records,
-      databaseConnected: Boolean(activePool),
-    });
-  });
 }

@@ -194,6 +194,32 @@ export async function ensureApiPlatformTables(force = false): Promise<void> {
         ALTER TABLE api_entitlements ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
         ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
         ALTER TABLE api_requests_log ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
+
+        CREATE TABLE IF NOT EXISTS api_webhooks (
+          id SERIAL PRIMARY KEY,
+          customer_id INTEGER REFERENCES api_customers(id) ON DELETE CASCADE,
+          customer_email TEXT NOT NULL,
+          url TEXT NOT NULL,
+          events JSONB NOT NULL DEFAULT '["usage.quota_warning","key.rotated","key.revoked"]'::jsonb,
+          signing_secret_hash TEXT NOT NULL,
+          signing_secret_prefix TEXT NOT NULL,
+          status TEXT DEFAULT 'ACTIVE' NOT NULL,
+          last_status_code INTEGER,
+          last_delivery_at TIMESTAMP,
+          created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+          updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS api_webhook_deliveries (
+          id SERIAL PRIMARY KEY,
+          webhook_id INTEGER NOT NULL REFERENCES api_webhooks(id) ON DELETE CASCADE,
+          event_type TEXT NOT NULL,
+          status_code INTEGER,
+          response_ms INTEGER DEFAULT 0 NOT NULL,
+          success BOOLEAN DEFAULT FALSE NOT NULL,
+          error_message TEXT,
+          created_at TIMESTAMP DEFAULT NOW() NOT NULL
+        );
       `);
 
       // Enforce paid-only API plans (no free/unpaid API usage allowed)
@@ -230,7 +256,7 @@ export async function ensureApiPlatformTables(force = false): Promise<void> {
             'Designed for engineering software developers, AEC SaaS builders, and construction consultants.',
             35000, 'XAF', 'MONTHLY', 180, 25000, 5,
             '["boq:calculate", "budget:calculate", "concrete:calculate", "reinforcement:calculate", "costs:read", "eurocode:calculate"]'::jsonb,
-            '["25,000 requests per month", "180 requests per minute", "5 Production API Keys", "Full EN 1992 Eurocode 2 Calculator", "Real-time Material Cost Index", "Standard WhatsApp & Email Support"]'::jsonb,
+            '["25,000 requests per month", "180 requests per minute", "5 Production API Keys", "Full EN 1992 Eurocode 2 Calculator", "Neon Material Cost Library Access", "Email & WhatsApp Support"]'::jsonb,
             true, true, true, 2
           ),
           (
@@ -239,16 +265,16 @@ export async function ensureApiPlatformTables(force = false): Promise<void> {
             'High-throughput platform for enterprise ERPs, contractor software, and multi-tenant portals.',
             95000, 'XAF', 'MONTHLY', 400, 100000, 15,
             '["boq:calculate", "budget:calculate", "concrete:calculate", "reinforcement:calculate", "costs:read", "eurocode:calculate", "ai:takeoff"]'::jsonb,
-            '["100,000 requests per month", "400 requests per minute", "15 Production API Keys", "AI Drawing Takeoff & Auto-Quantities", "Sub-second response SLA (99.9%)", "Dedicated Tech Account Manager"]'::jsonb,
+            '["100,000 requests per month", "400 requests per minute", "15 Production API Keys", "AI Drawing Takeoff & Auto-Quantities", "Signed Webhooks & Live Usage Logs", "Priority Email & WhatsApp Support"]'::jsonb,
             false, true, true, 3
           ),
           (
             'ENTERPRISE_UNLIMITED',
             'Enterprise Unlimited API',
-            'Uncapped fair-use high-capacity infrastructure for commercial platforms, banks, and major institutions.',
+            'High-capacity fair-use API access for commercial platforms, lenders, and engineering organizations.',
             250000, 'XAF', 'MONTHLY', 1000, -1, 50,
             '["boq:calculate", "budget:calculate", "concrete:calculate", "reinforcement:calculate", "costs:read", "eurocode:calculate", "ai:takeoff", "admin:export"]'::jsonb,
-            '["Unlimited Fair-Use Monthly Quota", "1,000 requests per minute", "Up to 50 API Keys & Webhooks", "Custom Eurocode Customizations", "24/7 Dedicated Emergency SLA", "Custom Billing & Wire Transfer Support"]'::jsonb,
+            '["Fair-use monthly quota", "1,000 requests per minute", "Up to 50 API Keys & Signed Webhooks", "Custom Eurocode configuration", "Dedicated engineering contact", "Invoice & bank wire transfer support"]'::jsonb,
             false, true, true, 4
           )
           ON CONFLICT (code) DO NOTHING

@@ -17,7 +17,11 @@ import {
   Send,
   Download,
   Code2,
-  ShieldCheck
+  ShieldCheck,
+  Activity,
+  Webhook,
+  RotateCw,
+  Trash2
 } from 'lucide-react';
 import { useToast } from './Toast.tsx';
 import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
@@ -29,60 +33,13 @@ interface DeveloperPortalProps {
 
 type EndpointId = 'concrete' | 'reinforcement' | 'boq' | 'budget' | 'costs' | 'eurocode';
 
-const PAID_FALLBACK_PLANS = [
-  {
-    code: 'STARTER_SANDBOX',
-    name: 'Verified Developer Sandbox',
-    price: 9999,
-    currency: 'XAF',
-    billingCycle: 'MONTHLY',
-    rateLimitPerMinute: 20,
-    monthlyQuota: 2500,
-    maxApiKeys: 1,
-    description: 'Paid verification key for staging, sandbox integration testing, and prototype verification.',
-    features: ['2,500 verified API calls / month', 'Rate limit: 20 req/min', '1 Production/Staging API Key', 'OpenAPI 3.0.3 Spec Download'],
-    isPopular: false
-  },
-  {
-    code: 'PROFESSIONAL',
-    name: 'Professional API Plan',
-    price: 35000,
-    currency: 'XAF',
-    billingCycle: 'MONTHLY',
-    rateLimitPerMinute: 180,
-    monthlyQuota: 25000,
-    maxApiKeys: 5,
-    description: 'Designed for engineering software developers, AEC SaaS builders, and construction consultants.',
-    features: ['25,000 requests / month', 'Rate limit: 180 req/min', '5 Production API Keys', 'Full EN 1992 Eurocode 2 Calculator', 'Real-time Material Cost Index'],
-    isPopular: true
-  },
-  {
-    code: 'BUSINESS',
-    name: 'Business & Agency API',
-    price: 95000,
-    currency: 'XAF',
-    billingCycle: 'MONTHLY',
-    rateLimitPerMinute: 400,
-    monthlyQuota: 100000,
-    maxApiKeys: 15,
-    description: 'High-throughput platform for enterprise ERPs, contractor software, and multi-tenant portals.',
-    features: ['100,000 requests / month', 'Rate limit: 400 req/min', '15 Production API Keys', 'AI Drawing Takeoff & Auto-Quantities', 'Priority SLA'],
-    isPopular: false
-  },
-  {
-    code: 'ENTERPRISE_UNLIMITED',
-    name: 'Enterprise Unlimited API',
-    price: 250000,
-    currency: 'XAF',
-    billingCycle: 'MONTHLY',
-    rateLimitPerMinute: 1000,
-    monthlyQuota: -1,
-    maxApiKeys: 50,
-    description: 'Uncapped fair-use high-capacity infrastructure for commercial platforms, banks, and major institutions.',
-    features: ['Unlimited Fair-Use Monthly Quota', 'Rate limit: 1,000 req/min', 'Up to 50 API Keys & Webhooks', 'Custom Eurocode Customizations', '24/7 Dedicated Emergency SLA'],
-    isPopular: false
-  }
-];
+interface ApiHealthStatus {
+  ok: boolean;
+  database: string;
+  activeProducts: number;
+  activePlans: number;
+  latencyMs: number;
+}
 
 const ENDPOINT_CATALOG: Array<{
   id: EndpointId;
@@ -105,10 +62,13 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
   const [activeTab, setActiveTab] = useState<'docs' | 'pricing' | 'checkout' | 'dashboard'>('docs');
 
   const [products, setProducts] = useState<any[]>([]);
-  const [plans, setPlans] = useState<any[]>(PAID_FALLBACK_PLANS);
-  const [mtnNumbers, setMtnNumbers] = useState<string[]>(['671063511', '683316486', '671289643']);
-  const [orangeNumbers, setOrangeNumbers] = useState<string[]>(['689115595', '640194505']);
-  const [accountHolderName, setAccountHolderName] = useState<string>('Kasah Rodrick Reboya');
+  const [plans, setPlans] = useState<any[]>([]);
+  const [plansLoading, setPlansLoading] = useState<boolean>(true);
+  const [plansError, setPlansError] = useState<string | null>(null);
+  const [apiHealth, setApiHealth] = useState<ApiHealthStatus | null>(null);
+  const [mtnNumbers, setMtnNumbers] = useState<string[]>([]);
+  const [orangeNumbers, setOrangeNumbers] = useState<string[]>([]);
+  const [accountHolderName, setAccountHolderName] = useState<string>('MADECC GROUP');
 
   const [selectedPlanCode, setSelectedPlanCode] = useState<string>('PROFESSIONAL');
   const [selectedProductSlug, setSelectedProductSlug] = useState<string>('all-engineering-apis');
@@ -139,39 +99,64 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
   const [isSubmittingCheckout, setIsSubmittingCheckout] = useState(false);
   const [checkoutCompletedData, setCheckoutCompletedData] = useState<any | null>(null);
 
-  // Developer Dashboard State
+  // Developer Dashboard State (authenticated via active X-API-Key or signed-in session)
   const [devEmail, setDevEmail] = useState('');
+  const [devAuthKey, setDevAuthKey] = useState('');
   const [devKeys, setDevKeys] = useState<any[]>([]);
   const [devEntitlements, setDevEntitlements] = useState<any[]>([]);
   const [devRequests, setDevRequests] = useState<any[]>([]);
+  const [devUsage, setDevUsage] = useState<any | null>(null);
+  const [devWebhooks, setDevWebhooks] = useState<any[]>([]);
+  const [devDeliveries, setDevDeliveries] = useState<any[]>([]);
+  const [newWebhookUrl, setNewWebhookUrl] = useState('');
+  const [isSavingWebhook, setIsSavingWebhook] = useState(false);
+  const [testingWebhookId, setTestingWebhookId] = useState<number | null>(null);
+  const [rotatingKeyId, setRotatingKeyId] = useState<number | null>(null);
   const [loadingDevData, setLoadingDevData] = useState(false);
   const [generatedSecretModal, setGeneratedSecretModal] = useState<any | null>(null);
   const [newKeyName, setNewKeyName] = useState('');
   const [isGeneratingKey, setIsGeneratingKey] = useState(false);
   const [portalCms, setPortalCms] = useState<any | null>(null);
 
+  const buildDevHeaders = (includeJson = false): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (includeJson) h['Content-Type'] = 'application/json';
+    const key = (devAuthKey || testApiKey).trim();
+    if (key) h['X-API-Key'] = key;
+    return h;
+  };
+
   useEffect(() => {
+    fetch('/api/v1/health')
+      .then(r => r.json())
+      .then(d => setApiHealth(d))
+      .catch(() => setApiHealth({ ok: false, database: 'unavailable', activeProducts: 0, activePlans: 0, latencyMs: 0 }));
+
     fetch('/api/v1/products')
       .then(r => r.json())
       .then(data => {
         const list = Array.isArray(data) ? data : Array.isArray(data?.products) ? data.products : [];
-        if (list.length > 0) setProducts(list);
+        setProducts(list);
       })
-      .catch(console.error);
+      .catch(() => setProducts([]));
 
+    setPlansLoading(true);
+    setPlansError(null);
     fetch('/api/v1/plans')
-      .then(r => r.json())
+      .then(async r => {
+        if (!r.ok) throw new Error('Could not load API plans from the database.');
+        return r.json();
+      })
       .then(data => {
         const raw = Array.isArray(data) ? data : Array.isArray(data?.plans) ? data.plans : [];
-        if (raw.length > 0) {
-          const sanitized = raw.map((p: any) => ({
-            ...p,
-            price: Number(p.price) > 0 ? Number(p.price) : 9999
-          }));
-          setPlans(sanitized);
-        }
+        setPlans(raw.map((p: any) => ({ ...p, price: Number(p.price) })));
+        if (raw.length > 0) setSelectedPlanCode(raw.find((p: any) => p.isPopular)?.code || raw[0].code);
       })
-      .catch(console.error);
+      .catch((err: any) => {
+        setPlans([]);
+        setPlansError(err?.message || 'Unable to load live plans right now.');
+      })
+      .finally(() => setPlansLoading(false));
 
     fetch('/api/v1/company-payment-config')
       .then(r => r.json())
@@ -182,7 +167,7 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
         }
         if (data?.developer) setAccountHolderName(data.developer);
       })
-      .catch(console.error);
+      .catch(() => {});
 
     fetch('/api/cms/developer-portal')
       .then(r => (r.ok ? r.json() : null))
@@ -417,53 +402,58 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
   };
 
   const handleLookupDevAccount = async () => {
-    if (!devEmail.trim()) {
-      showToast('Enter your registered developer email', 'error');
-      return;
-    }
     setLoadingDevData(true);
     try {
-      const res = await fetch(`/api/v1/developer/me?email=${encodeURIComponent(devEmail.trim())}`);
-      const data = await res.json();
-      if (res.ok) {
-        setDevKeys(data.keys || []);
-        setDevEntitlements(data.entitlements || []);
-        setDevRequests(data.requests || []);
-        showToast('Developer workspace synced.', 'success');
-      } else {
-        showToast(data.error || 'No developer account found for this email', 'error');
+      const qs = devEmail.trim() ? `?email=${encodeURIComponent(devEmail.trim())}` : '';
+      const headers = buildDevHeaders(false);
+      const [meRes, usageRes, whRes] = await Promise.all([
+        fetch(`/api/v1/developer/me${qs}`, { headers, credentials: 'include' }),
+        fetch(`/api/v1/developer/usage${qs}`, { headers, credentials: 'include' }),
+        fetch(`/api/v1/developer/webhooks${qs}`, { headers, credentials: 'include' })
+      ]);
+      const meData = await meRes.json();
+      if (!meRes.ok) {
+        showToast(meData.error || 'Please sign in or enter a valid active API key to manage credentials.', 'error');
+        return;
       }
+      setDevKeys(meData.keys || []);
+      setDevEntitlements(meData.entitlements || []);
+      setDevRequests(meData.requests || []);
+      if (meData.customer?.contactEmail && !devEmail) setDevEmail(meData.customer.contactEmail);
+      if (usageRes.ok) setDevUsage(await usageRes.json());
+      if (whRes.ok) {
+        const whData = await whRes.json();
+        setDevWebhooks(whData.webhooks || []);
+        setDevDeliveries(whData.deliveries || []);
+      }
+      showToast('Developer workspace synced from Neon PostgreSQL.', 'success');
     } catch (err: any) {
-      showToast(err.message || 'Account lookup failed', 'error');
+      showToast(err.message || 'Account sync failed', 'error');
     } finally {
       setLoadingDevData(false);
     }
   };
 
   const handleGenerateKey = async () => {
-    if (!devEmail.trim()) {
-      showToast('Enter your registered email first', 'error');
-      return;
-    }
     setIsGeneratingKey(true);
     try {
       const res = await fetch('/api/v1/developer/keys/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildDevHeaders(true),
+        credentials: 'include',
         body: JSON.stringify({
-          email: devEmail.trim(),
+          email: devEmail.trim() || undefined,
           keyName: newKeyName.trim() || 'Production Key'
         })
       });
-
       const data = await res.json();
       if (res.ok) {
         setGeneratedSecretModal(data);
         setNewKeyName('');
         handleLookupDevAccount();
-        showToast('Paid API Key generated cleanly!', 'success');
+        showToast('New API key created.', 'success');
       } else {
-        showToast(data.error || 'Payment verification required before issuing keys.', 'error');
+        showToast(data.error || 'Payment verification and sign-in required before issuing keys.', 'error');
       }
     } catch (err: any) {
       showToast(err.message || 'Key generation error', 'error');
@@ -472,19 +462,114 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
     }
   };
 
+  const handleRotateKey = async (keyId: number) => {
+    setRotatingKeyId(keyId);
+    try {
+      const res = await fetch(`/api/v1/developer/keys/${keyId}/rotate`, {
+        method: 'POST',
+        headers: buildDevHeaders(true),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setGeneratedSecretModal(data);
+        showToast('Old key revoked and new key issued.', 'success');
+        handleLookupDevAccount();
+      } else {
+        showToast(data.error || 'Could not rotate key', 'error');
+      }
+    } catch {
+      showToast('Could not rotate key', 'error');
+    } finally {
+      setRotatingKeyId(null);
+    }
+  };
+
   const handleRevokeKey = async (keyId: number) => {
     try {
       const res = await fetch(`/api/v1/developer/keys/${keyId}/revoke`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: devEmail.trim() })
+        headers: buildDevHeaders(true),
+        credentials: 'include',
+        body: JSON.stringify({ email: devEmail.trim() || undefined })
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast('API Key revoked', 'success');
         handleLookupDevAccount();
+      } else {
+        showToast(data.error || 'Could not revoke key', 'error');
       }
     } catch {
       showToast('Could not revoke key', 'error');
+    }
+  };
+
+  const handleAddWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newWebhookUrl.trim()) return;
+    setIsSavingWebhook(true);
+    try {
+      const res = await fetch('/api/v1/developer/webhooks', {
+        method: 'POST',
+        headers: buildDevHeaders(true),
+        credentials: 'include',
+        body: JSON.stringify({
+          url: newWebhookUrl.trim(),
+          events: ['usage.quota_warning', 'key.rotated', 'key.revoked', 'webhook.test']
+        })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setNewWebhookUrl('');
+        setGeneratedSecretModal({ key: { secret: data.signingSecret }, label: 'Webhook Signing Secret' });
+        showToast('HTTPS webhook registered.', 'success');
+        handleLookupDevAccount();
+      } else {
+        showToast(data.error || 'Could not save webhook', 'error');
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Webhook error', 'error');
+    } finally {
+      setIsSavingWebhook(false);
+    }
+  };
+
+  const handleTestWebhook = async (whId: number) => {
+    setTestingWebhookId(whId);
+    try {
+      const res = await fetch(`/api/v1/developer/webhooks/${whId}/test`, {
+        method: 'POST',
+        headers: buildDevHeaders(true),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`Webhook delivered (HTTP ${data.statusCode} in ${data.responseMs} ms)`, 'success');
+      } else {
+        showToast(`Delivery failed: ${data.errorMessage || data.error || 'Unknown error'}`, 'error');
+      }
+      handleLookupDevAccount();
+    } catch {
+      showToast('Test delivery failed', 'error');
+    } finally {
+      setTestingWebhookId(null);
+    }
+  };
+
+  const handleDeleteWebhook = async (whId: number) => {
+    try {
+      const res = await fetch(`/api/v1/developer/webhooks/${whId}`, {
+        method: 'DELETE',
+        headers: buildDevHeaders(false),
+        credentials: 'include'
+      });
+      if (res.ok) {
+        showToast('Webhook deleted', 'success');
+        handleLookupDevAccount();
+      }
+    } catch {
+      showToast('Could not delete webhook', 'error');
     }
   };
 
@@ -522,7 +607,7 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
               <div className="flex flex-wrap items-center gap-2.5 pt-3">
                 <button
                   onClick={() => setActiveTab('docs')}
-                  className={`px-4 py-2.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+                  className={`px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
                     activeTab === 'docs'
                       ? 'bg-amber-500 text-slate-950'
                       : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
@@ -533,18 +618,18 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
                 </button>
                 <button
                   onClick={() => setActiveTab('pricing')}
-                  className={`px-4 py-2.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+                  className={`px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
                     activeTab === 'pricing'
                       ? 'bg-amber-500 text-slate-950'
                       : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
                   }`}
                 >
                   <DollarSign className="w-4 h-4" />
-                  <span>Paid API Plans</span>
+                  <span>API Plans</span>
                 </button>
                 <button
                   onClick={() => setActiveTab('checkout')}
-                  className={`px-4 py-2.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+                  className={`px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
                     activeTab === 'checkout'
                       ? 'bg-amber-500 text-slate-950'
                       : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
@@ -555,32 +640,34 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
                 </button>
                 <button
                   onClick={() => setActiveTab('dashboard')}
-                  className={`px-4 py-2.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+                  className={`px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
                     activeTab === 'dashboard'
                       ? 'bg-amber-500 text-slate-950'
                       : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
                   }`}
                 >
                   <Key className="w-4 h-4" />
-                  <span>Key Management</span>
+                  <span>Keys, Usage &amp; Webhooks</span>
                 </button>
               </div>
             </div>
 
-            {/* Live Auth Contract Preview */}
-            <div className="w-full lg:w-[400px] bg-[#0B0F14] border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-300 space-y-3 shrink-0">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-[11px] text-slate-400">
-                <span>PAID AUTH CONTRACT (HTTPS)</span>
-                <span className="text-amber-400 font-semibold">Bearer Auth Required</span>
+            {/* Live API Health Preview */}
+            <div className="w-full lg:w-[380px] max-w-full bg-[#0B0F14] border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-300 space-y-3 shrink-0">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs text-slate-400">
+                <span>LIVE API STATUS</span>
+                <span className={apiHealth?.ok ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                  {apiHealth ? (apiHealth.ok ? `Connected · ${apiHealth.latencyMs}ms` : 'Checking / Unavailable') : 'Checking...'}
+                </span>
               </div>
-              <div className="space-y-1 text-slate-300 text-[11px] overflow-x-auto">
+              <div className="space-y-1 text-slate-300 text-xs overflow-x-auto">
                 <div className="text-amber-400">$ curl -X POST /api/v1/concrete/calculate-mix \</div>
-                <div className="pl-3">-H "Authorization: Bearer sec_live_..." \</div>
+                <div className="pl-3">-H "X-API-Key: sec_live_..." \</div>
                 <div className="pl-3">-d '{"{"}"concreteGrade":"C25/30","volumeM3":10{"}"}'</div>
               </div>
-              <div className="bg-[#11161D] p-2.5 rounded border border-slate-800 text-emerald-400 text-[11px]">
-                <div>HTTP 401/402 if unpaid or missing key</div>
-                <div>HTTP 200 OK -&gt; verified EN 1992 batching JSON</div>
+              <div className="bg-[#11161D] p-2.5 rounded border border-slate-800 text-slate-200 text-xs space-y-1">
+                <div>Active Products: <strong className="text-amber-400">{apiHealth?.activeProducts ?? '—'}</strong> · Plans: <strong className="text-amber-400">{apiHealth?.activePlans ?? '—'}</strong></div>
+                <div className="text-slate-400">Keys, usage logs &amp; signed webhooks stored in Neon PostgreSQL.</div>
               </div>
             </div>
           </div>
@@ -784,13 +871,26 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
           <div className="max-w-2xl mb-10 space-y-2">
             <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
-              Licensed Commercial API Plans (100% Pay-Before-Access)
+              Commercial API Plans
             </h2>
-            <p className="text-slate-400 text-sm">
-              Every API key, endpoint calculation, and OpenAPI download requires confirmed Mobile Money or bank payment verified by an administrator.
+            <p className="text-slate-300 text-sm sm:text-base leading-relaxed">
+              Every API key and OpenAPI spec download is activated after Mobile Money or bank transfer payment is verified by an administrator.
             </p>
           </div>
 
+          {plansLoading ? (
+            <div className="rounded-xl border border-slate-800 bg-[#11161D] p-8 text-center text-sm text-slate-300">
+              Loading live API plans from Neon PostgreSQL...
+            </div>
+          ) : plansError ? (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-6 text-center text-sm text-amber-200">
+              {plansError}
+            </div>
+          ) : plans.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-[#11161D] p-8 text-center text-sm text-slate-300">
+              No active API plans are published in the database yet.
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {plans.map((tier: any) => {
               const quotaLabel = tier.monthlyQuota === -1
@@ -843,19 +943,20 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
                       setSelectedPlanCode(tier.code);
                       setActiveTab('checkout');
                     }}
-                    className={`w-full mt-6 py-2.5 rounded-lg font-bold text-xs transition-colors flex items-center justify-center gap-2 ${
+                    className={`w-full mt-6 py-2.5 min-h-[44px] rounded-lg font-bold text-sm transition-colors flex items-center justify-center gap-2 ${
                       tier.isPopular
                         ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
                         : 'bg-slate-800 hover:bg-slate-700 text-white'
                     }`}
                   >
                     <span>Select &amp; Pay</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
               );
             })}
           </div>
+          )}
         </div>
       )}
 
@@ -1075,51 +1176,83 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
         </div>
       )}
 
-      {/* TAB 4: DEVELOPER DASHBOARD */}
+      {/* TAB 4: DEVELOPER DASHBOARD (AUTH REQUIRED: API KEY OR SIGNED-IN SESSION) */}
       {activeTab === 'dashboard' && (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
-          <div className="bg-[#11161D] border border-slate-800 rounded-xl p-5 flex flex-col md:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-3 w-full md:w-auto">
-              <Key className="w-5 h-5 text-amber-400 shrink-0" />
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
+          <div className="bg-[#11161D] border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Key className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
               <div>
-                <h2 className="text-sm font-bold text-white">Paid API Key &amp; Entitlement Workspace</h2>
-                <p className="text-xs text-slate-400">Look up your email to inspect payment approval, entitlements, and cryptographic keys.</p>
+                <h2 className="text-base font-bold text-white">API Keys, Live Usage &amp; Webhooks</h2>
+                <p className="text-sm text-slate-400">
+                  For security, enter your active <span className="font-mono text-amber-300">sec_live_...</span> key (or sign in as an authorized account) to inspect usage, rotate keys, and manage HTTPS webhooks.
+                </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 w-full md:w-auto">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
               <input
-                type="email"
-                placeholder="developer@company.cm"
-                value={devEmail}
-                onChange={e => setDevEmail(e.target.value)}
-                className="bg-[#0B0F14] border border-slate-700 text-xs text-white rounded-lg px-3 py-2 w-full md:w-64 focus:outline-none focus:border-amber-500"
+                type="password"
+                placeholder="sec_live_... (optional if signed in)"
+                value={devAuthKey}
+                onChange={e => setDevAuthKey(e.target.value)}
+                className="bg-[#0B0F14] border border-slate-700 text-sm text-white rounded-lg px-3 py-2.5 min-h-[44px] w-full sm:w-64 font-mono focus:outline-none focus:border-amber-500"
               />
               <button
                 onClick={handleLookupDevAccount}
                 disabled={loadingDevData}
-                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 whitespace-nowrap"
+                className="px-4 py-2.5 min-h-[44px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-sm flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                {loadingDevData ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                <span>Fetch Keys</span>
+                {loadingDevData ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                <span>Load Workspace</span>
               </button>
             </div>
           </div>
 
+          {/* Live Usage Summary Strip */}
+          {devUsage?.summary && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-[#11161D] border border-slate-800 rounded-xl p-4">
+                <div className="text-xs text-slate-400">Total Requests Logged</div>
+                <div className="text-2xl font-extrabold text-white font-mono mt-1">{devUsage.summary.totalRequests}</div>
+              </div>
+              <div className="bg-[#11161D] border border-slate-800 rounded-xl p-4">
+                <div className="text-xs text-slate-400">Success Rate</div>
+                <div className="text-2xl font-extrabold text-emerald-400 font-mono mt-1">
+                  {devUsage.summary.successRatePercent !== null ? `${devUsage.summary.successRatePercent}%` : '—'}
+                </div>
+              </div>
+              <div className="bg-[#11161D] border border-slate-800 rounded-xl p-4">
+                <div className="text-xs text-slate-400">Average Latency</div>
+                <div className="text-2xl font-extrabold text-amber-400 font-mono mt-1">
+                  {devUsage.summary.avgLatencyMs !== null ? `${devUsage.summary.avgLatencyMs} ms` : '—'}
+                </div>
+              </div>
+              <div className="bg-[#11161D] border border-slate-800 rounded-xl p-4">
+                <div className="text-xs text-slate-400">Monthly Quota Used</div>
+                <div className="text-2xl font-extrabold text-white font-mono mt-1">
+                  {devUsage.quota
+                    ? (devUsage.quota.isUnlimited ? `${devUsage.quota.usedThisMonth} / Fair Use` : `${devUsage.quota.usedThisMonth} / ${devUsage.quota.monthlyLimit}`)
+                    : '—'}
+                </div>
+              </div>
+            </div>
+          )}
+
           {devRequests.length > 0 && (
             <div className="bg-[#11161D] border border-slate-800 rounded-xl p-5 space-y-3">
-              <h3 className="text-xs font-mono uppercase tracking-wider text-slate-400">Submitted Payment Requests</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Submitted Payment Requests</h3>
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {devRequests.map((reqRow: any) => (
                   <div key={reqRow.id} className="bg-[#0B0F14] border border-slate-800 rounded-lg p-3 text-xs space-y-1">
-                    <div className="flex items-center justify-between font-mono">
-                      <span className="text-amber-400 font-bold">{reqRow.requestId}</span>
+                    <div className="flex items-center justify-between font-mono gap-2">
+                      <span className="text-amber-400 font-bold truncate">{reqRow.requestId}</span>
                       <span className={reqRow.status === 'APPROVED' ? 'text-emerald-400 font-bold' : 'text-amber-300 font-bold'}>
                         {reqRow.status}
                       </span>
                     </div>
                     <div className="text-slate-300">{reqRow.planCode} · {Number(reqRow.amount || 0).toLocaleString('fr-FR')} {reqRow.currency || 'XAF'}</div>
-                    <div className="text-slate-500 font-mono truncate">Ref: {reqRow.transactionReference}</div>
+                    <div className="text-slate-400 font-mono truncate">Ref: {reqRow.transactionReference}</div>
                   </div>
                 ))}
               </div>
@@ -1130,36 +1263,36 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
             <div className="bg-[#11161D] border border-slate-800 rounded-xl p-5 space-y-4">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <Key className="w-4 h-4 text-amber-400" />
-                <span>Generate Paid API Key</span>
+                <span>Create API Key</span>
               </h3>
-              <p className="text-xs text-slate-400">
-                Requires an active entitlement backed by an administrator-approved payment transaction (&gt; 0 XAF).
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Requires an active paid subscription verified by an administrator. Secrets are hashed with SHA-256 and shown once.
               </p>
 
               <div className="space-y-3">
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1">Key Label</label>
+                  <label className="text-xs text-slate-300 block mb-1">Key Label</label>
                   <input
                     type="text"
                     placeholder="e.g. Production ERP Integration"
                     value={newKeyName}
                     onChange={e => setNewKeyName(e.target.value)}
-                    className="w-full bg-[#0B0F14] border border-slate-700 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                    className="w-full bg-[#0B0F14] border border-slate-700 rounded-lg px-3 py-2.5 min-h-[44px] text-sm text-white focus:outline-none focus:border-amber-500"
                   />
                 </div>
                 <button
                   onClick={handleGenerateKey}
                   disabled={isGeneratingKey || !hasPaidEntitlement}
-                  className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-950 font-bold rounded-lg text-xs flex items-center justify-center gap-2"
+                  className="w-full py-2.5 min-h-[44px] bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-950 font-bold rounded-lg text-sm flex items-center justify-center gap-2"
                 >
-                  {isGeneratingKey && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{hasPaidEntitlement ? 'Generate Cryptographic Key' : 'Payment Approval Required'}</span>
+                  {isGeneratingKey && <RefreshCw className="w-4 h-4 animate-spin" />}
+                  <span>{hasPaidEntitlement ? 'Create New Key' : 'Payment Approval Required'}</span>
                 </button>
                 {!hasPaidEntitlement && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('pricing')}
-                    className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-amber-400 font-semibold rounded-lg text-xs"
+                    className="w-full py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-amber-400 font-semibold rounded-lg text-sm"
                   >
                     View Paid Plans &amp; Checkout
                   </button>
@@ -1170,34 +1303,44 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
             <div className="lg:col-span-2 bg-[#11161D] border border-slate-800 rounded-xl p-5 space-y-4">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <Lock className="w-4 h-4 text-emerald-400" />
-                <span>Active Developer Credentials ({devKeys.length})</span>
+                <span>API Keys ({devKeys.length})</span>
               </h3>
 
               {devKeys.length === 0 ? (
-                <div className="text-center py-8 text-slate-500 text-xs">
-                  No API keys found for this email. Purchase a plan and wait for payment confirmation first.
+                <div className="text-center py-8 text-slate-400 text-sm">
+                  Load your workspace above to view your active and revoked API keys.
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {devKeys.map((k: any) => (
-                    <div key={k.id} className="bg-[#0B0F14] border border-slate-800 p-3 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                      <div>
-                        <div className="font-bold text-amber-400">{k.secretPrefix || k.keyId}</div>
-                        <div className="text-slate-400 text-[11px]">
+                    <div key={k.id} className="bg-[#0B0F14] border border-slate-800 p-3.5 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
+                      <div className="min-w-0">
+                        <div className="font-bold text-amber-400 break-all">{k.secretPrefix || k.keyId}</div>
+                        <div className="text-slate-400 text-xs mt-0.5 font-sans">
                           {k.name} · {k.environment || 'production'} · {k.rateLimitPerMinute || 60} rpm
                         </div>
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className={k.status === 'ACTIVE' ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
                           {k.status}
                         </span>
                         {k.status === 'ACTIVE' && (
-                          <button
-                            onClick={() => handleRevokeKey(k.id)}
-                            className="text-rose-400 hover:text-rose-300 font-sans text-xs underline"
-                          >
-                            Revoke
-                          </button>
+                          <>
+                            <button
+                              onClick={() => handleRotateKey(k.id)}
+                              disabled={rotatingKeyId === k.id}
+                              className="px-3 py-1.5 min-h-[40px] rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-sans text-xs font-semibold flex items-center gap-1"
+                            >
+                              <RotateCw className={`w-3.5 h-3.5 ${rotatingKeyId === k.id ? 'animate-spin' : ''}`} />
+                              <span>Rotate</span>
+                            </button>
+                            <button
+                              onClick={() => handleRevokeKey(k.id)}
+                              className="px-3 py-1.5 min-h-[40px] rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 font-sans text-xs font-semibold"
+                            >
+                              Revoke
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -1206,6 +1349,130 @@ export default function DeveloperPortal({ onNavigateToTab }: DeveloperPortalProp
               )}
             </div>
           </div>
+
+          {/* Real HTTPS Webhooks (HMAC-SHA256 Signed, SSRF-Protected) */}
+          <div className="bg-[#11161D] border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Webhook className="w-4 h-4 text-amber-400" />
+                <span>HTTPS Webhooks (HMAC-SHA256 Signed)</span>
+              </h3>
+              <span className="text-xs text-slate-400">Private/local networks are blocked automatically</span>
+            </div>
+
+            <form onSubmit={handleAddWebhook} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                required
+                placeholder="https://your-domain.com/webhooks/madecc"
+                value={newWebhookUrl}
+                onChange={e => setNewWebhookUrl(e.target.value)}
+                className="flex-1 bg-[#0B0F14] border border-slate-700 rounded-lg px-3 py-2.5 min-h-[44px] text-sm text-white font-mono focus:outline-none focus:border-amber-500"
+              />
+              <button
+                type="submit"
+                disabled={isSavingWebhook}
+                className="px-5 py-2.5 min-h-[44px] bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold rounded-lg text-sm whitespace-nowrap"
+              >
+                {isSavingWebhook ? 'Saving...' : 'Add Webhook'}
+              </button>
+            </form>
+
+            {devWebhooks.length > 0 && (
+              <div className="space-y-2">
+                {devWebhooks.map((w: any) => (
+                  <div key={w.id} className="bg-[#0B0F14] border border-slate-800 p-3 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-mono text-slate-100 break-all">{w.url}</div>
+                      <div className="text-slate-400 mt-0.5">
+                        Secret prefix: <span className="font-mono">{w.signing_secret_prefix}</span>
+                        {w.last_status_code ? ` · Last HTTP ${w.last_status_code}` : ' · Never tested'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleTestWebhook(w.id)}
+                        disabled={testingWebhookId === w.id}
+                        className="px-3 py-1.5 min-h-[40px] rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 font-semibold"
+                      >
+                        {testingWebhookId === w.id ? 'Sending...' : 'Send Test'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteWebhook(w.id)}
+                        className="p-2 min-h-[40px] min-w-[40px] rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 inline-flex items-center justify-center"
+                        aria-label="Delete webhook"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {devDeliveries.length > 0 && (
+              <div className="overflow-x-auto pt-2">
+                <table className="w-full text-left text-xs">
+                  <thead className="text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="py-2 pr-4">Event</th>
+                      <th className="py-2 pr-4">Status</th>
+                      <th className="py-2 pr-4">Time</th>
+                      <th className="py-2">Result</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {devDeliveries.map((d: any) => (
+                      <tr key={d.id}>
+                        <td className="py-2 pr-4 font-mono text-slate-200">{d.event_type}</td>
+                        <td className="py-2 pr-4 font-mono">{d.status_code ?? 'ERR'}</td>
+                        <td className="py-2 pr-4 font-mono">{d.response_ms} ms</td>
+                        <td className={`py-2 ${d.success ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {d.success ? 'Delivered' : (d.error_message || 'Failed')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Live Request Log Table */}
+          {devUsage?.recentRequests?.length > 0 && (
+            <div className="bg-[#11161D] border border-slate-800 rounded-xl p-5 space-y-3">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Activity className="w-4 h-4 text-emerald-400" />
+                <span>Recent API Requests (Live from Neon PostgreSQL)</span>
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="py-2 pr-4">Method</th>
+                      <th className="py-2 pr-4">Endpoint</th>
+                      <th className="py-2 pr-4">Status</th>
+                      <th className="py-2 pr-4">Latency</th>
+                      <th className="py-2">Timestamp</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 font-mono">
+                    {devUsage.recentRequests.map((r: any) => (
+                      <tr key={r.id}>
+                        <td className="py-2 pr-4 text-amber-400">{r.method}</td>
+                        <td className="py-2 pr-4 text-slate-200">{r.endpoint}</td>
+                        <td className={`py-2 pr-4 ${r.statusCode < 400 ? 'text-emerald-400' : 'text-rose-400'}`}>{r.statusCode}</td>
+                        <td className="py-2 pr-4 text-slate-300">{r.latencyMs} ms</td>
+                        <td className="py-2 text-slate-400 whitespace-nowrap">{new Date(r.timestamp).toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

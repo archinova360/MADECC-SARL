@@ -382,31 +382,31 @@ export function PortfolioHero({ hero }: { hero?: HeroSectionConfig }) {
     <section className="bg-slate-950/80 border-b border-slate-850/60 text-white py-20 relative overflow-hidden" id="projects-header">
       <div className="absolute inset-0 opacity-15 bg-[radial-gradient(#f59e0b_1px,transparent_1px)] [background-size:16px_16px]" />
       
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative text-center max-w-3xl">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 relative text-center">
         <span className="text-xs font-bold font-mono uppercase text-amber-500 tracking-widest bg-amber-500/10 border border-amber-500/20 px-3 py-1 rounded-full inline-block mb-4">
-          {hero?.eyebrow || 'Construction Execution Portfolio'}
+          {hero?.eyebrow || 'Our Construction Projects'}
         </span>
         <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-tight">
           {customTitle ? (
             hero?.title
           ) : (
             <>
-              Structural Projects in Cameroon:{' '}
+              Building Projects in Cameroon:{' '}
               <RotatingMovingText 
                 words={[
-                  'Commercial Towers',
-                  'Luxury Duplexes',
-                  'Highway Arteries',
-                  'Hydraulic Drainage',
-                  'Industrial Complexes'
+                  'Commercial Buildings',
+                  'Family Homes',
+                  'Roads & Access Works',
+                  'Drainage Systems',
+                  'Industrial Facilities'
                 ]}
                 highlightClassName="text-amber-400 decoration-amber-500/50 underline decoration-wavy decoration-2 underline-offset-8"
               />
             </>
           )}
         </h1>
-        <p className="text-slate-400 text-sm sm:text-base mt-4 leading-relaxed">
-          {hero?.subtitle || 'Explore completed and active residential villas, apartment complexes, commercial facilities, and earthwork developments managed by MADECC GROUP across Cameroon.'}
+        <p className="text-slate-300 text-sm sm:text-base mt-4 leading-relaxed">
+          {hero?.subtitle || 'See our completed and ongoing homes, offices, roads, and drainage projects across Cameroon, explained clearly for clients and partners.'}
         </p>
 
         {/* Highlight Badges */}

@@ -383,7 +383,7 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
             </h1>
 
             <p className="text-base sm:text-lg text-slate-200 leading-relaxed font-normal max-w-2xl drop-shadow-sm">
-              {cmsHero?.subtitle || settings?.tagline || 'Excellence in Civil Engineering, Infrastructure, and Commercial Complex Construction in Cameroon. Delivered with Eurocode 2 structural rigor and zero compromise.'}
+              {cmsHero?.subtitle || settings?.tagline || 'Practical civil engineering, building construction, and clear project planning across Cameroon. We explain costs, materials, and timelines in plain language.'}
             </p>
             {cmsHero?.description && (
               <p className="text-sm text-slate-300 leading-relaxed max-w-2xl">

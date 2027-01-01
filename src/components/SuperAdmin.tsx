@@ -70,7 +70,7 @@ export const SuperAdmin: React.FC<SuperAdminProps> = ({
   embedded = false
 }) => {
   const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'TENANTS' | 'PAYMENTS' | 'PLANS' | 'PAYMENT_CONFIG' | 'AI_USAGE' | 'AUDIT' | 'GOVERNANCE'>('OVERVIEW');
-  const [tenantsList, setTenantsList] = useState<Tenant[]>(INITIAL_PILOT_TENANTS);
+  const [tenantsList, setTenantsList] = useState<Tenant[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [publishFilter, setPublishFilter] = useState<'ALL' | 'PUBLISHED' | 'UNPUBLISHED' | 'DRAFT'>('ALL');
   const [loading, setLoading] = useState(false);
@@ -78,7 +78,7 @@ export const SuperAdmin: React.FC<SuperAdminProps> = ({
   const [analytics, setAnalytics] = useState<any>(null);
   const [payments, setPayments] = useState<PaymentSubmission[]>([]);
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'PENDING_CONFIRMATION' | 'ACTIVE' | 'CANCELLED'>('ALL');
-  const [plans, setPlans] = useState<SaaSPlan[]>(DEFAULT_PLANS);
+  const [plans, setPlans] = useState<SaaSPlan[]>([]);
   const [usageEvents, setUsageEvents] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
@@ -148,11 +148,11 @@ export const SuperAdmin: React.FC<SuperAdminProps> = ({
       const [tenants, fetchedPlans, subsRes, cfg, analyticsRes, usageRes, auditRes] = await Promise.all([
         TenantService.fetchTenantsFromApi({ publishedOnly: false }),
         SubscriptionService.fetchPlansFromApi({ includeUnpublished: true }),
-        fetch('/api/saas/subscriptions').then(r => r.json()).catch(() => []),
+        fetch('/api/saas/subscriptions', { credentials: 'include' }).then(r => (r.ok ? r.json() : [])).catch(() => []),
         SubscriptionService.fetchPaymentConfigFromApi(),
-        fetch('/api/saas/analytics').then(r => r.json()).catch(() => null),
-        fetch('/api/saas/usage-events').then(r => r.json()).catch(() => ({ events: [] })),
-        fetch('/api/saas/audit-logs').then(r => r.json()).catch(() => ({ logs: [] }))
+        fetch('/api/saas/analytics', { credentials: 'include' }).then(r => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('/api/saas/usage-events', { credentials: 'include' }).then(r => (r.ok ? r.json() : { events: [] })).catch(() => ({ events: [] })),
+        fetch('/api/saas/audit-logs', { credentials: 'include' }).then(r => (r.ok ? r.json() : { logs: [] })).catch(() => ({ logs: [] }))
       ]);
 
       if (Array.isArray(tenants)) setTenantsList(tenants);
@@ -412,7 +412,7 @@ export const SuperAdmin: React.FC<SuperAdminProps> = ({
         setTenantsList(prev => prev.map(t => t.id === res.tenant.id ? { ...t, ...res.tenant } : t));
       }
       notify(`Payment ${payment.paymentReference} confirmed & ${payment.tenantName || 'Workspace'} activated via SMTP.`);
-      const targetTenant = res.tenant || tenantsList.find(t => t.id === payment.tenantId) || INITIAL_PILOT_TENANTS[0];
+      const targetTenant = res.tenant || tenantsList.find(t => t.id === payment.tenantId) || null;
       onTriggerThankYou?.(targetTenant, payment.planCode, payment.paymentReference || 'CONFIRMED');
       loadData();
     } catch (err: any) {

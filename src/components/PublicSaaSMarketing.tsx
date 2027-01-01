@@ -27,8 +27,8 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { Tenant, SaaSPlan, PlanCode } from '../types.ts';
-import { SubscriptionService, DEFAULT_PLANS } from '../services/subscriptionService.ts';
-import { TenantService, INITIAL_PILOT_TENANTS, uploadSaasAssetFile } from '../services/tenantService.ts';
+import { SubscriptionService } from '../services/subscriptionService.ts';
+import { TenantService, uploadSaasAssetFile } from '../services/tenantService.ts';
 
 interface PublicSaaSMarketingProps {
   onEnterFlagshipTenant: () => void;
@@ -282,10 +282,16 @@ export const PublicSaaSMarketing: React.FC<PublicSaaSMarketingProps> = ({
   onBackToHome
 }) => {
   const [billingCycle, setBillingCycle] = useState<'MONTHLY' | 'ANNUAL'>('MONTHLY');
-  const [plans, setPlans] = useState<SaaSPlan[]>(DEFAULT_PLANS);
-  const [publishedTenants, setPublishedTenants] = useState<Tenant[]>(INITIAL_PILOT_TENANTS);
-  const [analytics, setAnalytics] = useState<CloudAnalyticsSummary | null>(null);
-  const [loadingLive, setLoadingLive] = useState(false);
+  const [plans, setPlans] = useState<SaaSPlan[]>([]);
+  const [publishedTenants, setPublishedTenants] = useState<Tenant[]>([]);
+  const [publicSummary, setPublicSummary] = useState<{
+    publishedPlansCount: number;
+    publishedWorkspacesCount: number;
+    currency: string;
+    database: string;
+  } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadingLive, setLoadingLive] = useState(true);
   const [tenantSearch, setTenantSearch] = useState('');
 
   // Share via SMTP Modal
@@ -347,20 +353,24 @@ export const PublicSaaSMarketing: React.FC<PublicSaaSMarketingProps> = ({
 
   const loadLiveSaaSData = async () => {
     setLoadingLive(true);
+    setLoadError(null);
     try {
-      const [livePlans, liveTenants, analyticsResp] = await Promise.all([
+      const [livePlans, liveTenants, summaryResp] = await Promise.all([
         SubscriptionService.fetchPlansFromApi({ includeUnpublished: false }),
         TenantService.fetchTenantsFromApi({ publishedOnly: true }),
-        fetch('/api/saas/analytics').then(r => (r.ok ? r.json() : null)).catch(() => null)
+        fetch('/api/saas/public-summary').then(r => (r.ok ? r.json() : null)).catch(() => null)
       ]);
       SubscriptionService.fetchPaymentConfigFromApi().catch(() => {});
-      if (Array.isArray(livePlans) && livePlans.length > 0) setPlans(livePlans);
-      if (Array.isArray(liveTenants) && liveTenants.length > 0) setPublishedTenants(liveTenants);
-      if (analyticsResp && typeof analyticsResp.totalTenantsCount === 'number') {
-        setAnalytics(analyticsResp);
+      setPlans(Array.isArray(livePlans) ? livePlans : []);
+      setPublishedTenants(Array.isArray(liveTenants) ? liveTenants : []);
+      if (summaryResp && typeof summaryResp.publishedPlansCount === 'number') {
+        setPublicSummary(summaryResp);
+      } else {
+        setLoadError('Live workspace summary is temporarily unavailable.');
       }
-    } catch (e) {
+    } catch (e: any) {
       console.warn('[SAAS_MARKETING_SYNC_WARN]', e);
+      setLoadError('Could not load live plans from the database right now.');
     } finally {
       setLoadingLive(false);
     }
@@ -737,18 +747,18 @@ export const PublicSaaSMarketing: React.FC<PublicSaaSMarketingProps> = ({
               <span className="text-base font-extrabold text-white tracking-tight">
                 MADECC <span className="text-amber-400">Cloud</span>
               </span>
-              <span className="hidden sm:block text-[10px] font-mono text-slate-400 -mt-0.5">
-                Multi-Tenant Construction OS
+              <span className="hidden sm:block text-xs font-medium text-slate-400 -mt-0.5">
+                Construction Business Software
               </span>
             </div>
           </div>
 
-          <nav className="hidden md:flex items-center gap-6 text-xs font-semibold text-slate-300">
-            <a href="#cloud-directory" className="hover:text-amber-400 whitespace-nowrap">Tenants</a>
-            <a href="#cloud-workbench" className="hover:text-amber-400 whitespace-nowrap">Engineering Studio</a>
-            <a href="#cloud-pricing" className="hover:text-amber-400 whitespace-nowrap">Pricing Matrix</a>
-            <button onClick={onEnterFlagshipTenant} className="hover:text-amber-400 whitespace-nowrap">
-              Flagship Portal
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
+            <a href="#cloud-directory" className="hover:text-amber-400 whitespace-nowrap min-h-[44px] inline-flex items-center">Workspaces</a>
+            <a href="#cloud-workbench" className="hover:text-amber-400 whitespace-nowrap min-h-[44px] inline-flex items-center">Engineering Tools</a>
+            <a href="#cloud-pricing" className="hover:text-amber-400 whitespace-nowrap min-h-[44px] inline-flex items-center">Pricing</a>
+            <button onClick={onEnterFlagshipTenant} className="hover:text-amber-400 whitespace-nowrap min-h-[44px] inline-flex items-center">
+              Main Workspace
             </button>
           </nav>
 
@@ -756,40 +766,40 @@ export const PublicSaaSMarketing: React.FC<PublicSaaSMarketingProps> = ({
             {onBackToHome && (
               <button
                 onClick={onBackToHome}
-                className="px-3 py-2 bg-[#11161D] hover:bg-slate-800 text-slate-300 rounded-lg text-xs font-semibold border border-slate-800 whitespace-nowrap"
+                className="px-3 py-2 min-h-[44px] bg-[#11161D] hover:bg-slate-800 text-slate-200 rounded-lg text-xs sm:text-sm font-semibold border border-slate-800 whitespace-nowrap"
               >
                 Main Site
               </button>
             )}
             <button
               onClick={() => onOpenOnboarding('PROFESSIONAL', billingCycle)}
-              className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs whitespace-nowrap"
+              className="px-3 sm:px-4 py-2 min-h-[44px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs sm:text-sm whitespace-nowrap"
             >
-              Launch Company Portal
+              Start Workspace
             </button>
           </div>
         </div>
       </header>
 
       {/* Hero Section */}
-      <section className="px-4 sm:px-6 pt-14 pb-10 max-w-7xl w-full mx-auto">
+      <section className="px-4 sm:px-6 pt-12 sm:pt-14 pb-10 max-w-7xl w-full mx-auto">
         <div className="max-w-4xl mx-auto text-center space-y-5">
-          <div className="text-xs font-mono uppercase tracking-widest text-amber-400">
-            Civil Engineering ERP &middot; Deterministic CAD Takeoff &middot; EN 1992 Eurocode 2
+          <div className="text-xs sm:text-sm font-semibold uppercase tracking-wide text-amber-400">
+            Project Estimating &middot; Drawing Takeoffs &middot; Eurocode 2 Tools
           </div>
 
-          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.08] [text-wrap:balance]">
-            Power Your Construction Enterprise with <span className="text-amber-400">Intelligent Cloud SaaS</span>
+          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.1] [text-wrap:balance]">
+            Simple Cloud Tools for <span className="text-amber-400">Construction Teams</span>
           </h1>
 
           <p className="text-slate-300 text-base sm:text-lg max-w-2xl mx-auto leading-relaxed">
-            Run real DXF/SVG/Vision CAD quantity takeoffs connected to live Neon regional pricing, verify EN 1992-1-1 beams, columns, slabs and footings, and manage white-label contracting portals in one workspace.
+            Upload your building drawings to calculate material quantities, check beams, columns, slabs and footings using EN 1992-1-1, and run your company portal from one clear dashboard.
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
               onClick={() => onOpenOnboarding('PROFESSIONAL', billingCycle)}
-              className="px-7 py-3.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold rounded-xl text-sm flex items-center gap-2"
+              className="px-6 py-3.5 min-h-[48px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold rounded-xl text-sm flex items-center gap-2"
             >
               <span>Create Company Workspace</span>
               <ArrowRight className="w-4 h-4" />
@@ -797,15 +807,15 @@ export const PublicSaaSMarketing: React.FC<PublicSaaSMarketingProps> = ({
 
             <button
               onClick={onEnterFlagshipTenant}
-              className="px-6 py-3.5 bg-[#11161D] hover:bg-slate-800 text-white font-bold rounded-xl text-sm border border-slate-700 flex items-center gap-2"
+              className="px-6 py-3.5 min-h-[48px] bg-[#11161D] hover:bg-slate-800 text-white font-bold rounded-xl text-sm border border-slate-700 flex items-center gap-2"
             >
               <Building2 className="w-4 h-4 text-amber-400" />
-              <span>Explore Flagship ({flagshipTenant.name})</span>
+              <span>Open Main Portal ({flagshipTenant.name})</span>
             </button>
 
             <button
               onClick={() => setShowShareModal(true)}
-              className="px-4 py-3.5 bg-[#11161D] hover:bg-slate-800 text-slate-200 font-semibold rounded-xl text-sm border border-slate-800 flex items-center gap-2"
+              className="px-4 py-3.5 min-h-[48px] bg-[#11161D] hover:bg-slate-800 text-slate-200 font-semibold rounded-xl text-sm border border-slate-800 flex items-center gap-2"
             >
               <Share2 className="w-4 h-4 text-amber-400" />
               <span>Share</span>
@@ -813,19 +823,35 @@ export const PublicSaaSMarketing: React.FC<PublicSaaSMarketingProps> = ({
           </div>
         </div>
 
-        {/* Live Neon Platform Telemetry Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mt-12">
+        {loadError && (
+          <div className="mt-6 max-w-2xl mx-auto rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200 text-center">
+            {loadError}
+          </div>
+        )}
+
+        {/* Live Database Summary (Non-PII Public Counts Only) */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-10">
           {[
-            { label: 'Active Tenants', value: analytics ? analytics.activeTenantsCount : publishedTenants.length },
-            { label: 'Published Portals', value: analytics ? analytics.publishedTenantsCount : publishedTenants.length },
-            { label: 'Commercial Plans', value: plans.length },
-            { label: 'Workspace Snapshots', value: analytics ? analytics.totalVersionsCount : 0 },
-            { label: 'Verified Usage Runs', value: analytics?.usageSummary?.totalRuns ?? 0 },
-            { label: 'Cloud Storage Used', value: `${analytics?.totalStorageGb ?? 0} GB` }
+            {
+              label: 'Published Workspaces',
+              value: loadingLive ? 'Loading...' : (publicSummary ? publicSummary.publishedWorkspacesCount : publishedTenants.length)
+            },
+            {
+              label: 'Available Plans',
+              value: loadingLive ? 'Loading...' : (publicSummary ? publicSummary.publishedPlansCount : plans.length)
+            },
+            {
+              label: 'Database Connection',
+              value: loadingLive ? 'Checking...' : (publicSummary?.database === 'connected' ? 'Connected' : 'Unavailable')
+            },
+            {
+              label: 'Billing Currency',
+              value: publicSummary?.currency || 'XAF'
+            }
           ].map((stat, idx) => (
             <div key={idx} className="bg-[#11161D] border border-slate-800 rounded-xl p-4">
-              <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">{stat.label}</div>
-              <div className="text-xl font-extrabold text-white font-mono tabular-nums mt-1">{stat.value}</div>
+              <div className="text-xs font-medium text-slate-400">{stat.label}</div>
+              <div className="text-lg sm:text-xl font-extrabold text-white font-mono tabular-nums mt-1">{stat.value}</div>
             </div>
           ))}
         </div>

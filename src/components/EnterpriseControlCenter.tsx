@@ -16,15 +16,17 @@ import {
   Loader2,
   Ban,
   Settings,
+  LayoutGrid,
 } from 'lucide-react';
 import { extractApiError, formatErrorText } from '../lib/formatApiError.ts';
+import SuperAdminDutyPostsPanel from './SuperAdminDutyPostsPanel.tsx';
 
 interface EnterpriseControlCenterProps {
   onNavigate: (tab: string) => void;
   onSignOut: () => void;
 }
 
-type ControlTab = 'ownership' | 'staff' | 'roles' | 'domains' | 'audit';
+type ControlTab = 'duty-posts' | 'ownership' | 'staff' | 'roles' | 'domains' | 'audit';
 
 async function apiFetch(url: string, init?: RequestInit) {
   const res = await fetch(url, {
@@ -45,7 +47,7 @@ export default function EnterpriseControlCenter({
   onNavigate,
   onSignOut,
 }: EnterpriseControlCenterProps) {
-  const [activeTab, setActiveTab] = useState<ControlTab>('ownership');
+  const [activeTab, setActiveTab] = useState<ControlTab>('duty-posts');
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<{ status: number; message: string } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -459,6 +461,7 @@ export default function EnterpriseControlCenter({
   }
 
   const tabs: { id: ControlTab; label: string; icon: React.ComponentType<any> }[] = [
+    { id: 'duty-posts', label: 'Duty Posts (13)', icon: LayoutGrid },
     { id: 'ownership', label: 'Ownership & Allowlist', icon: ShieldCheck },
     { id: 'staff', label: 'Staff Accounts', icon: Users },
     { id: 'roles', label: 'Roles & Portals', icon: KeyRound },
@@ -558,6 +561,11 @@ export default function EnterpriseControlCenter({
             );
           })}
         </nav>
+
+        {/* DUTY POSTS (13) TAB */}
+        {activeTab === 'duty-posts' && (
+          <SuperAdminDutyPostsPanel onNavigate={onNavigate} onNotify={notify} />
+        )}
 
         {/* OWNERSHIP TAB */}
         {activeTab === 'ownership' && (

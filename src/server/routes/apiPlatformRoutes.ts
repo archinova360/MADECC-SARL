@@ -1,6 +1,8 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import crypto from 'crypto';
-import { db } from '../../db/index.ts';
+import dns from 'dns/promises';
+import net from 'net';
+import { db, pool, getOrInitPool } from '../../db/index.ts';
 import {
   apiProducts,
   apiPlans,
@@ -15,7 +17,8 @@ import {
   siteSettings
 } from '../../db/schema.ts';
 import { eq, desc, and, or, gt, sql } from 'drizzle-orm';
-import { requireAuth, requireAdmin } from '../../middleware/auth.ts';
+import { requireAuth, requireAdmin, isAuthorizedAdminEmail } from '../../middleware/auth.ts';
+import { validateDatabaseSession } from '../../lib/sessionService.ts';
 import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { getSiteSettings } from '../../db/ensureSiteSettings.ts';
 import { ensureApiPlatformTables } from '../../db/ensureApiPlatformTables.ts';
@@ -23,6 +26,154 @@ import { escapeHtml, hasActiveDatabase } from '../publishingContract.ts';
 import { getTenantEntitlementsAndUsage } from '../saas/subscriptionEnforcement.ts';
 
 const router = express.Router();
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '');
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some(n => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    const lower = clean.toLowerCase();
+    if (lower === '::1' || lower === '::') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80') || lower.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function validateWebhookUrl(rawUrl: string): Promise<{ ok: boolean; normalized?: string; error?: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    return { ok: false, error: 'Please provide a valid URL (for example https://example.com/webhooks/madecc).' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Webhook URLs must use HTTPS for security.' };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+    return { ok: false, error: 'Local or internal hostnames are not allowed for webhooks.' };
+  }
+  if (net.isIP(hostname) && isPrivateOrBlockedIp(hostname)) {
+    return { ok: false, error: 'Private or loopback IP addresses are not allowed for webhooks.' };
+  }
+  try {
+    const addresses = await dns.lookup(hostname, { all: true });
+    if (!addresses.length || addresses.some(a => isPrivateOrBlockedIp(a.address))) {
+      return { ok: false, error: 'Webhook host resolves to a restricted or private network address.' };
+    }
+  } catch {
+    return { ok: false, error: 'Webhook hostname could not be resolved via DNS.' };
+  }
+  return { ok: true, normalized: parsed.toString() };
+}
+
+function parseFinitePositive(val: any, field: string, min: number, max: number): { ok: boolean; value: number; error: string } {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < min || num > max) {
+    return { ok: false, value: 0, error: `Invalid ${field}: must be a number between ${min} and ${max}.` };
+  }
+  return { ok: true, value: num, error: '' };
+}
+
+interface DeveloperIdentity {
+  email: string;
+  isAdmin: boolean;
+  via: 'api_key' | 'session';
+  keyRecord?: any;
+  customerId?: number | null;
+}
+
+async function resolveDeveloperIdentity(req: Request): Promise<DeveloperIdentity | null> {
+  // 1. Check active API key header (X-API-Key or Bearer sec_live_...)
+  const rawApiKey = String(
+    req.headers['x-api-key'] ||
+    (String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').startsWith('sec_')
+      ? String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '')
+      : '')
+  ).trim();
+
+  if (rawApiKey) {
+    if (!hasActiveDatabase()) return null;
+    await ensureApiPlatformTables();
+    const tokenHash = hashSecret(rawApiKey);
+    const [keyRecord] = await db
+      .select()
+      .from(apiKeys)
+      .where(and(eq(apiKeys.secretHash, tokenHash), eq(apiKeys.status, 'ACTIVE')))
+      .limit(1);
+    if (keyRecord && (!keyRecord.expiresAt || new Date(keyRecord.expiresAt) >= new Date())) {
+      return {
+        email: String(keyRecord.customerEmail || '').toLowerCase().trim(),
+        isAdmin: false,
+        via: 'api_key',
+        keyRecord,
+        customerId: keyRecord.customerId ?? null,
+      };
+    }
+    return null;
+  }
+
+  // 2. Check signed-in database session (cookie or Authorization Bearer)
+  try {
+    const authHeader = String(req.headers['authorization'] || '').trim();
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+    const cookieHeader = String(req.headers['cookie'] || '');
+    const cookieMatch = cookieHeader.match(/(?:^|;\s*)(?:madecc_session|madecc_enterprise_session)=([^;]+)/);
+    const sessionToken = bearerToken || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : '');
+    if (sessionToken) {
+      const dbSession = await validateDatabaseSession(sessionToken);
+      if (dbSession?.user?.email) {
+        const email = String(dbSession.user.email).toLowerCase().trim();
+        const isAdmin = dbSession.user.role === 'admin' && (isAuthorizedAdminEmail(email) || String(dbSession.user.adminRole || '').toUpperCase() === 'SUPER_ADMIN');
+        return { email, isAdmin, via: 'session' };
+      }
+      // Also support Neon enterprise session table
+      const activePool = pool || getOrInitPool();
+      if (activePool) {
+        const tokenHash = hashSecret(sessionToken);
+        const sRes = await activePool.query(
+          `SELECT u.email, u.role, u.admin_role
+           FROM user_sessions s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW()
+           LIMIT 1`,
+          [tokenHash]
+        );
+        const row = sRes.rows[0];
+        if (row?.email) {
+          const email = String(row.email).toLowerCase().trim();
+          const isAdmin = row.role === 'admin' && (isAuthorizedAdminEmail(email) || String(row.admin_role || '').toUpperCase() === 'SUPER_ADMIN');
+          return { email, isAdmin, via: 'session' };
+        }
+      }
+    }
+  } catch {
+    // Fall through to unauthenticated
+  }
+  return null;
+}
+
+async function requireDeveloperAccess(req: Request, res: Response, next: NextFunction) {
+  const identity = await resolveDeveloperIdentity(req);
+  if (!identity) {
+    return res.status(401).json({
+      error: 'Authentication required. Sign in to your account or provide a valid active API key in X-API-Key.'
+    });
+  }
+  (req as any).devIdentity = identity;
+  next();
+}
 
 const PLAN_CODE_ALIASES: Record<string, string> = {
   STARTER: 'STARTER_SANDBOX',
@@ -89,7 +240,7 @@ export async function authenticateApiKey(req: Request, res: Response, next: Next
     const [keyRecord] = await db
       .select()
       .from(apiKeys)
-      .where(or(eq(apiKeys.keyId, token), eq(apiKeys.secretHash, tokenHash)))
+      .where(eq(apiKeys.secretHash, tokenHash))
       .limit(1);
 
     if (!keyRecord) {
@@ -250,6 +401,46 @@ export async function authenticateApiKey(req: Request, res: Response, next: Next
     return res.status(500).json({ error: 'Internal server error validating API credentials.' });
   }
 }
+
+// GET /api/v1/health — Honest API platform status & real DB reachability check
+router.get('/health', async (_req: Request, res: Response) => {
+  const start = Date.now();
+  let dbConnected = false;
+  let productCount = 0;
+  let planCount = 0;
+  try {
+    if (hasActiveDatabase()) {
+      const [p] = await db.select({ count: sql<number>`count(*)` }).from(apiProducts).where(eq(apiProducts.enabled, true));
+      const [pl] = await db.select({ count: sql<number>`count(*)` }).from(apiPlans).where(eq(apiPlans.active, true));
+      dbConnected = true;
+      productCount = Number(p?.count || 0);
+      planCount = Number(pl?.count || 0);
+    }
+  } catch {
+    dbConnected = false;
+  }
+  return res.status(dbConnected ? 200 : 503).json({
+    ok: dbConnected,
+    service: 'MADECC Engineering REST API',
+    version: 'v1.0.0',
+    database: dbConnected ? 'connected' : 'unavailable',
+    activeProducts: productCount,
+    activePlans: planCount,
+    endpoints: [
+      '/api/v1/boq/calculate',
+      '/api/v1/budget/calculate',
+      '/api/v1/concrete/calculate-mix',
+      '/api/v1/reinforcement/calculate',
+      '/api/v1/costs/materials',
+      '/api/v1/eurocode/bearing-capacity',
+      '/api/v1/sdk/openapi.json',
+      '/api/v1/developer/usage',
+      '/api/v1/developer/webhooks'
+    ],
+    latencyMs: Date.now() - start,
+    timestamp: new Date().toISOString()
+  });
+});
 
 // =========================================================================
 // 1. PUBLIC API CATALOG & PRICING DISCOVERY
@@ -544,17 +735,22 @@ router.post('/checkout/request-access', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/v1/developer/me — Developer profile, entitlements, and keys
-router.get('/developer/me', async (req: Request, res: Response) => {
+// GET /api/v1/developer/me — Authenticated developer profile, entitlements, keys & requests
+router.get('/developer/me', requireDeveloperAccess, async (req: Request, res: Response) => {
   try {
-    const email = (req.query.email as string)?.toLowerCase().trim();
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const requestedEmail = String(req.query.email || dev.email || '').toLowerCase().trim();
+    if (!dev.isAdmin && requestedEmail !== dev.email) {
+      return res.status(403).json({ error: 'Forbidden: You may only view your own developer account.' });
+    }
+    const email = dev.isAdmin && requestedEmail ? requestedEmail : dev.email;
     if (!email) {
-      return res.status(400).json({ error: 'Missing email query parameter' });
+      return res.status(400).json({ error: 'No developer email associated with this credential.' });
     }
 
     const [customer] = await db.select().from(apiCustomers).where(eq(apiCustomers.contactEmail, email)).limit(1);
     if (!customer) {
-      return res.json({ success: true, customer: null, entitlements: [], keys: [], requests: [] });
+      return res.json({ success: true, customer: null, entitlements: [], keys: [], requests: [], totalRequestsServed: 0 });
     }
 
     const entitlements = await db.select().from(apiEntitlements).where(eq(apiEntitlements.customerId, customer.id));
@@ -576,7 +772,6 @@ router.get('/developer/me', async (req: Request, res: Response) => {
       .where(eq(apiAccessRequests.customerId, customer.id))
       .orderBy(desc(apiAccessRequests.requestedAt));
 
-    // Get 30-day usage summary
     const [usageCount] = await db.select({ count: sql<number>`count(*)` })
       .from(apiRequestsLog)
       .where(eq(apiRequestsLog.customerEmail, customer.contactEmail));
@@ -587,33 +782,110 @@ router.get('/developer/me', async (req: Request, res: Response) => {
       entitlements,
       keys,
       requests,
-      totalRequestsServed: Number(usageCount?.count || 0)
+      totalRequestsServed: Number(usageCount?.count || 0),
+      authenticatedVia: dev.via
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to fetch developer profile' });
   }
 });
 
-// POST /api/v1/developer/keys/generate — Developer creates additional API Key
-router.post('/developer/keys/generate', async (req: Request, res: Response) => {
+// GET /api/v1/developer/usage — Real live request logs, status breakdown & latency from Neon PostgreSQL
+router.get('/developer/usage', requireDeveloperAccess, async (req: Request, res: Response) => {
   try {
-    const { email, keyName, environment } = req.body;
-    if (!email || !keyName) {
-      return res.status(400).json({ error: 'Missing required parameters: email, keyName' });
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const targetEmail = dev.isAdmin && req.query.email
+      ? String(req.query.email).toLowerCase().trim()
+      : dev.email;
+
+    const [customer] = await db.select().from(apiCustomers).where(eq(apiCustomers.contactEmail, targetEmail)).limit(1);
+    const entitlements = customer
+      ? await db.select().from(apiEntitlements).where(and(eq(apiEntitlements.customerId, customer.id), eq(apiEntitlements.status, 'ACTIVE'))).limit(1)
+      : [];
+    const entitlement = entitlements[0] || null;
+
+    const activePool = pool || getOrInitPool();
+    if (!activePool) {
+      return res.status(503).json({ error: 'Database unavailable to fetch usage logs.' });
     }
 
-    const [customer] = await db.select().from(apiCustomers).where(eq(apiCustomers.contactEmail, email.toLowerCase().trim())).limit(1);
+    const summaryRes = await activePool.query(
+      `SELECT
+         COUNT(*)::int AS total_requests,
+         COUNT(*) FILTER (WHERE status_code >= 200 AND status_code < 300)::int AS success_count,
+         COUNT(*) FILTER (WHERE status_code >= 400)::int AS error_count,
+         COALESCE(ROUND(AVG(latency_ms))::int, 0) AS avg_latency_ms
+       FROM api_requests_log
+       WHERE LOWER(customer_email) = $1`,
+      [targetEmail]
+    );
+    const recentRes = await activePool.query(
+      `SELECT id, key_id, endpoint, method, status_code, latency_ms, timestamp
+       FROM api_requests_log
+       WHERE LOWER(customer_email) = $1
+       ORDER BY timestamp DESC
+       LIMIT 25`,
+      [targetEmail]
+    );
+
+    const row = summaryRes.rows[0] || {};
+    const total = Number(row.total_requests || 0);
+    const successCount = Number(row.success_count || 0);
+    return res.json({
+      success: true,
+      email: targetEmail,
+      quota: entitlement ? {
+        planCode: entitlement.planCode,
+        monthlyLimit: entitlement.isUnlimited ? -1 : Number(entitlement.monthlyQuota || 0),
+        usedThisMonth: Number(entitlement.quotaUsedThisMonth || 0),
+        isUnlimited: Boolean(entitlement.isUnlimited),
+      } : null,
+      summary: {
+        totalRequests: total,
+        successCount,
+        errorCount: Number(row.error_count || 0),
+        successRatePercent: total > 0 ? Number(((successCount / total) * 100).toFixed(1)) : null,
+        avgLatencyMs: total > 0 ? Number(row.avg_latency_ms || 0) : null,
+      },
+      recentRequests: recentRes.rows.map(r => ({
+        id: r.id,
+        keyId: r.key_id,
+        endpoint: r.endpoint,
+        method: r.method,
+        statusCode: r.status_code,
+        latencyMs: r.latency_ms,
+        timestamp: r.timestamp,
+      }))
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load usage telemetry' });
+  }
+});
+
+// POST /api/v1/developer/keys/generate — Authenticated developer creates an API Key
+router.post('/developer/keys/generate', requireDeveloperAccess, async (req: Request, res: Response) => {
+  try {
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const { keyName, environment } = req.body || {};
+    const requestedEmail = String(req.body?.email || dev.email || '').toLowerCase().trim();
+    if (!dev.isAdmin && requestedEmail !== dev.email) {
+      return res.status(403).json({ error: 'Forbidden: Cannot generate keys for another account.' });
+    }
+    const cleanName = String(keyName || '').trim().slice(0, 80);
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Key name is required.' });
+    }
+
+    const [customer] = await db.select().from(apiCustomers).where(eq(apiCustomers.contactEmail, requestedEmail)).limit(1);
     if (!customer) {
       return res.status(404).json({ error: 'Developer profile not found.' });
     }
 
-    // Check active entitlement AND verified payment
     const [entitlement] = await db.select().from(apiEntitlements)
       .where(and(eq(apiEntitlements.customerId, customer.id), eq(apiEntitlements.status, 'ACTIVE')))
       .limit(1);
-
     if (!entitlement) {
-      return res.status(402).json({ error: 'Payment Required: You do not have an active paid subscription or entitlement. Complete payment checkout first.' });
+      return res.status(402).json({ error: 'Payment Required: No active paid subscription found.' });
     }
 
     const [confirmedPayment] = await db
@@ -627,12 +899,19 @@ router.post('/developer/keys/generate', async (req: Request, res: Response) => {
         )
       )
       .limit(1);
-
     if (!confirmedPayment) {
-      return res.status(402).json({ error: 'Payment Required: Your API subscription payment has not yet been confirmed by an administrator.' });
+      return res.status(402).json({ error: 'Payment Required: Subscription payment has not yet been verified by an administrator.' });
     }
 
-    // Generate cryptographic tokens
+    // Enforce plan maxApiKeys cap
+    const [planRow] = await db.select().from(apiPlans).where(eq(apiPlans.code, entitlement.planCode)).limit(1);
+    const activeKeys = await db.select({ id: apiKeys.id }).from(apiKeys)
+      .where(and(eq(apiKeys.customerId, customer.id), eq(apiKeys.status, 'ACTIVE')));
+    const maxKeys = Number(planRow?.maxApiKeys || 5);
+    if (maxKeys > 0 && activeKeys.length >= maxKeys) {
+      return res.status(400).json({ error: `Key limit reached (${activeKeys.length}/${maxKeys}). Revoke an unused key first.` });
+    }
+
     const keyId = `mk_live_${crypto.randomBytes(16).toString('hex')}`;
     const secret = `sec_live_${crypto.randomBytes(24).toString('hex')}`;
     const secretHash = hashSecret(secret);
@@ -641,7 +920,7 @@ router.post('/developer/keys/generate', async (req: Request, res: Response) => {
     const [newKey] = await db.insert(apiKeys).values({
       customerId: customer.id,
       customerEmail: customer.contactEmail,
-      name: keyName,
+      name: cleanName,
       keyId,
       secretHash,
       secretPrefix,
@@ -654,11 +933,11 @@ router.post('/developer/keys/generate', async (req: Request, res: Response) => {
 
     return res.status(201).json({
       success: true,
-      message: 'API Key generated successfully. Copy your secret key now; it will NEVER be displayed again.',
+      message: 'API Key generated. Copy your secret key now; it will not be displayed again.',
       key: {
         id: newKey.id,
         keyId: newKey.keyId,
-        secret, // Plaintext secret returned ONCE
+        secret,
         secretPrefix: newKey.secretPrefix,
         name: newKey.name,
         environment: newKey.environment,
@@ -671,28 +950,281 @@ router.post('/developer/keys/generate', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/v1/developer/keys/:id/revoke — Developer revokes a key
-router.post('/developer/keys/:id/revoke', async (req: Request, res: Response) => {
+// POST /api/v1/developer/keys/:id/rotate — Atomically revoke old key and issue a fresh SHA-256 secret
+router.post('/developer/keys/:id/rotate', requireDeveloperAccess, async (req: Request, res: Response) => {
   try {
-    const keyId = Number(req.params.id);
-    const { email } = req.body;
-
-    const [keyRecord] = await db.select().from(apiKeys).where(eq(apiKeys.id, keyId)).limit(1);
-    if (!keyRecord) {
-      return res.status(404).json({ error: 'Key not found' });
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const keyDbId = Number(req.params.id);
+    if (!Number.isInteger(keyDbId) || keyDbId <= 0) {
+      return res.status(400).json({ error: 'Invalid key ID.' });
+    }
+    const [oldKey] = await db.select().from(apiKeys).where(eq(apiKeys.id, keyDbId)).limit(1);
+    if (!oldKey) {
+      return res.status(404).json({ error: 'Key not found.' });
+    }
+    if (!dev.isAdmin && String(oldKey.customerEmail).toLowerCase() !== dev.email) {
+      return res.status(403).json({ error: 'Forbidden: You may only rotate your own keys.' });
     }
 
-    if (keyRecord.customerEmail !== email?.toLowerCase().trim()) {
-      return res.status(403).json({ error: 'Unauthorized to revoke this key' });
+    const newKeyId = `mk_live_${crypto.randomBytes(16).toString('hex')}`;
+    const newSecret = `sec_live_${crypto.randomBytes(24).toString('hex')}`;
+    const secretHash = hashSecret(newSecret);
+    const secretPrefix = newSecret.substring(0, 14) + '...';
+
+    await db.update(apiKeys).set({ status: 'REVOKED', updatedAt: new Date() }).where(eq(apiKeys.id, keyDbId));
+
+    const [created] = await db.insert(apiKeys).values({
+      customerId: oldKey.customerId,
+      customerEmail: oldKey.customerEmail,
+      tenantId: oldKey.tenantId ?? null,
+      name: `${oldKey.name} (Rotated)`,
+      keyId: newKeyId,
+      secretHash,
+      secretPrefix,
+      environment: oldKey.environment,
+      permissions: oldKey.permissions,
+      rateLimitPerMinute: oldKey.rateLimitPerMinute,
+      monthlyQuota: oldKey.monthlyQuota,
+      status: 'ACTIVE'
+    }).returning();
+
+    return res.status(201).json({
+      success: true,
+      message: 'Old key revoked and new key created. Copy the new secret now; it will not be shown again.',
+      revokedKeyId: oldKey.id,
+      key: {
+        id: created.id,
+        keyId: created.keyId,
+        secret: newSecret,
+        secretPrefix: created.secretPrefix,
+        name: created.name,
+        environment: created.environment,
+        status: created.status,
+        createdAt: created.createdAt
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to rotate key' });
+  }
+});
+
+// POST /api/v1/developer/keys/:id/revoke — Authenticated developer revokes their own key
+router.post('/developer/keys/:id/revoke', requireDeveloperAccess, async (req: Request, res: Response) => {
+  try {
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const keyDbId = Number(req.params.id);
+    if (!Number.isInteger(keyDbId) || keyDbId <= 0) {
+      return res.status(400).json({ error: 'Invalid key ID.' });
+    }
+
+    const [keyRecord] = await db.select().from(apiKeys).where(eq(apiKeys.id, keyDbId)).limit(1);
+    if (!keyRecord) {
+      return res.status(404).json({ error: 'Key not found.' });
+    }
+    if (!dev.isAdmin && String(keyRecord.customerEmail).toLowerCase() !== dev.email) {
+      return res.status(403).json({ error: 'Forbidden: Unauthorized to revoke this key.' });
     }
 
     await db.update(apiKeys)
       .set({ status: 'REVOKED', updatedAt: new Date() })
-      .where(eq(apiKeys.id, keyId));
+      .where(eq(apiKeys.id, keyDbId));
 
-    return res.json({ success: true, message: 'API Key successfully revoked.' });
+    return res.json({ success: true, message: 'API Key revoked.' });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to revoke key' });
+  }
+});
+
+// GET /api/v1/developer/webhooks — List registered webhooks & recent delivery logs
+router.get('/developer/webhooks', requireDeveloperAccess, async (req: Request, res: Response) => {
+  try {
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: 'Database unavailable.' });
+    await ensureApiPlatformTables();
+
+    const targetEmail = dev.isAdmin && req.query.email
+      ? String(req.query.email).toLowerCase().trim()
+      : dev.email;
+
+    const whRes = await activePool.query(
+      `SELECT id, url, events, signing_secret_prefix, status, last_status_code, last_delivery_at, created_at
+       FROM api_webhooks
+       WHERE LOWER(customer_email) = $1
+       ORDER BY created_at DESC`,
+      [targetEmail]
+    );
+    const delivRes = await activePool.query(
+      `SELECT d.id, d.webhook_id, d.event_type, d.status_code, d.response_ms, d.success, d.error_message, d.created_at
+       FROM api_webhook_deliveries d
+       JOIN api_webhooks w ON w.id = d.webhook_id
+       WHERE LOWER(w.customer_email) = $1
+       ORDER BY d.created_at DESC
+       LIMIT 20`,
+      [targetEmail]
+    );
+    return res.json({ success: true, webhooks: whRes.rows, deliveries: delivRes.rows });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load webhooks' });
+  }
+});
+
+// POST /api/v1/developer/webhooks — Register an HTTPS webhook with HMAC-SHA256 signing secret
+router.post('/developer/webhooks', requireDeveloperAccess, async (req: Request, res: Response) => {
+  try {
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: 'Database unavailable.' });
+    await ensureApiPlatformTables();
+
+    const urlCheck = await validateWebhookUrl(req.body?.url);
+    if (!urlCheck.ok || !urlCheck.normalized) {
+      return res.status(400).json({ error: urlCheck.error });
+    }
+
+    const allowedEvents = ['usage.quota_warning', 'key.rotated', 'key.revoked', 'webhook.test'];
+    const rawEvents = Array.isArray(req.body?.events) ? req.body.events : ['usage.quota_warning', 'key.rotated'];
+    const cleanEvents = rawEvents.map((e: any) => String(e)).filter((e: string) => allowedEvents.includes(e));
+    if (!cleanEvents.length) cleanEvents.push('webhook.test');
+
+    const countRes = await activePool.query(
+      `SELECT COUNT(*)::int AS cnt FROM api_webhooks WHERE LOWER(customer_email) = $1`,
+      [dev.email]
+    );
+    if (Number(countRes.rows[0]?.cnt || 0) >= 10) {
+      return res.status(400).json({ error: 'Webhook limit reached (max 10 per account).' });
+    }
+
+    const signingSecret = `whsec_${crypto.randomBytes(24).toString('hex')}`;
+    const secretHash = hashSecret(signingSecret);
+    const secretPrefix = signingSecret.slice(0, 12) + '...';
+
+    const insertRes = await activePool.query(
+      `INSERT INTO api_webhooks (customer_id, customer_email, url, events, signing_secret_hash, signing_secret_prefix, status)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, 'ACTIVE')
+       RETURNING id, url, events, signing_secret_prefix, status, created_at`,
+      [dev.customerId ?? null, dev.email, urlCheck.normalized, JSON.stringify(cleanEvents), secretHash, secretPrefix]
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: 'Webhook saved. Copy the signing secret now; it will not be displayed again.',
+      webhook: insertRes.rows[0],
+      signingSecret
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to register webhook' });
+  }
+});
+
+// DELETE /api/v1/developer/webhooks/:id — Delete a webhook
+router.delete('/developer/webhooks/:id', requireDeveloperAccess, async (req: Request, res: Response) => {
+  try {
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const whId = Number(req.params.id);
+    if (!Number.isInteger(whId) || whId <= 0) return res.status(400).json({ error: 'Invalid webhook ID.' });
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: 'Database unavailable.' });
+
+    const delRes = await activePool.query(
+      dev.isAdmin
+        ? `DELETE FROM api_webhooks WHERE id = $1 RETURNING id`
+        : `DELETE FROM api_webhooks WHERE id = $1 AND LOWER(customer_email) = $2 RETURNING id`,
+      dev.isAdmin ? [whId] : [whId, dev.email]
+    );
+    if (!delRes.rows.length) return res.status(404).json({ error: 'Webhook not found.' });
+    return res.json({ success: true, deletedId: whId });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to delete webhook' });
+  }
+});
+
+// POST /api/v1/developer/webhooks/:id/test — Send a real signed HTTPS test event (SSRF-protected)
+router.post('/developer/webhooks/:id/test', requireDeveloperAccess, async (req: Request, res: Response) => {
+  try {
+    const dev = (req as any).devIdentity as DeveloperIdentity;
+    const whId = Number(req.params.id);
+    if (!Number.isInteger(whId) || whId <= 0) return res.status(400).json({ error: 'Invalid webhook ID.' });
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: 'Database unavailable.' });
+
+    const whRes = await activePool.query(
+      `SELECT id, customer_email, url, signing_secret_hash FROM api_webhooks WHERE id = $1 LIMIT 1`,
+      [whId]
+    );
+    const wh = whRes.rows[0];
+    if (!wh) return res.status(404).json({ error: 'Webhook not found.' });
+    if (!dev.isAdmin && String(wh.customer_email).toLowerCase() !== dev.email) {
+      return res.status(403).json({ error: 'Forbidden.' });
+    }
+
+    const urlCheck = await validateWebhookUrl(wh.url);
+    if (!urlCheck.ok || !urlCheck.normalized) {
+      return res.status(400).json({ error: urlCheck.error || 'Webhook destination blocked for security.' });
+    }
+
+    const payload = JSON.stringify({
+      event: 'webhook.test',
+      deliveryId: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      source: 'madecc-engineering-api-v1',
+      data: { message: 'Signed test event from MADECC Developer API.' }
+    });
+    const timestampHeader = Math.floor(Date.now() / 1000).toString();
+    const signature = crypto
+      .createHmac('sha256', String(wh.signing_secret_hash))
+      .update(`${timestampHeader}.${payload}`)
+      .digest('hex');
+
+    const start = Date.now();
+    let statusCode: number | null = null;
+    let success = false;
+    let errorMessage: string | null = null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(urlCheck.normalized, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'MADECC-Webhook/1.0',
+          'X-MADECC-Event': 'webhook.test',
+          'X-MADECC-Timestamp': timestampHeader,
+          'X-MADECC-Signature': `sha256=${signature}`,
+        },
+        body: payload
+      });
+      statusCode = response.status;
+      success = response.ok;
+      if (!response.ok) errorMessage = `HTTP ${response.status}`;
+    } catch (err: any) {
+      errorMessage = err?.name === 'AbortError' ? 'Request timed out after 5 seconds' : (err?.message || 'Delivery failed');
+    } finally {
+      clearTimeout(timer);
+    }
+    const responseMs = Date.now() - start;
+
+    await activePool.query(
+      `INSERT INTO api_webhook_deliveries (webhook_id, event_type, status_code, response_ms, success, error_message)
+       VALUES ($1, 'webhook.test', $2, $3, $4, $5)`,
+      [whId, statusCode, responseMs, success, errorMessage]
+    );
+    await activePool.query(
+      `UPDATE api_webhooks SET last_status_code = $1, last_delivery_at = NOW(), updated_at = NOW() WHERE id = $2`,
+      [statusCode, whId]
+    );
+
+    return res.json({
+      success,
+      statusCode,
+      responseMs,
+      errorMessage
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Webhook test delivery failed' });
   }
 });
 
@@ -705,12 +1237,17 @@ router.post('/boq/calculate', authenticateApiKey, async (req: Request, res: Resp
   try {
     const {
       projectType = 'Residential Villa (R+1)',
-      builtUpArea = 250, // m²
-      numberOfFloors = 2,
-      finishesLevel = 'STANDARD', // 'ECONOMY', 'STANDARD', 'LUXURY', 'HIGH_TECH'
+      finishesLevel = 'STANDARD',
       location = 'Yaoundé',
       currency = 'XAF'
-    } = req.body;
+    } = req.body || {};
+
+    const areaCheck = parseFinitePositive(req.body?.builtUpArea ?? 250, 'builtUpArea', 10, 500000);
+    if (!areaCheck.ok) return res.status(400).json({ error: areaCheck.error });
+    const floorsCheck = parseFinitePositive(req.body?.numberOfFloors ?? 2, 'numberOfFloors', 1, 100);
+    if (!floorsCheck.ok) return res.status(400).json({ error: floorsCheck.error });
+    const builtUpArea = areaCheck.value;
+    const numberOfFloors = Math.round(floorsCheck.value);
 
     // Standard Central African parametric cost rates per m²
     const baseRates: Record<string, number> = {
@@ -720,7 +1257,7 @@ router.post('/boq/calculate', authenticateApiKey, async (req: Request, res: Resp
       HIGH_TECH: 650000
     };
 
-    const multiplier = baseRates[finishesLevel] || 265000;
+    const multiplier = baseRates[String(finishesLevel).toUpperCase()] || 265000;
     const baseTotal = builtUpArea * multiplier;
 
     // Structural trade distribution
@@ -825,12 +1362,15 @@ router.post('/boq/calculate', authenticateApiKey, async (req: Request, res: Resp
 router.post('/concrete/calculate-mix', authenticateApiKey, async (req: Request, res: Response) => {
   try {
     const {
-      concreteGrade = 'C25/30', // 'C20/25', 'C25/30', 'C30/37', 'C35/45'
-      volumeM3 = 10,
-      exposureClass = 'XC2', // 'X0', 'XC1', 'XC2', 'XC3', 'XC4', 'XS1', 'XD1'
+      concreteGrade = 'C25/30',
+      exposureClass = 'XC2',
       cementType = 'CEM II/B-P 42.5R',
       slumpClass = 'S3 (100-150mm)'
-    } = req.body;
+    } = req.body || {};
+
+    const volCheck = parseFinitePositive(req.body?.volumeM3 ?? 10, 'volumeM3', 0.1, 100000);
+    if (!volCheck.ok) return res.status(400).json({ error: volCheck.error });
+    const volumeM3 = volCheck.value;
 
     const gradeParams: Record<string, { fck: number; fckCube: number; cementKgPerM3: number; waterCementRatio: number; sandKg: number; gravelKg: number }> = {
       'C20/25': { fck: 20, fckCube: 25, cementKgPerM3: 320, waterCementRatio: 0.58, sandKg: 680, gravelKg: 1180 },
@@ -886,17 +1426,27 @@ router.post('/concrete/calculate-mix', authenticateApiKey, async (req: Request, 
 // POST /api/v1/reinforcement/calculate — Rebar Detailing & Tonnage
 router.post('/reinforcement/calculate', authenticateApiKey, async (req: Request, res: Response) => {
   try {
-    const {
-      elementType = 'BEAM', // 'BEAM', 'COLUMN', 'SLAB', 'FOOTING'
-      spanOrHeightMeters = 6.0,
-      widthMm = 200,
-      depthMm = 450,
-      mainBarDiameterMm = 16,
-      mainBarCount = 4,
-      stirrupDiameterMm = 8,
-      stirrupSpacingMm = 150,
-      quantityOfElements = 8
-    } = req.body;
+    const elementType = String(req.body?.elementType || 'BEAM').toUpperCase();
+    const spanCheck = parseFinitePositive(req.body?.spanOrHeightMeters ?? 6.0, 'spanOrHeightMeters', 0.2, 100);
+    const widthCheck = parseFinitePositive(req.body?.widthMm ?? 200, 'widthMm', 50, 5000);
+    const depthCheck = parseFinitePositive(req.body?.depthMm ?? 450, 'depthMm', 50, 5000);
+    const mainDiaCheck = parseFinitePositive(req.body?.mainBarDiameterMm ?? 16, 'mainBarDiameterMm', 6, 40);
+    const mainCountCheck = parseFinitePositive(req.body?.mainBarCount ?? 4, 'mainBarCount', 1, 100);
+    const stirrupDiaCheck = parseFinitePositive(req.body?.stirrupDiameterMm ?? 8, 'stirrupDiameterMm', 6, 20);
+    const stirrupSpacingCheck = parseFinitePositive(req.body?.stirrupSpacingMm ?? 150, 'stirrupSpacingMm', 40, 500);
+    const qtyCheck = parseFinitePositive(req.body?.quantityOfElements ?? 8, 'quantityOfElements', 1, 10000);
+
+    for (const c of [spanCheck, widthCheck, depthCheck, mainDiaCheck, mainCountCheck, stirrupDiaCheck, stirrupSpacingCheck, qtyCheck]) {
+      if (!c.ok) return res.status(400).json({ error: c.error });
+    }
+    const spanOrHeightMeters = spanCheck.value;
+    const widthMm = widthCheck.value;
+    const depthMm = depthCheck.value;
+    const mainBarDiameterMm = mainDiaCheck.value;
+    const mainBarCount = Math.round(mainCountCheck.value);
+    const stirrupDiameterMm = stirrupDiaCheck.value;
+    const stirrupSpacingMm = stirrupSpacingCheck.value;
+    const quantityOfElements = Math.round(qtyCheck.value);
 
     // Unit mass per meter of steel: kg/m = d² / 162
     const getUnitWeightKgM = (dia: number) => (dia * dia) / 162;
@@ -990,25 +1540,17 @@ async function handleMaterialsIndex(req: Request, res: Response) {
           })
       : [];
 
-    const fallbackIndex = [
-      { item: 'Portland Composite Cement (CPJ-35 50kg)', brand: 'CIMENCAM / DANGOTE / MIRA', unit: 'Bag (50kg)', price: 4750, trend30d: '+1.2%' },
-      { item: 'High-Strength Cement (CPJ-42.5R 50kg)', brand: 'CIMENCAM ROBUS', unit: 'Bag (50kg)', price: 5200, trend30d: '0.0%' },
-      { item: 'High-Yield Deformed Rebar HA12 (FeE500)', origin: 'PROMETAL / ALUCAM', unit: 'Ton (1,000kg)', price: 885000, trend30d: '+2.8%' },
-      { item: 'High-Yield Deformed Rebar HA10 (FeE500)', origin: 'PROMETAL', unit: 'Ton (1,000kg)', price: 890000, trend30d: '+2.5%' },
-      { item: 'Washed River Sand (Fine to Medium)', origin: 'Sanaga River Basin', unit: 'Truck (20 Ton / 14m³)', price: 165000, trend30d: '-1.5%' },
-      { item: 'Crushed Basalt Gravel (15/25 Aggregates)', origin: 'Yaoundé Quarries', unit: 'Truck (20 Ton / 14m³)', price: 210000, trend30d: '+0.5%' },
-      { item: 'Hollow Concrete Blocks 15x20x40cm', type: 'Vibrated Machine-Molded', unit: 'Piece', price: 380, trend30d: '0.0%' },
-      { item: 'Hollow Concrete Blocks 20x20x40cm', type: 'Vibrated Machine-Molded', unit: 'Piece', price: 450, trend30d: '0.0%' },
-      { item: 'Structural Sawn Timber (Ayous / Sapelli 5x15x400cm)', grade: 'Category 1 Construction Timber', unit: 'Piece', price: 4200, trend30d: '+1.0%' },
-      { item: 'Corrugated Aluzinc Prepainted Roofing (0.50mm)', brand: 'ALUBASSA', unit: 'Sheet (6m)', price: 17500, trend30d: '0.0%' }
-    ];
-
     return res.json({
       success: true,
       effectiveDate: new Date().toISOString().split('T')[0],
       marketRegion: region,
       currency: 'XAF',
-      materialsIndex: baseIndex.length > 0 ? baseIndex : fallbackIndex
+      dataSource: 'neon_cost_library',
+      itemCount: baseIndex.length,
+      materialsIndex: baseIndex,
+      note: baseIndex.length === 0
+        ? 'No material cost library items have been entered in Neon PostgreSQL yet. Add entries in the Cost Library admin section to populate live prices.'
+        : undefined
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Materials index failed' });
@@ -1021,8 +1563,12 @@ router.post('/costs/materials', authenticateApiKey, handleMaterialsIndex);
 // POST /api/v1/budget/calculate — Parametric Building Budget Estimation (Authenticated Paid Key)
 router.post('/budget/calculate', authenticateApiKey, async (req: Request, res: Response) => {
   try {
-    const areaM2 = Math.max(20, Number(req.body?.areaM2 || req.body?.builtUpArea || 220));
-    const floors = Math.max(1, Number(req.body?.floors || req.body?.numberOfFloors || 1));
+    const areaCheck = parseFinitePositive(req.body?.areaM2 ?? req.body?.builtUpArea ?? 220, 'areaM2', 10, 500000);
+    if (!areaCheck.ok) return res.status(400).json({ error: areaCheck.error });
+    const floorsCheck = parseFinitePositive(req.body?.floors ?? req.body?.numberOfFloors ?? 1, 'floors', 1, 100);
+    if (!floorsCheck.ok) return res.status(400).json({ error: floorsCheck.error });
+    const areaM2 = areaCheck.value;
+    const floors = Math.round(floorsCheck.value);
     const standard = String(req.body?.finishesLevel || 'STANDARD').toUpperCase();
     const city = String(req.body?.location || 'Yaoundé');
     const rateMap: Record<string, number> = {
@@ -1054,29 +1600,178 @@ router.post('/budget/calculate', authenticateApiKey, async (req: Request, res: R
   }
 });
 
-// GET /api/v1/sdk/openapi.json — Paid-Only OpenAPI 3.0.3 Specification Download
-router.get('/sdk/openapi.json', authenticateApiKey, async (req: Request, res: Response) => {
+// GET /api/v1/sdk/openapi.json — Paid-Only Complete OpenAPI 3.0.3 Specification
+router.get('/sdk/openapi.json', authenticateApiKey, async (_req: Request, res: Response) => {
   const spec = {
     openapi: '3.0.3',
     info: {
       title: 'MADECC Civil Engineering & BOQ REST API',
       version: '1.0.0',
-      description: 'Licensed commercial API specification for authenticated paid subscribers.'
+      description: 'Commercial REST API for BOQ estimation, building budgets, EN 1992 concrete/rebar calculations, geotechnical bearing checks, and Neon material cost index.'
     },
-    servers: [{ url: 'https://madeccgroup.online/api/v1' }],
+    servers: [{ url: 'https://madeccgroup.online/api/v1', description: 'Production API Server' }],
     security: [{ ApiKeyAuth: [] }],
     components: {
       securitySchemes: {
-        ApiKeyAuth: { type: 'apiKey', in: 'header', name: 'X-API-Key' }
+        ApiKeyAuth: { type: 'apiKey', in: 'header', name: 'X-API-Key' },
+        BearerAuth: { type: 'http', scheme: 'bearer' }
+      },
+      schemas: {
+        ErrorResponse: {
+          type: 'object',
+          properties: { error: { type: 'string' } }
+        }
       }
     },
     paths: {
-      '/boq/calculate': { post: { summary: 'Compute itemized Bill of Quantities (XAF)' } },
-      '/budget/calculate': { post: { summary: 'Parametric building turnkey budget estimator' } },
-      '/concrete/calculate-mix': { post: { summary: 'EN 1992 Concrete mix design & batching' } },
-      '/reinforcement/calculate': { post: { summary: 'EN 1992 / BS 8666 Steel reinforcement tonnage' } },
-      '/costs/materials': { get: { summary: 'Regional Cameroon materials price index' }, post: { summary: 'Regional Cameroon materials price index' } },
-      '/eurocode/bearing-capacity': { post: { summary: 'EN 1997 Geotechnical footing bearing capacity' } }
+      '/health': {
+        get: {
+          summary: 'API & Neon PostgreSQL health status',
+          security: [],
+          responses: { '200': { description: 'Database connected and API healthy' }, '503': { description: 'Database unavailable' } }
+        }
+      },
+      '/boq/calculate': {
+        post: {
+          summary: 'Compute itemized Bill of Quantities (XAF)',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    projectType: { type: 'string', example: 'Residential Villa (R+1)' },
+                    builtUpArea: { type: 'number', minimum: 10, maximum: 500000, example: 250 },
+                    numberOfFloors: { type: 'integer', minimum: 1, maximum: 100, example: 2 },
+                    finishesLevel: { type: 'string', enum: ['ECONOMY', 'STANDARD', 'LUXURY', 'HIGH_TECH'] },
+                    location: { type: 'string', example: 'Yaoundé' },
+                    currency: { type: 'string', example: 'XAF' }
+                  }
+                }
+              }
+            }
+          },
+          responses: { '200': { description: 'Calculated BOQ breakdown' }, '400': { description: 'Invalid input' }, '401': { description: 'Unauthorized' }, '402': { description: 'Payment required' } }
+        }
+      },
+      '/budget/calculate': {
+        post: {
+          summary: 'Parametric building turnkey budget estimator',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    areaM2: { type: 'number', minimum: 10, example: 220 },
+                    floors: { type: 'integer', minimum: 1, example: 2 },
+                    finishesLevel: { type: 'string', enum: ['ECONOMY', 'STANDARD', 'LUXURY', 'HIGH_TECH'] },
+                    location: { type: 'string', example: 'Douala' }
+                  }
+                }
+              }
+            }
+          },
+          responses: { '200': { description: 'Budget breakdown' }, '400': { description: 'Invalid input' }, '401': { description: 'Unauthorized' } }
+        }
+      },
+      '/concrete/calculate-mix': {
+        post: {
+          summary: 'EN 1992 Concrete mix design & batching',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    concreteGrade: { type: 'string', enum: ['C20/25', 'C25/30', 'C30/37', 'C35/45'] },
+                    volumeM3: { type: 'number', minimum: 0.1, example: 10 },
+                    exposureClass: { type: 'string', example: 'XC2' },
+                    cementType: { type: 'string', example: 'CEM II/B-P 42.5R' }
+                  }
+                }
+              }
+            }
+          },
+          responses: { '200': { description: 'Concrete mix & batch quantities' }, '400': { description: 'Invalid input' } }
+        }
+      },
+      '/reinforcement/calculate': {
+        post: {
+          summary: 'EN 1992 / BS 8666 Steel reinforcement tonnage',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    elementType: { type: 'string', enum: ['BEAM', 'COLUMN', 'SLAB', 'FOOTING'] },
+                    spanOrHeightMeters: { type: 'number', minimum: 0.2, example: 6 },
+                    widthMm: { type: 'number', minimum: 50, example: 200 },
+                    depthMm: { type: 'number', minimum: 50, example: 450 },
+                    mainBarDiameterMm: { type: 'number', minimum: 6, maximum: 40, example: 16 },
+                    mainBarCount: { type: 'integer', minimum: 1, example: 4 },
+                    stirrupDiameterMm: { type: 'number', minimum: 6, maximum: 20, example: 8 },
+                    stirrupSpacingMm: { type: 'number', minimum: 40, example: 150 },
+                    quantityOfElements: { type: 'integer', minimum: 1, example: 8 }
+                  }
+                }
+              }
+            }
+          },
+          responses: { '200': { description: 'Rebar schedule & tonnage' }, '400': { description: 'Invalid input' } }
+        }
+      },
+      '/costs/materials': {
+        get: {
+          summary: 'Regional Cameroon materials price index from Neon Cost Library',
+          parameters: [
+            { name: 'region', in: 'query', schema: { type: 'string', example: 'CENTRE_YAOUNDE' } },
+            { name: 'category', in: 'query', schema: { type: 'string' } }
+          ],
+          responses: { '200': { description: 'Material prices from Neon PostgreSQL' } }
+        },
+        post: {
+          summary: 'Query materials price index with JSON filter',
+          responses: { '200': { description: 'Material prices from Neon PostgreSQL' } }
+        }
+      },
+      '/eurocode/bearing-capacity': {
+        post: {
+          summary: 'EN 1997 Geotechnical footing bearing capacity',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    soilType: { type: 'string', enum: ['LOOSE_SAND', 'DENSE_SAND', 'FIRM_LATERITIC_CLAY', 'STIFF_CLAY'] },
+                    foundationDepthMeters: { type: 'number', minimum: 0.3, example: 1.5 },
+                    footingWidthMeters: { type: 'number', minimum: 0.3, example: 1.2 },
+                    footingLengthMeters: { type: 'number', minimum: 0.3, example: 1.2 }
+                  }
+                }
+              }
+            }
+          },
+          responses: { '200': { description: 'Allowable bearing capacity & axial load' }, '400': { description: 'Invalid input' } }
+        }
+      },
+      '/developer/usage': {
+        get: { summary: 'Live request logs, latency, and quota usage from Neon PostgreSQL', responses: { '200': { description: 'Usage summary' }, '401': { description: 'Unauthorized' } } }
+      },
+      '/developer/keys/{id}/rotate': {
+        post: { summary: 'Revoke existing key and issue a fresh SHA-256 secret', responses: { '201': { description: 'New key issued' }, '401': { description: 'Unauthorized' } } }
+      },
+      '/developer/webhooks': {
+        get: { summary: 'List registered HTTPS webhooks and delivery logs', responses: { '200': { description: 'Webhooks list' } } },
+        post: { summary: 'Register an HTTPS webhook signed with HMAC-SHA256', responses: { '201': { description: 'Webhook created' }, '400': { description: 'Blocked or invalid URL' } } }
+      }
     }
   };
   res.setHeader('Content-Disposition', 'attachment; filename="madecc-engineering-api-v1.openapi.json"');
@@ -1086,13 +1781,16 @@ router.get('/sdk/openapi.json', authenticateApiKey, async (req: Request, res: Re
 // POST /api/v1/eurocode/bearing-capacity — Soil Bearing Capacity
 router.post('/eurocode/bearing-capacity', authenticateApiKey, async (req: Request, res: Response) => {
   try {
-    const {
-      soilType = 'FIRM_LATERITIC_CLAY', // 'LOOSE_SAND', 'DENSE_SAND', 'FIRM_LATERITIC_CLAY', 'STIFF_CLAY'
-      foundationDepthMeters = 1.5,
-      footingWidthMeters = 1.2,
-      footingLengthMeters = 1.2,
-      groundWaterLevelMeters = 4.0
-    } = req.body;
+    const soilType = String(req.body?.soilType || 'FIRM_LATERITIC_CLAY').toUpperCase();
+    const depthCheck = parseFinitePositive(req.body?.foundationDepthMeters ?? 1.5, 'foundationDepthMeters', 0.3, 50);
+    const widthCheck = parseFinitePositive(req.body?.footingWidthMeters ?? 1.2, 'footingWidthMeters', 0.3, 50);
+    const lengthCheck = parseFinitePositive(req.body?.footingLengthMeters ?? 1.2, 'footingLengthMeters', 0.3, 50);
+    for (const c of [depthCheck, widthCheck, lengthCheck]) {
+      if (!c.ok) return res.status(400).json({ error: c.error });
+    }
+    const foundationDepthMeters = depthCheck.value;
+    const footingWidthMeters = widthCheck.value;
+    const footingLengthMeters = lengthCheck.value;
 
     const soilParameters: Record<string, { cohesionKpa: number; frictionAngleDeg: number; unitWeightKnM3: number; name: string }> = {
       LOOSE_SAND: { cohesionKpa: 0, frictionAngleDeg: 28, unitWeightKnM3: 17.5, name: 'Loose Alluvial Sand' },

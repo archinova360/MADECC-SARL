@@ -411,7 +411,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/plans/:id/publish', async (req: Request, res: Response) => {
+  app.post('/api/saas/plans/:id/publish', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid plan ID' });
     let client;
@@ -442,7 +442,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/plans/:id/republish', async (req: Request, res: Response) => {
+  app.post('/api/saas/plans/:id/republish', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid plan ID' });
     let client;
@@ -480,7 +480,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/plans/:id/unpublish', async (req: Request, res: Response) => {
+  app.post('/api/saas/plans/:id/unpublish', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid plan ID' });
     let client;
@@ -511,7 +511,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/plans/:id/duplicate', async (req: Request, res: Response) => {
+  app.post('/api/saas/plans/:id/duplicate', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid plan ID' });
     let client;
@@ -550,7 +550,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/saas/plans/:id/versions', async (req: Request, res: Response) => {
+  app.get('/api/saas/plans/:id/versions', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid plan ID' });
     let client;
@@ -568,7 +568,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/plans/:id/versions/:versionId/restore', async (req: Request, res: Response) => {
+  app.post('/api/saas/plans/:id/versions/:versionId/restore', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     const versionId = parseInt(req.params.versionId, 10);
     if (isNaN(id) || isNaN(versionId)) return res.status(400).json({ error: 'Invalid IDs' });
@@ -650,31 +650,99 @@ export function setupSaasRoutes(app: express.Express) {
   // 2. TENANTS & WORKSPACES LIFECYCLE
   //    (CREATE, UPLOAD, SAVE, PUBLISH, REPUBLISH, UNPUBLISH, VERSIONING, DUPLICATE, SHARE, EXPORT)
   // =========================================================================
-  app.get('/api/saas/tenants', async (req: Request, res: Response) => {
-    const publishedOnly = req.query.publishedOnly === 'true';
+  // Public non-PII summary for marketing pages (real Neon DB counts only)
+  app.get('/api/saas/public-summary', async (_req: Request, res: Response) => {
     let client;
     try {
       client = await getDbClient();
-      const whereClause = publishedOnly
-        ? `WHERE t.status = 'ACTIVE' AND COALESCE(t.publish_status, 'PUBLISHED') = 'PUBLISHED'`
-        : '';
-      const result = await client.query(`
-        SELECT
-          t.*,
-          (SELECT COUNT(*)::int FROM saas_workspace_versions v WHERE v.tenant_id = t.id) as versions_count,
-          (SELECT COUNT(*)::int FROM tenant_memberships m WHERE m.tenant_id = t.id) as members_count,
-          (SELECT s.status FROM subscriptions s WHERE s.tenant_id = t.id ORDER BY s.id DESC LIMIT 1) as latest_subscription_status
-        FROM tenants t
-        ${whereClause}
-        ORDER BY t.is_flagship DESC, t.id ASC
-      `);
-      return res.json(result.rows.map(formatTenantRow));
+      const [plansRes, tenantsRes] = await Promise.all([
+        client.query(`SELECT COUNT(*)::int AS cnt FROM plans WHERE COALESCE(publish_status, 'PUBLISHED') = 'PUBLISHED' AND COALESCE(status, 'ACTIVE') = 'ACTIVE'`),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM tenants WHERE status = 'ACTIVE' AND COALESCE(publish_status, 'PUBLISHED') = 'PUBLISHED'`)
+      ]);
+      return res.json({
+        publishedPlansCount: Number(plansRes.rows[0]?.cnt || 0),
+        publishedWorkspacesCount: Number(tenantsRes.rows[0]?.cnt || 0),
+        currency: 'XAF',
+        database: 'connected',
+        updatedAt: new Date().toISOString()
+      });
     } catch (err: any) {
-      console.error('[GET_SAAS_TENANTS_ERROR]', err);
-      return res.status(500).json({ error: err.message });
+      return res.status(503).json({
+        publishedPlansCount: 0,
+        publishedWorkspacesCount: 0,
+        currency: 'XAF',
+        database: 'unavailable',
+        error: 'Database temporarily unavailable'
+      });
     } finally {
       if (client) client.release();
     }
+  });
+
+  app.get('/api/saas/tenants', async (req: Request, res: Response) => {
+    const publishedOnly = req.query.publishedOnly === 'true';
+    const runQuery = async () => {
+      let client;
+      try {
+        client = await getDbClient();
+        const whereClause = publishedOnly
+          ? `WHERE t.status = 'ACTIVE' AND COALESCE(t.publish_status, 'PUBLISHED') = 'PUBLISHED'`
+          : '';
+        const result = await client.query(`
+          SELECT
+            t.*,
+            (SELECT COUNT(*)::int FROM saas_workspace_versions v WHERE v.tenant_id = t.id) as versions_count,
+            (SELECT COUNT(*)::int FROM tenant_memberships m WHERE m.tenant_id = t.id) as members_count,
+            (SELECT s.status FROM subscriptions s WHERE s.tenant_id = t.id ORDER BY s.id DESC LIMIT 1) as latest_subscription_status
+          FROM tenants t
+          ${whereClause}
+          ORDER BY t.is_flagship DESC, t.id ASC
+        `);
+        if (publishedOnly) {
+          // Strip private contact PII from public directory listing
+          return res.json(result.rows.map((row: any) => {
+            const formatted = formatTenantRow(row);
+            const rawSettings = formatted.settings || {};
+            return {
+              id: formatted.id,
+              name: formatted.name,
+              slug: formatted.slug,
+              legalName: formatted.legalName,
+              logoUrl: formatted.logoUrl,
+              brandCoverUrl: formatted.brandCoverUrl,
+              primaryDomain: formatted.primaryDomain,
+              customDomain: formatted.customDomain,
+              status: formatted.status,
+              publishStatus: formatted.publishStatus,
+              planCode: formatted.planCode,
+              country: formatted.country,
+              isFlagship: formatted.isFlagship,
+              settings: {
+                primaryColor: rawSettings.primaryColor,
+                secondaryColor: rawSettings.secondaryColor,
+                accentColor: rawSettings.accentColor,
+                fontFamily: rawSettings.fontFamily,
+                tagline: rawSettings.tagline,
+                websiteTemplate: rawSettings.websiteTemplate,
+                currency: rawSettings.currency,
+              }
+            };
+          }));
+        }
+        return res.json(result.rows.map(formatTenantRow));
+      } catch (err: any) {
+        console.error('[GET_SAAS_TENANTS_ERROR]', err);
+        return res.status(500).json({ error: err.message });
+      } finally {
+        if (client) client.release();
+      }
+    };
+    if (publishedOnly) {
+      return runQuery();
+    }
+    return requireSuperAdminUser(req, res, () => {
+      void runQuery();
+    });
   });
 
   app.get('/api/saas/tenants/:id', requireTenantAccess('id'), async (req: Request, res: Response) => {
@@ -740,8 +808,16 @@ export function setupSaasRoutes(app: express.Express) {
         ...(settings || {})
       };
 
-      const resolvedStatus = status || 'ACTIVE';
-      const resolvedPublishStatus = publishStatus || (resolvedStatus === 'ACTIVE' ? 'PUBLISHED' : 'DRAFT');
+      // Check if caller is an authenticated Super Admin; public signups start as PENDING_PAYMENT / DRAFT
+      const isAdminCaller = Boolean(
+        (req as any).dbUser?.role === 'admin' &&
+        String((req as any).dbUser?.adminRole || '').toUpperCase() === 'SUPER_ADMIN'
+      );
+      const resolvedStatus = isAdminCaller ? (status || 'ACTIVE') : 'PENDING_PAYMENT';
+      const resolvedPublishStatus = isAdminCaller
+        ? (publishStatus || (resolvedStatus === 'ACTIVE' ? 'PUBLISHED' : 'DRAFT'))
+        : 'DRAFT';
+      const resolvedPlanCredits = isAdminCaller ? planCredits : 0;
 
       const inserted = await client.query(
         `INSERT INTO tenants (
@@ -770,7 +846,7 @@ export function setupSaasRoutes(app: express.Express) {
           address || null,
           country || 'Cameroon',
           JSON.stringify(mergedSettings),
-          planCredits
+          resolvedPlanCredits
         ]
       );
 
@@ -859,7 +935,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/saas/tenants/:id', async (req: Request, res: Response) => {
+  app.put('/api/saas/tenants/:id', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
 
@@ -908,16 +984,16 @@ export function setupSaasRoutes(app: express.Express) {
           faviconUrl ?? null,
           brandCoverUrl ?? null,
           customDomain ?? null,
-          status ?? null,
+          ((req as any).dbUser?.role === 'admin') ? (status ?? null) : null,
           publishStatus ?? null,
-          planCode ?? null,
+          ((req as any).dbUser?.role === 'admin') ? (planCode ?? null) : null,
           currency ?? null,
           phone ?? null,
           email ?? null,
           address ?? null,
           country ?? null,
           JSON.stringify(nextSettings || {}),
-          aiCreditsBalance !== undefined ? Number(aiCreditsBalance) : null,
+          (((req as any).dbUser?.role === 'admin') && aiCreditsBalance !== undefined) ? Number(aiCreditsBalance) : null,
           id
         ]
       );
@@ -965,7 +1041,7 @@ export function setupSaasRoutes(app: express.Express) {
   });
 
   // Publish Tenant Workspace
-  app.post('/api/saas/tenants/:id/publish', async (req: Request, res: Response) => {
+  app.post('/api/saas/tenants/:id/publish', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     const { changelog, notifyTenant, actorEmail } = req.body || {};
@@ -1040,7 +1116,7 @@ export function setupSaasRoutes(app: express.Express) {
   });
 
   // Republish Tenant Workspace (increments published_version & snapshots live release)
-  app.post('/api/saas/tenants/:id/republish', async (req: Request, res: Response) => {
+  app.post('/api/saas/tenants/:id/republish', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     const { changelog, notifyTenant, actorEmail } = req.body || {};
@@ -1123,7 +1199,7 @@ export function setupSaasRoutes(app: express.Express) {
   });
 
   // Unpublish Tenant Workspace (takes public storefront offline without deleting tenant data)
-  app.post('/api/saas/tenants/:id/unpublish', async (req: Request, res: Response) => {
+  app.post('/api/saas/tenants/:id/unpublish', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     const { actorEmail, reason } = req.body || {};
@@ -1161,7 +1237,7 @@ export function setupSaasRoutes(app: express.Express) {
   });
 
   // Duplicate Tenant Workspace
-  app.post('/api/saas/tenants/:id/duplicate', async (req: Request, res: Response) => {
+  app.post('/api/saas/tenants/:id/duplicate', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     const { newName, actorEmail } = req.body || {};
@@ -1240,7 +1316,7 @@ export function setupSaasRoutes(app: express.Express) {
   });
 
   // Versioning History & Manual Snapshot & Rollback/Restore
-  app.get('/api/saas/tenants/:id/versions', async (req: Request, res: Response) => {
+  app.get('/api/saas/tenants/:id/versions', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     let client;
@@ -1274,7 +1350,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/tenants/:id/versions', async (req: Request, res: Response) => {
+  app.post('/api/saas/tenants/:id/versions', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     const { changelog, versionLabel, actorEmail } = req.body || {};
@@ -1330,7 +1406,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/tenants/:id/versions/:versionId/restore', async (req: Request, res: Response) => {
+  app.post('/api/saas/tenants/:id/versions/:versionId/restore', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     const versionId = parseInt(req.params.versionId, 10);
     if (isNaN(id) || isNaN(versionId)) return res.status(400).json({ error: 'Invalid IDs' });
@@ -1423,7 +1499,7 @@ export function setupSaasRoutes(app: express.Express) {
   });
 
   // Share Tenant Portal / Credentials via SMTP (kreboya603@gmail.com)
-  app.post('/api/saas/tenants/:id/share', async (req: Request, res: Response) => {
+  app.post('/api/saas/tenants/:id/share', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     const { recipientEmail, message, actorEmail } = req.body || {};
@@ -1488,7 +1564,7 @@ export function setupSaasRoutes(app: express.Express) {
   });
 
   // Export Complete Tenant Bundle (JSON Download)
-  app.get('/api/saas/tenants/:id/export', async (req: Request, res: Response) => {
+  app.get('/api/saas/tenants/:id/export', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     let client;
@@ -1617,7 +1693,7 @@ export function setupSaasRoutes(app: express.Express) {
   // =========================================================================
   // 3. SUBSCRIPTION PAYMENTS & REAL DIRECT CONFIRMATION FLOW + SMTP
   // =========================================================================
-  app.get('/api/saas/subscriptions', async (req: Request, res: Response) => {
+  app.get('/api/saas/subscriptions', requireSuperAdminUser, async (req: Request, res: Response) => {
     const tenantId = req.query.tenantId ? Number(req.query.tenantId) : null;
     let client;
     try {
@@ -2011,7 +2087,7 @@ export function setupSaasRoutes(app: express.Express) {
   // =========================================================================
   // 5. USAGE METERING, AUDIT LOGS, PLATFORM SHARE & REAL NEON ANALYTICS
   // =========================================================================
-  app.get('/api/saas/usage-events', async (req: Request, res: Response) => {
+  app.get('/api/saas/usage-events', requireSuperAdminUser, async (req: Request, res: Response) => {
     const tenantId = req.query.tenantId ? Number(req.query.tenantId) : null;
     let client;
     try {
@@ -2140,7 +2216,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/saas/analytics', async (_req: Request, res: Response) => {
+  app.get('/api/saas/analytics', requireSuperAdminUser, async (_req: Request, res: Response) => {
     let client;
     try {
       client = await getDbClient();

@@ -7,27 +7,27 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api"
+      "destination": "/api/index.cjs?__path=/api/$1"
     },
     {
       "source": "/uploads/(.*)",
-      "destination": "/api"
+      "destination": "/api/index.cjs?__path=/uploads/$1"
     },
     {
       "source": "/sitemap.xml",
-      "destination": "/api?__path=/sitemap.xml"
+      "destination": "/api/index.cjs?__path=/sitemap.xml"
     },
     {
       "source": "/robots.txt",
-      "destination": "/api?__path=/robots.txt"
+      "destination": "/api/index.cjs?__path=/robots.txt"
     },
     {
       "source": "/llms.txt",
-      "destination": "/api?__path=/llms.txt"
+      "destination": "/api/index.cjs?__path=/llms.txt"
     },
     {
       "source": "/ads.txt",
-      "destination": "/api?__path=/ads.txt"
+      "destination": "/api/index.cjs?__path=/ads.txt"
     },
     {
       "source": "/((?!api(?:/|$)|uploads(?:/|$)|assets/|images/|videos/|screenshots/|\\.well-known/|sitemap\\.xml|robots\\.txt|llms\\.txt|ads\\.txt|ai-catalog\\.json|manifest\\.json|manifest\\.webmanifest|sw\\.js|sw-extra\\.js|workbox-[^/]+\\.js|favicon|pwa-|apple-touch-icon|logo\\.|icon\\.svg|screenshot-|widget-template\\.json).*)",

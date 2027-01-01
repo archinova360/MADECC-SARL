@@ -15,6 +15,31 @@ const ALLOWED_DISCOVERY_PATHS = new Set([
   '/ai-catalog.json',
 ]);
 
+const REWRITE_ENTRY_PATHS = new Set([
+  '/api',
+  '/api/',
+  '/api/index',
+  '/api/index.cjs',
+  '/api/index.js',
+]);
+
+function isSafeRestoredPath(candidate: string): boolean {
+  if (!candidate || typeof candidate !== 'string') return false;
+  if (!candidate.startsWith('/') || candidate.startsWith('//') || candidate.includes('\\')) return false;
+  const pathOnly = candidate.split('?')[0];
+  if (pathOnly.includes('..') || pathOnly.includes('%2e') || pathOnly.includes('%2E')) return false;
+  if (ALLOWED_DISCOVERY_PATHS.has(pathOnly)) return true;
+  if (
+    pathOnly.startsWith('/api/') &&
+    pathOnly.length > 5 &&
+    !REWRITE_ENTRY_PATHS.has(pathOnly)
+  ) {
+    return true;
+  }
+  if (pathOnly.startsWith('/uploads/') && pathOnly.length > 9) return true;
+  return false;
+}
+
 let cachedApp: any;
 let appPromise: Promise<any> | null = null;
 
@@ -41,16 +66,19 @@ export default async function handler(req: IncomingMessage & { url?: string }, r
     try {
       const parsed = new URL(req.url, 'https://madeccgroup.online');
       const rewrittenPath = parsed.searchParams.get('__path');
-      if (rewrittenPath && ALLOWED_DISCOVERY_PATHS.has(rewrittenPath)) {
-        req.url = rewrittenPath;
-      } else if (parsed.pathname === '/api' || parsed.pathname === '/api/') {
+      if (rewrittenPath && isSafeRestoredPath(rewrittenPath)) {
+        const cleanPath = rewrittenPath.split('?')[0];
+        parsed.searchParams.delete('__path');
+        const remainingQuery = parsed.searchParams.toString();
+        req.url = cleanPath + (remainingQuery ? `?${remainingQuery}` : '');
+      } else if (REWRITE_ENTRY_PATHS.has(parsed.pathname)) {
         const hdr = req.headers || {};
         const candidate = [
           hdr['x-vercel-original-path'],
           hdr['x-forwarded-uri'],
           hdr['x-invoke-path'],
           hdr['x-original-url'],
-        ].find((v) => typeof v === 'string' && v.startsWith('/api/') && v.length > 5) as string | undefined;
+        ].find((v) => typeof v === 'string' && isSafeRestoredPath(v)) as string | undefined;
         if (candidate) {
           req.url = candidate;
         }

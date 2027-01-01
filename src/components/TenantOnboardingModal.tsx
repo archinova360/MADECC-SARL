@@ -6,6 +6,7 @@ import {
 import { Tenant, PlanCode, PaymentMethodCode, SaaSPlan, DirectPaymentConfig } from '../types.ts';
 import { SubscriptionService, DIRECT_PAYMENT_CONFIG, DEFAULT_PLANS } from '../services/subscriptionService.ts';
 import { TenantService, uploadSaasAssetFile } from '../services/tenantService.ts';
+import { extractApiError } from '../lib/formatApiError.ts';
 
 interface TenantOnboardingModalProps {
   isOpen: boolean;
@@ -28,6 +29,8 @@ export const TenantOnboardingModal: React.FC<TenantOnboardingModalProps> = ({
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('Douala');
+  const [accountPassword, setAccountPassword] = useState('');
+  const [websiteTemplate, setWebsiteTemplate] = useState('modern-corporate');
   const [logoUrl, setLogoUrl] = useState('');
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
@@ -109,41 +112,55 @@ export const TenantOnboardingModal: React.FC<TenantOnboardingModalProps> = ({
     setSubmitError(null);
 
     try {
-      // 1. Register real Tenant Workspace in Neon PostgreSQL (pending payment approval)
-      const createdTenant = await TenantService.registerTenant({
-        name: companyName.trim(),
-        slug: slug || `company-${Date.now()}`,
-        legalName: `${companyName.trim()} Construction SARL`,
-        logoUrl: logoUrl || '/logo.png',
-        planCode: selectedPlanCode,
-        currency: selectedPlan.currency || 'XAF',
-        phone: phone.trim(),
-        email: email.trim(),
-        address: `${city}, Cameroon`,
-        country: 'Cameroon',
-        status: 'PENDING_APPROVAL',
-        publishStatus: 'DRAFT',
-        sendWelcomeEmail: true
+      const regRes = await fetch('/api/saas/register', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessName: companyName.trim(),
+          slug: slug || `company-${Date.now()}`,
+          email: email.trim(),
+          password: accountPassword,
+          phone: phone.trim(),
+          city,
+          country: 'Cameroon',
+          planCode: selectedPlanCode,
+          billingCycle,
+          paymentMethod,
+          paymentReference: transactionRef.trim(),
+          senderPhone: senderPhone.trim() || phone.trim(),
+          proofUrl: proofUrl || '',
+          websiteTemplate,
+        }),
       });
+      const regData = await regRes.json().catch(() => ({}));
+      if (!regRes.ok) {
+        throw new Error(extractApiError(regData, 'Unable to complete registration.'));
+      }
+      if (regData.sessionToken) {
+        localStorage.setItem('madecc_enterprise_session', regData.sessionToken);
+      }
 
-      // 2. Submit real subscription payment proof + dispatch SMTP confirmation alerts via kreboya603@gmail.com
-      await SubscriptionService.submitPayment({
-        tenantId: createdTenant.id,
-        planCode: selectedPlanCode,
-        billingCycle,
-        amount: amountDue,
+      const createdTenant: Tenant = {
+        id: regData.tenant.id,
+        name: regData.tenant.name,
+        slug: regData.tenant.slug,
+        planCode: regData.tenant.planCode,
+        status: regData.tenant.status,
+        publishStatus: 'DRAFT',
+        primaryDomain: `/site/${regData.tenant.slug}`,
         currency: selectedPlan.currency || 'XAF',
-        paymentMethod,
-        paymentReference: transactionRef.trim(),
-        senderPhone: senderPhone.trim(),
-        proofUrl: proofUrl || undefined,
-        notes: `New tenant self-service onboarding (${city})`
-      });
+        email: email.trim(),
+        phone: phone.trim(),
+        logoUrl: logoUrl || '',
+        aiCreditsBalance: 0,
+      } as Tenant;
 
       setSubmittedTenant(createdTenant);
       setIsSubmitted(true);
+      onTenantCreated(createdTenant);
     } catch (err: any) {
-      setSubmitError(err?.message || 'Unable to provision workspace in database. Please verify connection and retry.');
+      setSubmitError(err?.message || 'Unable to provision workspace in database. Please verify details and retry.');
     } finally {
       setIsSubmitting(false);
     }
@@ -267,12 +284,13 @@ export const TenantOnboardingModal: React.FC<TenantOnboardingModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onTenantCreated(submittedTenant);
                     onClose();
+                    window.history.pushState({}, '', '/tenant-portal');
+                    window.dispatchEvent(new PopStateEvent('popstate'));
                   }}
                   className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-1.5"
                 >
-                  Open Workspace Preview <ArrowRight className="w-3.5 h-3.5" />
+                  Open Tenant Portal <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -363,6 +381,34 @@ export const TenantOnboardingModal: React.FC<TenantOnboardingModalProps> = ({
                         onChange={(e) => setPhone(e.target.value)}
                         className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
                       />
+                    </div>
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Portal Account Password *</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={10}
+                        placeholder="Min 10 chars, upper, lower, digit, symbol"
+                        value={accountPassword}
+                        onChange={(e) => setAccountPassword(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Public Website Template</label>
+                      <select
+                        value={websiteTemplate}
+                        onChange={(e) => setWebsiteTemplate(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                      >
+                        <option value="modern-corporate">Modern Corporate</option>
+                        <option value="minimal-editorial">Minimal Editorial</option>
+                        <option value="bold-industrial">Bold Industrial</option>
+                        <option value="clean-academy">Clean Academy</option>
+                      </select>
                     </div>
                   </div>
 

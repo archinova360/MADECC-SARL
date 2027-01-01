@@ -1,5 +1,6 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { User, Tenant, PlanCode } from './types.ts';
+import { formatErrorText } from './lib/formatApiError.ts';
 
 // Layout & Core Global Components (Critical path for instant paint)
 import Navbar from './components/Navbar.tsx';
@@ -75,6 +76,8 @@ const SuperAdmin = lazyRetry(() => import('./components/SuperAdmin.tsx').then(m 
 const EnterpriseLoginAndClaim = lazyRetry(() => import('./components/EnterpriseLoginAndClaim.tsx'));
 const RolePortalShell = lazyRetry(() => import('./components/RolePortalShell.tsx'));
 const EnterpriseControlCenter = lazyRetry(() => import('./components/EnterpriseControlCenter.tsx'));
+const TenantPortal = lazyRetry(() => import('./components/TenantPortal.tsx'));
+const TenantPublicSite = lazyRetry(() => import('./components/TenantPublicSite.tsx'));
 const PublicSaaSMarketing = lazyRetry(() => import('./components/PublicSaaSMarketing.tsx').then(m => ({ default: m.PublicSaaSMarketing })));
 const TenantBillingModal = lazyRetry(() => import('./components/TenantBillingModal.tsx').then(m => ({ default: m.TenantBillingModal })));
 const TenantThankYouModal = lazyRetry(() => import('./components/TenantThankYouModal.tsx').then(m => ({ default: m.TenantThankYouModal })));
@@ -248,7 +251,7 @@ function AppContent({
   } | null>(null);
 
   const showAppToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
-    setToastBanner({ message, type });
+    setToastBanner({ message: formatErrorText(message, type === 'error' ? 'An error occurred.' : ''), type });
   };
 
   useEffect(() => {
@@ -345,6 +348,27 @@ function AppContent({
           onNavigate={(tab) => setCurrentTab(tab)}
           onSignOut={() => setDbUser(null)}
         />
+      </Suspense>
+    );
+  }
+
+  if (currentTab === 'tenant-portal') {
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <TenantPortal onNavigate={(path) => {
+          const clean = path.replace(/^\/+|\/+$/g, '') || 'home';
+          window.history.pushState({}, '', path);
+          setCurrentTab(clean);
+        }} />
+      </Suspense>
+    );
+  }
+
+  if (currentTab.startsWith('site/')) {
+    const slug = currentTab.slice('site/'.length).replace(/\/+$/, '');
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <TenantPublicSite slug={slug} />
       </Suspense>
     );
   }
@@ -1014,6 +1038,9 @@ function getTabFromPath(pathname: string, searchStr: string): string {
   ) {
     return 'MADECC-GROUP-TERMINAL';
   }
+  const siteMatch = path.match(/^\/site\/([a-z0-9-]+)\/?$/i);
+  if (siteMatch) return `site/${siteMatch[1].toLowerCase()}`;
+  if (path === '/tenant-portal' || path.startsWith('/tenant-portal/')) return 'tenant-portal';
   const portalMatch = path.match(/^\/portal\/([a-z0-9-]+)\/?$/i);
   if (portalMatch) return `portal/${portalMatch[1].toLowerCase()}`;
   if (path === '/enterprise-control' || path.startsWith('/enterprise-control/')) return 'enterprise-control';

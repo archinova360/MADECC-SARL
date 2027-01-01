@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { getCsrfHeaders } from '../lib/csrf.ts';
 import { useLanguage } from '../lib/LanguageContext.tsx';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
+import { extractApiError } from '../lib/formatApiError.ts';
 import { 
   Mail, 
   Phone, 
@@ -91,7 +92,7 @@ export default function Contact() {
         setCaptcha('');
       } else {
         setStatus('error');
-        setResponseMsg(data.error || 'Failed to submit inquiry.');
+        setResponseMsg(extractApiError(data, 'Failed to submit inquiry.'));
       }
     } catch (err) {
       console.error(err);

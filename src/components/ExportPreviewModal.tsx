@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { formatErrorText } from '../lib/formatApiError.ts';
 import {
   FileText,
   FileDown,
@@ -152,9 +153,10 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
         }
         onClose();
       } else {
-        setValidationError(result.error || 'Failed to generate requested export file.');
+        const errText = formatErrorText(result.error, 'Failed to generate requested export file.');
+        setValidationError(errText);
         if (showToast) {
-          showToast(result.error || 'Export failed', 'error');
+          showToast(errText, 'error');
         }
       }
     } catch (err: any) {

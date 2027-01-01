@@ -1,5 +1,6 @@
 import { getAuthToken } from './firebase.ts';
 import { getCsrfHeaders } from './csrf.ts';
+import { formatErrorCode, formatErrorText } from './formatApiError.ts';
 
 export interface SafeApiErrorItem {
   code?: string;
@@ -15,6 +16,23 @@ export interface SafeApiResult<T = any> {
   data: T | null;
   errors: SafeApiErrorItem[];
   rawContentType: string;
+}
+
+function normalizeErrorItems(rawErrors: unknown, fallbackCode: string, fallbackMessage: string): SafeApiErrorItem[] {
+  if (!Array.isArray(rawErrors)) {
+    return [{ code: fallbackCode, message: fallbackMessage }];
+  }
+  return rawErrors.map((item) => {
+    if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      return {
+        code: typeof obj.code === 'string' && obj.code ? obj.code : fallbackCode,
+        field: typeof obj.field === 'string' ? obj.field : undefined,
+        message: formatErrorText(obj.message ?? obj.error ?? obj, fallbackMessage),
+      };
+    }
+    return { code: fallbackCode, message: formatErrorText(item, fallbackMessage) };
+  });
 }
 
 /**
@@ -48,17 +66,23 @@ export async function parseSafeJsonResponse<T = any>(res: Response): Promise<Saf
 
   if (res.ok && parsed !== null) {
     const logicalSuccess = parsed.success !== false;
+    const resolvedCode = logicalSuccess
+      ? formatErrorCode(parsed.code, 'OK')
+      : formatErrorCode(parsed.code ?? parsed.error, 'OPERATION_FAILED');
+    const resolvedMessage = logicalSuccess
+      ? formatErrorText(parsed.message, 'Success')
+      : formatErrorText(parsed.error ?? parsed.message, `Request failed (HTTP ${res.status})`);
     return {
       ok: logicalSuccess,
       status: res.status,
-      code: logicalSuccess ? (parsed.code || 'OK') : (parsed.code || parsed.error || 'OPERATION_FAILED'),
-      message: parsed.message || (logicalSuccess ? 'Success' : parsed.error || `Request failed (HTTP ${res.status})`),
+      code: resolvedCode,
+      message: resolvedMessage,
       data: parsed as T,
-      errors: Array.isArray(parsed.errors)
-        ? parsed.errors
-        : logicalSuccess
-          ? []
-          : [{ code: parsed.code || 'OPERATION_FAILED', message: parsed.error || parsed.message || 'Operation failed' }],
+      errors: logicalSuccess
+        ? Array.isArray(parsed.errors)
+          ? normalizeErrorItems(parsed.errors, resolvedCode, resolvedMessage)
+          : []
+        : normalizeErrorItems(parsed.errors, resolvedCode, resolvedMessage),
       rawContentType,
     };
   }
@@ -76,20 +100,22 @@ export async function parseSafeJsonResponse<T = any>(res: Response): Promise<Saf
   }
 
   if (parsed && typeof parsed === 'object') {
-    const errMsg =
-      (typeof parsed.message === 'string' && parsed.message) ||
-      (typeof parsed.error === 'string' && parsed.error) ||
-      `Server returned HTTP ${res.status}`;
+    const errMsg = formatErrorText(
+      parsed.error ?? parsed.message,
+      `Server returned HTTP ${res.status}`
+    );
+    const rawCodeCandidate = formatErrorCode(parsed.code, '');
     const errCode =
-      (typeof parsed.code === 'string' && parsed.code) ||
-      (typeof parsed.error === 'string' && /^[A-Z0-9_]+$/.test(parsed.error) ? parsed.error : `HTTP_${res.status}`);
+      rawCodeCandidate ||
+      formatErrorCode(parsed.error, '') ||
+      `HTTP_${res.status}`;
     return {
       ok: false,
       status: res.status,
       code: errCode,
       message: errMsg,
       data: parsed as T,
-      errors: Array.isArray(parsed.errors) ? parsed.errors : [{ code: errCode, message: errMsg }],
+      errors: normalizeErrorItems(parsed.errors, errCode, errMsg),
       rawContentType,
     };
   }

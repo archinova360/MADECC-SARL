@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { getAuthToken } from '../lib/firebase.ts';
+import { formatErrorText } from '../lib/formatApiError.ts';
 import { 
   FileText, 
   Search, 
@@ -627,7 +628,7 @@ export const AdminQuoteRequests: React.FC = () => {
               {selectedRequest.emailError && (
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs">
                   <strong className="block text-[11px] font-extrabold text-amber-800 uppercase mb-1">Last Logged Email Exception:</strong>
-                  <p className="font-mono text-[11px] text-amber-900/90 break-words">{selectedRequest.emailError}</p>
+                  <p className="font-mono text-[11px] text-amber-900/90 break-words">{formatErrorText(selectedRequest.emailError, '')}</p>
                 </div>
               )}
 

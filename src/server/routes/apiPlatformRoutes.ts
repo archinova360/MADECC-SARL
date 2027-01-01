@@ -20,6 +20,7 @@ import { sendNotificationEmail, sendEmail } from '../../lib/email.ts';
 import { getSiteSettings } from '../../db/ensureSiteSettings.ts';
 import { ensureApiPlatformTables } from '../../db/ensureApiPlatformTables.ts';
 import { escapeHtml, hasActiveDatabase } from '../publishingContract.ts';
+import { getTenantEntitlementsAndUsage } from '../saas/subscriptionEnforcement.ts';
 
 const router = express.Router();
 
@@ -45,6 +46,23 @@ router.use(async (_req: Request, _res: Response, next: NextFunction) => {
 // =========================================================================
 function hashSecret(secret: string): string {
   return crypto.createHash('sha256').update(secret).digest('hex');
+}
+
+const apiKeyRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkApiKeyRateLimit(keyId: string, limitPerMin: number): { allowed: boolean; retryAfterSec: number } {
+  const safeLimit = Math.max(1, limitPerMin || 60);
+  const now = Date.now();
+  const bucket = apiKeyRateBuckets.get(keyId);
+  if (!bucket || bucket.resetAt <= now) {
+    apiKeyRateBuckets.set(keyId, { count: 1, resetAt: now + 60_000 });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (bucket.count >= safeLimit) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)) };
+  }
+  bucket.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
 }
 
 // =========================================================================
@@ -86,60 +104,101 @@ export async function authenticateApiKey(req: Request, res: Response, next: Next
       return res.status(403).json({ error: 'Forbidden: API key has expired. Please renew your paid subscription.' });
     }
 
-    // Strict Paid Entitlement Check
-    const [entitlement] = await db
-      .select()
-      .from(apiEntitlements)
-      .where(and(eq(apiEntitlements.customerId, keyRecord.customerId), eq(apiEntitlements.status, 'ACTIVE')))
-      .limit(1);
-
-    if (!entitlement) {
-      return res.status(402).json({
-        error: 'Payment Required: No active paid API entitlement found for this account. Complete subscription payment first.'
+    // Per-minute sliding-window rate limit check (always enforced)
+    const rateRes = checkApiKeyRateLimit(keyRecord.keyId, keyRecord.rateLimitPerMinute || 60);
+    if (!rateRes.allowed) {
+      res.setHeader('Retry-After', String(rateRes.retryAfterSec));
+      return res.status(429).json({
+        error: `Rate limit exceeded: maximum ${keyRecord.rateLimitPerMinute || 60} requests per minute.`,
+        retryAfterSeconds: rateRes.retryAfterSec,
       });
     }
 
-    // Strict Paid Transaction Verification (must have confirmed payment > 0)
-    const [confirmedPayment] = await db
-      .select()
-      .from(apiPaymentTransactions)
-      .where(
-        and(
-          eq(apiPaymentTransactions.customerEmail, keyRecord.customerEmail),
-          eq(apiPaymentTransactions.status, 'APPROVED'),
-          gt(apiPaymentTransactions.amount, 0)
-        )
-      )
-      .limit(1);
-
-    const [confirmedPaidReq] = confirmedPayment
-      ? [confirmedPayment]
-      : await db
-          .select()
-          .from(apiAccessRequests)
-          .where(
-            and(
-              eq(apiAccessRequests.customerEmail, keyRecord.customerEmail),
-              eq(apiAccessRequests.status, 'APPROVED'),
-              gt(apiAccessRequests.amount, 0)
-            )
-          )
-          .limit(1);
-
-    if (!confirmedPayment && !confirmedPaidReq) {
-      return res.status(402).json({
-        error: 'Payment Required: Unpaid or pending API key cannot access production/sandbox endpoints or SDK downloads until Admin verifies payment.'
-      });
-    }
-
-    if (!entitlement.isUnlimited && entitlement.monthlyQuota > 0) {
-      if (entitlement.quotaUsedThisMonth >= entitlement.monthlyQuota) {
-        return res.status(429).json({
-          error: 'Rate Limit Exceeded: Monthly request quota depleted. Upgrade your paid plan at https://madeccgroup.online/developers',
-          quota: entitlement.monthlyQuota,
-          used: entitlement.quotaUsedThisMonth
+    // If linked to a multi-tenant SaaS workspace, enforce tenant subscription status & monthly quota
+    if (keyRecord.tenantId) {
+      const snap = await getTenantEntitlementsAndUsage(Number(keyRecord.tenantId));
+      if (!snap) {
+        return res.status(403).json({ error: 'Forbidden: Associated tenant workspace not found.' });
+      }
+      if (!snap.isFlagship && snap.isSuspendedOrExpired) {
+        return res.status(402).json({
+          error: `Payment Required: Tenant subscription is ${snap.subscriptionStatus.replace(/_/g, ' ')}. Renew in Billing to restore API access.`,
         });
       }
+      if (!snap.isFlagship && !snap.enabledModules.includes('api')) {
+        return res.status(403).json({
+          error: `Forbidden: API access is not included in your current ${snap.planName} plan.`,
+        });
+      }
+      if (!snap.isFlagship && snap.quotas.apiRequests.exhausted) {
+        return res.status(429).json({
+          error: `Monthly API quota depleted (${snap.quotas.apiRequests.used}/${snap.quotas.apiRequests.limit}). Upgrade your subscription to continue.`,
+          quota: snap.quotas.apiRequests.limit,
+          used: snap.quotas.apiRequests.used,
+        });
+      }
+    }
+
+    // Strict Paid Entitlement Check (skip standalone developer table check only for tenant-linked active keys)
+    let entitlement: any = null;
+    if (keyRecord.customerId) {
+      const [entRow] = await db
+        .select()
+        .from(apiEntitlements)
+        .where(and(eq(apiEntitlements.customerId, keyRecord.customerId), eq(apiEntitlements.status, 'ACTIVE')))
+        .limit(1);
+      entitlement = entRow || null;
+
+      if (!entitlement) {
+        return res.status(402).json({
+          error: 'Payment Required: No active paid API entitlement found for this account. Complete subscription payment first.'
+        });
+      }
+
+      // Strict Paid Transaction Verification (must have confirmed payment > 0)
+      const [confirmedPayment] = await db
+        .select()
+        .from(apiPaymentTransactions)
+        .where(
+          and(
+            eq(apiPaymentTransactions.customerEmail, keyRecord.customerEmail),
+            eq(apiPaymentTransactions.status, 'APPROVED'),
+            gt(apiPaymentTransactions.amount, 0)
+          )
+        )
+        .limit(1);
+
+      const [confirmedPaidReq] = confirmedPayment
+        ? [confirmedPayment]
+        : await db
+            .select()
+            .from(apiAccessRequests)
+            .where(
+              and(
+                eq(apiAccessRequests.customerEmail, keyRecord.customerEmail),
+                eq(apiAccessRequests.status, 'APPROVED'),
+                gt(apiAccessRequests.amount, 0)
+              )
+            )
+            .limit(1);
+
+      if (!confirmedPayment && !confirmedPaidReq) {
+        return res.status(402).json({
+          error: 'Payment Required: Unpaid or pending API key cannot access production/sandbox endpoints or SDK downloads until Admin verifies payment.'
+        });
+      }
+
+      if (!entitlement.isUnlimited && entitlement.monthlyQuota > 0) {
+        if (entitlement.quotaUsedThisMonth >= entitlement.monthlyQuota) {
+          return res.status(429).json({
+            error: 'Rate Limit Exceeded: Monthly request quota depleted. Upgrade your paid plan at https://madeccgroup.online/developers',
+            quota: entitlement.monthlyQuota,
+            used: entitlement.quotaUsedThisMonth
+          });
+        }
+      }
+    } else if (!keyRecord.tenantId) {
+      return res.status(402).json({ error: 'Payment Required: API key is not linked to a paid plan or active tenant.' });
     }
 
     (req as any).apiKeyRecord = keyRecord;
@@ -153,6 +212,7 @@ export async function authenticateApiKey(req: Request, res: Response, next: Next
       try {
         await db.insert(apiRequestsLog).values({
           keyId: keyRecord.keyId,
+          tenantId: keyRecord.tenantId ?? null,
           customerEmail: keyRecord.customerEmail,
           endpoint: req.baseUrl + req.path,
           method: req.method,
@@ -164,12 +224,14 @@ export async function authenticateApiKey(req: Request, res: Response, next: Next
           responseSize: 0,
         });
 
-        await db.update(apiEntitlements)
-          .set({
-            quotaUsedThisMonth: sql`${apiEntitlements.quotaUsedThisMonth} + 1`,
-            updatedAt: new Date()
-          })
-          .where(eq(apiEntitlements.id, entitlement.id));
+        if (entitlement) {
+          await db.update(apiEntitlements)
+            .set({
+              quotaUsedThisMonth: sql`${apiEntitlements.quotaUsedThisMonth} + 1`,
+              updatedAt: new Date()
+            })
+            .where(eq(apiEntitlements.id, entitlement.id));
+        }
 
         await db.update(apiKeys)
           .set({

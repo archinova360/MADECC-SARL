@@ -9,6 +9,9 @@ import {
   SMTP_CANONICAL_USER
 } from '../mailService.ts';
 import { getGeminiClient } from '../geminiService.ts';
+import { requireSuperAdminUser, requireTenantAccess } from './tenantPortalRoutes.ts';
+import { getTenantEntitlementsAndUsage, restoreTenantAfterVerifiedPayment } from '../saas/subscriptionEnforcement.ts';
+import { sendLoggedEmail } from '../saas/smtpLoggerService.ts';
 
 function formatTenantRow(r: any) {
   return {
@@ -37,6 +40,14 @@ function formatTenantRow(r: any) {
     aiCreditsBalance: Number(r.ai_credits_balance ?? 0),
     storageUsageBytes: Number(r.storage_usage_bytes ?? 0),
     isFlagship: Boolean(r.is_flagship),
+    subscriptionStatus: r.subscription_status || r.status || 'ACTIVE',
+    subscriptionExpiresAt: r.subscription_expires_at || null,
+    graceEndsAt: r.grace_ends_at || null,
+    isReadOnly: Boolean(r.is_read_only),
+    suspendedReason: r.suspended_reason || null,
+    websiteTemplate: r.website_template || 'modern-corporate',
+    websitePublished: Boolean(r.website_published),
+    maintenanceMode: Boolean(r.maintenance_mode),
     versionsCount: r.versions_count !== undefined ? Number(r.versions_count) : undefined,
     membersCount: r.members_count !== undefined ? Number(r.members_count) : undefined,
     latestSubscriptionStatus: r.latest_subscription_status || null,
@@ -56,8 +67,20 @@ function formatPlanRow(r: any) {
     currency: r.currency || 'XAF',
     maxUsers: Number(r.max_users ?? 3),
     maxProjects: Number(r.max_projects ?? 5),
+    maxRecords: Number(r.max_records ?? 250),
+    maxBranches: Number(r.max_branches ?? 1),
     maxStorageGb: Number(r.max_storage_gb ?? 5),
     aiCreditsMonthly: Number(r.ai_credits_monthly ?? 100),
+    apiRequestsMonthly: Number(r.api_requests_monthly ?? 0),
+    apiRateLimitPerMin: Number(r.api_rate_limit_per_min ?? 60),
+    whatsappSmsMonthly: Number(r.whatsapp_sms_monthly ?? 50),
+    emailsMonthly: Number(r.emails_monthly ?? 500),
+    maxFileUploadsMb: Number(r.max_file_uploads_mb ?? 10),
+    enabledModules: Array.isArray(r.enabled_modules) ? r.enabled_modules : ['dashboard', 'billing', 'website', 'users', 'records', 'enquiries', 'branding', 'support', 'security'],
+    customRestrictions: r.custom_restrictions && typeof r.custom_restrictions === 'object' ? r.custom_restrictions : {},
+    gracePeriodDays: Number(r.grace_period_days ?? 7),
+    billingCycleDays: Number(r.billing_cycle_days ?? 30),
+    isPublic: r.is_public !== false,
     features: Array.isArray(r.features) ? r.features : [],
     isPopular: Boolean(r.is_popular),
     status: r.status || 'ACTIVE',
@@ -190,10 +213,12 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/plans', async (req: Request, res: Response) => {
+  app.post('/api/saas/plans', requireSuperAdminUser, async (req: Request, res: Response) => {
     const {
       code, name, description, monthlyPrice, annualPrice, currency,
-      maxUsers, maxProjects, maxStorageGb, aiCreditsMonthly,
+      maxUsers, maxProjects, maxRecords, maxBranches, maxStorageGb, aiCreditsMonthly,
+      apiRequestsMonthly, apiRateLimitPerMin, whatsappSmsMonthly, emailsMonthly,
+      maxFileUploadsMb, enabledModules, customRestrictions, gracePeriodDays, billingCycleDays, isPublic,
       features, isPopular, status, publishStatus, displayOrder, actorEmail
     } = req.body;
 
@@ -206,8 +231,14 @@ export function setupSaasRoutes(app: express.Express) {
       client = await getDbClient();
       const cleanCode = String(code).trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
       const result = await client.query(
-        `INSERT INTO plans (code, name, description, monthly_price, annual_price, currency, max_users, max_projects, max_storage_gb, ai_credits_monthly, features, is_popular, status, publish_status, version, published_at, display_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, 1, NOW(), $15)
+        `INSERT INTO plans (
+           code, name, description, monthly_price, annual_price, currency,
+           max_users, max_projects, max_records, max_branches, max_storage_gb, ai_credits_monthly,
+           api_requests_monthly, api_rate_limit_per_min, whatsapp_sms_monthly, emails_monthly,
+           max_file_uploads_mb, enabled_modules, custom_restrictions, grace_period_days, billing_cycle_days, is_public,
+           features, is_popular, status, publish_status, version, published_at, display_order
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23::jsonb,$24,$25,$26,1,NOW(),$27)
          RETURNING *`,
         [
           cleanCode,
@@ -218,8 +249,20 @@ export function setupSaasRoutes(app: express.Express) {
           currency || 'XAF',
           maxUsers !== undefined ? Number(maxUsers) : 3,
           maxProjects !== undefined ? Number(maxProjects) : 5,
+          maxRecords !== undefined ? Number(maxRecords) : 250,
+          maxBranches !== undefined ? Number(maxBranches) : 1,
           maxStorageGb !== undefined ? Number(maxStorageGb) : 5,
           aiCreditsMonthly !== undefined ? Number(aiCreditsMonthly) : 100,
+          apiRequestsMonthly !== undefined ? Number(apiRequestsMonthly) : 2000,
+          apiRateLimitPerMin !== undefined ? Number(apiRateLimitPerMin) : 60,
+          whatsappSmsMonthly !== undefined ? Number(whatsappSmsMonthly) : 100,
+          emailsMonthly !== undefined ? Number(emailsMonthly) : 500,
+          maxFileUploadsMb !== undefined ? Number(maxFileUploadsMb) : 10,
+          JSON.stringify(Array.isArray(enabledModules) ? enabledModules : ['dashboard', 'billing', 'website', 'users', 'records', 'enquiries', 'branding', 'support', 'security']),
+          JSON.stringify(customRestrictions && typeof customRestrictions === 'object' ? customRestrictions : {}),
+          gracePeriodDays !== undefined ? Number(gracePeriodDays) : 7,
+          billingCycleDays !== undefined ? Number(billingCycleDays) : 30,
+          isPublic !== undefined ? Boolean(isPublic) : true,
           JSON.stringify(Array.isArray(features) ? features : []),
           Boolean(isPopular),
           status || 'ACTIVE',
@@ -253,13 +296,15 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/saas/plans/:id', async (req: Request, res: Response) => {
+  app.put('/api/saas/plans/:id', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid plan ID' });
 
     const {
       name, description, monthlyPrice, annualPrice, currency,
-      maxUsers, maxProjects, maxStorageGb, aiCreditsMonthly,
+      maxUsers, maxProjects, maxRecords, maxBranches, maxStorageGb, aiCreditsMonthly,
+      apiRequestsMonthly, apiRateLimitPerMin, whatsappSmsMonthly, emailsMonthly,
+      maxFileUploadsMb, enabledModules, customRestrictions, gracePeriodDays, billingCycleDays, isPublic,
       features, isPopular, status, publishStatus, displayOrder, changelog, actorEmail
     } = req.body;
 
@@ -286,9 +331,21 @@ export function setupSaasRoutes(app: express.Express) {
              status = COALESCE($12, status),
              publish_status = COALESCE($13, publish_status),
              display_order = COALESCE($14, display_order),
-             version = $15,
+             max_records = COALESCE($15, max_records),
+             max_branches = COALESCE($16, max_branches),
+             api_requests_monthly = COALESCE($17, api_requests_monthly),
+             api_rate_limit_per_min = COALESCE($18, api_rate_limit_per_min),
+             whatsapp_sms_monthly = COALESCE($19, whatsapp_sms_monthly),
+             emails_monthly = COALESCE($20, emails_monthly),
+             max_file_uploads_mb = COALESCE($21, max_file_uploads_mb),
+             enabled_modules = COALESCE($22::jsonb, enabled_modules),
+             custom_restrictions = COALESCE($23::jsonb, custom_restrictions),
+             grace_period_days = COALESCE($24, grace_period_days),
+             billing_cycle_days = COALESCE($25, billing_cycle_days),
+             is_public = COALESCE($26, is_public),
+             version = $27,
              updated_at = NOW()
-         WHERE id = $16
+         WHERE id = $28
          RETURNING *`,
         [
           name ?? null,
@@ -305,6 +362,18 @@ export function setupSaasRoutes(app: express.Express) {
           status ?? null,
           publishStatus ?? null,
           displayOrder !== undefined ? Number(displayOrder) : null,
+          maxRecords !== undefined ? Number(maxRecords) : null,
+          maxBranches !== undefined ? Number(maxBranches) : null,
+          apiRequestsMonthly !== undefined ? Number(apiRequestsMonthly) : null,
+          apiRateLimitPerMin !== undefined ? Number(apiRateLimitPerMin) : null,
+          whatsappSmsMonthly !== undefined ? Number(whatsappSmsMonthly) : null,
+          emailsMonthly !== undefined ? Number(emailsMonthly) : null,
+          maxFileUploadsMb !== undefined ? Number(maxFileUploadsMb) : null,
+          enabledModules !== undefined ? JSON.stringify(enabledModules) : null,
+          customRestrictions !== undefined ? JSON.stringify(customRestrictions) : null,
+          gracePeriodDays !== undefined ? Number(gracePeriodDays) : null,
+          billingCycleDays !== undefined ? Number(billingCycleDays) : null,
+          isPublic !== undefined ? Boolean(isPublic) : null,
           nextVersion,
           id
         ]
@@ -548,7 +617,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/saas/plans/:id', async (req: Request, res: Response) => {
+  app.delete('/api/saas/plans/:id', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid plan ID' });
     let client;
@@ -608,7 +677,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/saas/tenants/:id', async (req: Request, res: Response) => {
+  app.get('/api/saas/tenants/:id', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     let client;
@@ -1464,53 +1533,46 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  // Real Tenant Usage Telemetry (Replaces hardcoded bars in TenantBillingModal)
-  app.get('/api/saas/tenants/:id/usage', async (req: Request, res: Response) => {
+  // Real Tenant Usage Telemetry (strictly tenant-scoped & quota-aware)
+  app.get('/api/saas/tenants/:id/usage', requireTenantAccess('id'), async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     let client;
     try {
       client = await getDbClient();
-      const tRes = await client.query(`SELECT * FROM tenants WHERE id = $1`, [id]);
-      if (tRes.rows.length === 0) return res.status(404).json({ error: 'Tenant not found' });
-      const tenant = formatTenantRow(tRes.rows[0]);
+      const snapshot = await getTenantEntitlementsAndUsage(id, client);
+      if (!snapshot) return res.status(404).json({ error: 'Tenant not found' });
 
-      const planRes = await client.query(`SELECT * FROM plans WHERE UPPER(code) = UPPER($1) LIMIT 1`, [tenant.planCode]);
-      const plan = planRes.rows[0] ? formatPlanRow(planRes.rows[0]) : null;
-
-      const [membersRes, projectsRes, usageAgg, recentRes] = await Promise.all([
-        client.query(`SELECT COUNT(*)::int AS cnt FROM tenant_memberships WHERE tenant_id = $1 AND status = 'ACTIVE'`, [id]),
-        client.query(`SELECT COUNT(*)::int AS cnt FROM projects`),
-        client.query(
-          `SELECT COALESCE(SUM(quantity), 0)::int AS total_credits_used, COUNT(*)::int AS total_runs
-           FROM usage_events WHERE tenant_id = $1`,
-          [id]
-        ),
-        client.query(
-          `SELECT * FROM usage_events WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 20`,
-          [id]
-        )
-      ]);
-
-      const seatsUsed = Math.max(1, Number(membersRes.rows[0]?.cnt || 0));
-      const projectsCount = Number(projectsRes.rows[0]?.cnt || 0);
-      const storageUsedGb = Number((tenant.storageUsageBytes / (1024 * 1024 * 1024)).toFixed(2));
-      const aiCreditsUsed = Number(usageAgg.rows[0]?.total_credits_used || 0);
+      const recentRes = await client.query(
+        `SELECT * FROM usage_events WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 20`,
+        [id]
+      );
 
       return res.json({
         success: true,
         tenantId: id,
-        planCode: tenant.planCode,
-        seatsUsed,
-        maxUsers: plan?.maxUsers ?? 10,
-        activeProjects: projectsCount,
-        maxProjects: plan?.maxProjects ?? 25,
-        storageUsedGb,
-        maxStorageGb: plan?.maxStorageGb ?? 25,
-        aiCreditsUsed,
-        aiCreditsBalance: tenant.aiCreditsBalance,
-        aiCreditsMonthly: plan?.aiCreditsMonthly ?? 500,
-        totalRuns: Number(usageAgg.rows[0]?.total_runs || 0),
+        planCode: snapshot.planCode,
+        subscriptionStatus: snapshot.subscriptionStatus,
+        subscriptionExpiresAt: snapshot.subscriptionExpiresAt,
+        isReadOnly: snapshot.isReadOnly,
+        seatsUsed: snapshot.quotas.users.used,
+        maxUsers: snapshot.quotas.users.limit,
+        activeProjects: snapshot.quotas.records.used,
+        maxProjects: snapshot.quotas.records.limit,
+        recordsUsed: snapshot.quotas.records.used,
+        maxRecords: snapshot.quotas.records.limit,
+        branchesUsed: snapshot.quotas.branches.used,
+        maxBranches: snapshot.quotas.branches.limit,
+        storageUsedGb: snapshot.quotas.storageGb.used,
+        maxStorageGb: snapshot.quotas.storageGb.limit,
+        apiRequestsUsed: snapshot.quotas.apiRequests.used,
+        apiRequestsLimit: snapshot.quotas.apiRequests.limit,
+        emailsUsed: snapshot.quotas.emails.used,
+        emailsLimit: snapshot.quotas.emails.limit,
+        aiCreditsUsed: snapshot.quotas.aiCredits.used,
+        aiCreditsMonthly: snapshot.quotas.aiCredits.limit,
+        quotas: snapshot.quotas,
+        enabledModules: snapshot.enabledModules,
         recentEvents: recentRes.rows
       });
     } catch (err: any) {
@@ -1520,7 +1582,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/saas/tenants/:id', async (req: Request, res: Response) => {
+  app.delete('/api/saas/tenants/:id', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid tenant ID' });
     let client;
@@ -1688,85 +1750,82 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/subscriptions/:id/confirm', async (req: Request, res: Response) => {
+  app.post('/api/saas/subscriptions/:id/confirm', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid subscription ID' });
 
     let client;
     try {
       client = await getDbClient();
-      const subRes = await client.query(`SELECT * FROM subscriptions WHERE id = $1`, [id]);
-      if (subRes.rows.length === 0) return res.status(404).json({ error: 'Subscription record not found' });
+      await client.query('BEGIN');
+      const subRes = await client.query(`SELECT * FROM subscriptions WHERE id = $1 FOR UPDATE`, [id]);
+      if (subRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Subscription record not found' });
+      }
       const sub = subRes.rows[0];
+      const confirmedBy = (req as any).enterpriseUser?.email || req.body?.confirmedBy || SMTP_CANONICAL_USER;
 
-      const planRes = await client.query(`SELECT * FROM plans WHERE UPPER(code) = UPPER($1) LIMIT 1`, [sub.plan_code]);
-      const planCredits = Number(planRes.rows[0]?.ai_credits_monthly || (sub.plan_code === 'ENTERPRISE' ? 5000 : sub.plan_code === 'PROFESSIONAL' ? 500 : 100));
+      const { tenant: restoredTenantRow, newExpiresAt } = await restoreTenantAfterVerifiedPayment(client, {
+        tenantId: Number(sub.tenant_id),
+        planCode: String(sub.plan_code),
+        billingCycle: String(sub.billing_cycle || 'MONTHLY'),
+        confirmedBy,
+        subscriptionId: id,
+        amount: Number(sub.amount || 0),
+        currency: String(sub.currency || 'XAF'),
+        paymentReference: sub.payment_reference || null,
+      });
 
-      const updatedSubRes = await client.query(
-        `UPDATE subscriptions
-         SET status = 'ACTIVE', confirmed_at = NOW(), confirmed_by = $1, updated_at = NOW()
-         WHERE id = $2
-         RETURNING *`,
-        [req.body?.confirmedBy || SMTP_CANONICAL_USER, id]
-      );
-
-      const updatedTenantRes = await client.query(
-        `UPDATE tenants
-         SET status = 'ACTIVE',
-             publish_status = 'PUBLISHED',
-             published_at = COALESCE(published_at, NOW()),
-             last_republished_at = NOW(),
-             plan_code = $1,
-             ai_credits_balance = GREATEST(ai_credits_balance, $2),
-             updated_at = NOW()
-         WHERE id = $3
-         RETURNING *`,
-        [sub.plan_code, planCredits, sub.tenant_id]
-      );
-
-      const tenant = updatedTenantRes.rows[0] ? formatTenantRow(updatedTenantRes.rows[0]) : null;
+      const updatedSubRes = await client.query(`SELECT * FROM subscriptions WHERE id = $1`, [id]);
+      const tenant = restoredTenantRow ? formatTenantRow(restoredTenantRow) : null;
       const updatedSub = formatSubscriptionRow(updatedSubRes.rows[0]);
 
       await recordPlatformAudit(client, {
         tenantId: sub.tenant_id,
-        userEmail: req.body?.confirmedBy || SMTP_CANONICAL_USER,
+        userEmail: confirmedBy,
         action: 'PAYMENT_CONFIRMED_AND_ACTIVATED',
         resourceType: 'SAAS_SUBSCRIPTION',
         resourceId: String(id),
         ipAddress: req.ip,
-        metadata: { planCode: sub.plan_code, txRef: sub.payment_reference, summary: `Confirmed payment & activated ${tenant?.name || `Tenant #${sub.tenant_id}`} on ${sub.plan_code}` }
+        metadata: { planCode: sub.plan_code, newExpiresAt: newExpiresAt.toISOString(), txRef: sub.payment_reference, summary: `Confirmed payment & restored ${tenant?.name || `Tenant #${sub.tenant_id}`} on ${sub.plan_code}` }
       });
+
+      await client.query('COMMIT');
 
       if (tenant?.email) {
         try {
-          const portalUrl = `${siteBaseUrl}/?tenant=${encodeURIComponent(tenant.slug)}`;
-          await sendEmail(
-            tenant.email,
-            `Official Activation Receipt: ${tenant.name} — ${sub.plan_code} Plan`,
-            `Your MADECC Cloud workspace ${tenant.name} is now ACTIVE on ${sub.plan_code}. Transaction Ref: ${sub.payment_reference}.`,
-            buildBrandedHtmlTemplate({
+          const portalUrl = `${siteBaseUrl}/tenant-portal?tab=billing`;
+          await sendLoggedEmail({
+            tenantId: tenant.id,
+            category: 'SUBSCRIPTION_RECEIPT',
+            to: tenant.email,
+            subject: `Official Activation Receipt: ${tenant.name} — ${sub.plan_code} Plan`,
+            text: `Your workspace ${tenant.name} is now ACTIVE on ${sub.plan_code} until ${newExpiresAt.toISOString().slice(0, 10)}. Transaction Ref: ${sub.payment_reference}.`,
+            html: buildBrandedHtmlTemplate({
               title: 'Subscription Confirmed & Workspace Activated',
               badge: `OFFICIAL RECEIPT • ${sub.plan_code}`,
               recipientName: tenant.name,
-              leadParagraph: `Your payment (${sub.payment_reference}) of ${Number(sub.amount).toLocaleString('fr-FR')} ${sub.currency} has been verified. Your construction portal is live.`,
+              leadParagraph: `Your payment (${sub.payment_reference || 'VERIFIED'}) of ${Number(sub.amount).toLocaleString('fr-FR')} ${sub.currency} has been verified. Your workspace and API services are active until ${newExpiresAt.toISOString().slice(0, 10)}.`,
               sectionsHtml: `
                 <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:16px;margin:12px 0;">
-                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Workspace Domain:</strong> ${tenant.primaryDomain}</p>
+                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Workspace:</strong> ${tenant.name}</p>
                   <p style="margin:0 0 6px 0;font-size:13px;"><strong>Activated Tier:</strong> ${sub.plan_code} (${sub.billing_cycle})</p>
-                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>AI Credits Unlocked:</strong> ${tenant.aiCreditsBalance}</p>
+                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Valid Until:</strong> ${newExpiresAt.toISOString().slice(0, 10)}</p>
                   <p style="margin:0;font-size:13px;"><strong>Confirmed By:</strong> ${updatedSub.confirmedBy}</p>
                 </div>
               `,
-              actionButton: { label: 'Launch Activated Workspace', url: portalUrl }
+              actionButton: { label: 'Open Tenant Portal', url: portalUrl }
             })
-          );
+          });
         } catch (mailErr) {
           console.warn('[SAAS_CONFIRM_SMTP_WARN]', mailErr);
         }
       }
 
-      return res.json({ success: true, subscription: updatedSub, tenant });
+      return res.json({ success: true, subscription: updatedSub, tenant, newExpiresAt: newExpiresAt.toISOString() });
     } catch (err: any) {
+      if (client) await client.query('ROLLBACK').catch(() => {});
       console.error('[CONFIRM_SUBSCRIPTION_ERROR]', err);
       return res.status(500).json({ error: err.message });
     } finally {
@@ -1774,7 +1833,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/saas/subscriptions/:id/reject', async (req: Request, res: Response) => {
+  app.post('/api/saas/subscriptions/:id/reject', requireSuperAdminUser, async (req: Request, res: Response) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid subscription ID' });
     const reason = req.body?.reason || 'Payment reference not verified in statement';
@@ -1908,7 +1967,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/saas/payment-config', async (req: Request, res: Response) => {
+  app.put('/api/saas/payment-config', requireSuperAdminUser, async (req: Request, res: Response) => {
     let client;
     try {
       client = await getDbClient();
@@ -2009,7 +2068,7 @@ export function setupSaasRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/saas/audit-logs', async (req: Request, res: Response) => {
+  app.get('/api/saas/audit-logs', requireSuperAdminUser, async (req: Request, res: Response) => {
     const tenantId = req.query.tenantId ? Number(req.query.tenantId) : null;
     let client;
     try {

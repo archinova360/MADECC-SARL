@@ -16,6 +16,7 @@ import {
   ArrowRight,
   LogOut,
 } from 'lucide-react';
+import { extractApiError, formatErrorText } from '../lib/formatApiError.ts';
 
 export type EnterpriseAuthMode =
   | 'login'
@@ -56,8 +57,8 @@ async function readAuthError(res: Response, fallback: string): Promise<string> {
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       const data = await res.json();
-      if (data?.error && typeof data.error === 'string') return data.error;
-      if (data?.message && typeof data.message === 'string') return data.message;
+      const extracted = extractApiError(data, '');
+      if (extracted) return extracted;
     } else {
       await res.text().catch(() => '');
     }
@@ -148,7 +149,7 @@ export default function EnterpriseLoginAndClaim({
         const data = await r.json().catch(() => null);
         if (!r.ok && active) {
           setApiUnreachableMsg(
-            data?.error || data?.message || `Backend API status check failed (HTTP ${r.status}).`
+            extractApiError(data, `Backend API status check failed (HTTP ${r.status}).`)
           );
           return null;
         }
@@ -219,7 +220,7 @@ export default function EnterpriseLoginAndClaim({
       }
       const data = await res.json().catch(() => null);
       if (!data?.success) {
-        setErrorMsg(data?.error || 'Could not sign in. Please check your email and password.');
+        setErrorMsg(extractApiError(data, 'Could not sign in. Please check your email and password.'));
         return;
       }
       const usedPassword = password;
@@ -284,7 +285,7 @@ export default function EnterpriseLoginAndClaim({
       }
       const data = await res.json().catch(() => null);
       if (!data?.success) {
-        setErrorMsg(data?.error || 'Unable to save your permanent password.');
+        setErrorMsg(extractApiError(data, 'Unable to save your permanent password.'));
         return;
       }
       const { user, redirectPath, portals } = mustChangeState;
@@ -295,9 +296,9 @@ export default function EnterpriseLoginAndClaim({
       if (portals.length > 1) {
         setSignedInUser(user);
         setPortalChoices(portals);
-        setSuccessMsg(data.message || 'Permanent password saved! Choose your workspace below.');
+        setSuccessMsg(formatErrorText(data.message, 'Permanent password saved! Choose your workspace below.'));
       } else {
-        setSuccessMsg(data.message || 'Permanent password saved! Opening your dashboard...');
+        setSuccessMsg(formatErrorText(data.message, 'Permanent password saved! Opening your dashboard...'));
         setTimeout(() => handlePortalNavigate(redirectPath), 600);
       }
     } catch {
@@ -337,13 +338,13 @@ export default function EnterpriseLoginAndClaim({
       }
       const data = await res.json().catch(() => null);
       if (!data?.success) {
-        setErrorMsg(data?.error || 'Unable to claim Super Admin portal.');
+        setErrorMsg(extractApiError(data, 'Unable to claim Super Admin portal.'));
         return;
       }
       setTempPassword('');
       setPassword('');
       setConfirmPassword('');
-      setSuccessMsg(data.message || 'Super Admin ownership claimed! Redirecting to the Enterprise Control Center...');
+      setSuccessMsg(formatErrorText(data.message, 'Super Admin ownership claimed! Redirecting to the Enterprise Control Center...'));
       onAuthenticated(data.user, '/enterprise-control');
       setTimeout(() => handlePortalNavigate('/enterprise-control'), 800);
     } catch {
@@ -377,12 +378,12 @@ export default function EnterpriseLoginAndClaim({
       }
       const data = await res.json().catch(() => null);
       if (!data?.success) {
-        setErrorMsg(data?.error || data?.message || 'Unable to send verification code.');
+        setErrorMsg(extractApiError(data, 'Unable to send verification code.'));
         return;
       }
       setClaimToken(data.claimToken || '');
       setClaimStep(2);
-      setSuccessMsg(data.message || 'Verification code sent to your email.');
+      setSuccessMsg(formatErrorText(data.message, 'Verification code sent to your email.'));
     } catch {
       setErrorMsg('Network error while requesting verification code.');
     } finally {
@@ -422,7 +423,7 @@ export default function EnterpriseLoginAndClaim({
       }
       const data = await res.json().catch(() => null);
       if (!data?.success) {
-        setErrorMsg(data?.error || 'Failed to complete Super Admin claiming.');
+        setErrorMsg(extractApiError(data, 'Failed to complete Super Admin claiming.'));
         return;
       }
       setPassword('');
@@ -462,10 +463,10 @@ export default function EnterpriseLoginAndClaim({
       }
       const data = await res.json().catch(() => null);
       if (!data?.success) {
-        setErrorMsg(data?.error || 'Unable to send password reset email.');
+        setErrorMsg(extractApiError(data, 'Unable to send password reset email.'));
         return;
       }
-      setSuccessMsg(data.message || 'If an active account exists, a reset link has been emailed.');
+      setSuccessMsg(formatErrorText(data.message, 'If an active account exists, a reset link has been emailed.'));
     } catch {
       setErrorMsg('Network error while sending reset request.');
     } finally {
@@ -498,7 +499,7 @@ export default function EnterpriseLoginAndClaim({
       }
       const data = await res.json().catch(() => null);
       if (!data?.success) {
-        setErrorMsg(data?.error || 'Could not reset password.');
+        setErrorMsg(extractApiError(data, 'Could not reset password.'));
         return;
       }
       setPassword('');
@@ -536,7 +537,7 @@ export default function EnterpriseLoginAndClaim({
       }
       const data = await res.json().catch(() => null);
       if (!data?.success) {
-        setErrorMsg(data?.error || 'Unable to activate staff account.');
+        setErrorMsg(extractApiError(data, 'Unable to activate staff account.'));
         return;
       }
       setPassword('');

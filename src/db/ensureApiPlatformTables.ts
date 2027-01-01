@@ -190,6 +190,10 @@ export async function ensureApiPlatformTables(force = false): Promise<void> {
           ip_address TEXT,
           timestamp TIMESTAMP DEFAULT NOW() NOT NULL
         );
+
+        ALTER TABLE api_entitlements ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
+        ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
+        ALTER TABLE api_requests_log ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
       `);
 
       // Enforce paid-only API plans (no free/unpaid API usage allowed)

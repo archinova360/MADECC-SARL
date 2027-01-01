@@ -14,6 +14,7 @@ import {
   Building2,
   CheckCircle2,
 } from 'lucide-react';
+import { extractApiError } from '../lib/formatApiError.ts';
 
 interface RolePortalShellProps {
   portalSlug: string;
@@ -80,10 +81,12 @@ export default function RolePortalShell({
       if (!portalRes.ok || !json?.success) {
         setErrorStatus(portalRes.status);
         setErrorMsg(
-          json?.error ||
-            (portalRes.status === 401
+          extractApiError(
+            json,
+            portalRes.status === 401
               ? 'Please sign in to access this workspace.'
-              : 'You do not have permission to view this portal.')
+              : 'You do not have permission to view this portal.'
+          )
         );
         return;
       }

@@ -43,6 +43,8 @@ import { setupErpRoutes } from './routes/erpRoutes.ts';
 import { setupLessonRoutes } from './routes/lessonRoutes.ts';
 import { setupSocialRoutes } from './routes/socialRoutes.ts';
 import { setupSaasRoutes } from './routes/saasRoutes.ts';
+import { setupTenantPortalRoutes } from './routes/tenantPortalRoutes.ts';
+import { runLifecycleSweep } from './saas/subscriptionEnforcement.ts';
 import { setupDocumentRoutes } from './routes/documentRoutes.ts';
 import { setupOptimizerRoutes } from './routes/optimizerRoutes.ts';
 import { setupSalesRoutes } from './routes/salesRoutes.ts';
@@ -249,6 +251,7 @@ export async function getApp(): Promise<express.Express> {
     '/register',
     '/client',
     '/portal',
+    '/tenant-portal',
     '/verify',
   ];
   app.use((req, res, next) => {
@@ -260,7 +263,7 @@ export async function getApp(): Promise<express.Express> {
   });
 
   // Security Gate & Dynamic Content No-Cache Headers (ensures newly published Neon DB edits show immediately!)
-  app.use(['/api/admin', '/api/auth', '/api/enterprise-auth', '/api/enterprise-admin', '/api/portal', '/api/cms/media', '/api/cloudinary-signature', '/api/upload', '/api/public/upload'], (_req, res, next) => {
+  app.use(['/api/admin', '/api/auth', '/api/enterprise-auth', '/api/enterprise-admin', '/api/portal', '/api/tenant-portal', '/api/cms/media', '/api/cloudinary-signature', '/api/upload', '/api/public/upload'], (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, private');
     next();
   });
@@ -444,6 +447,8 @@ export async function getApp(): Promise<express.Express> {
       req.path.startsWith('/enterprise-auth') ||
       req.path.startsWith('/enterprise-admin') ||
       req.path.startsWith('/portal/') ||
+      req.path.startsWith('/tenant-portal') ||
+      req.path.startsWith('/public/site') ||
       req.path.startsWith('/sales') ||
       req.path.startsWith('/optimizer') ||
       req.path.startsWith('/cms') ||
@@ -621,6 +626,7 @@ export async function getApp(): Promise<express.Express> {
   setupLessonRoutes(app);
   setupSocialRoutes(app);
   setupSaasRoutes(app);
+  setupTenantPortalRoutes(app);
   setupDocumentRoutes(app);
   setupOptimizerRoutes(app);
   setupSalesRoutes(app);
@@ -674,6 +680,13 @@ export async function getApp(): Promise<express.Express> {
     next(err);
   });
 
+
+  if (!process.env.VERCEL && !process.env.NETLIFY && process.env.DATABASE_URL) {
+    const sweepTimer = setInterval(() => {
+      runLifecycleSweep().catch((err) => console.warn('[SAAS_SWEEP_BG_WARN]', err?.message || err));
+    }, 30 * 60 * 1000);
+    if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
+  }
 
   return app;
 }

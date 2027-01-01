@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { extractApiError, formatErrorText } from '../lib/formatApiError.ts';
 import {
   Wrench,
   Clock,
@@ -109,13 +110,15 @@ export const VisitorMaintenanceNotice: React.FC = () => {
       const data = await res.json();
       if (res.ok && data.success) {
         setSubmitSuccess(
-          data.message ||
+          formatErrorText(
+            data.message,
             `Confirmed! You will receive an SMTP update from ${ADMIN_SMTP_USER_EMAIL} as soon as maintenance completes.`
+          )
         );
         setVisitorEmail('');
         setVisitorNote('');
       } else {
-        setSubmitError(data.error || 'Could not register email. Please try again.');
+        setSubmitError(extractApiError(data, 'Could not register email. Please try again.'));
       }
     } catch {
       setSubmitError('Network error while connecting to SMTP server.');

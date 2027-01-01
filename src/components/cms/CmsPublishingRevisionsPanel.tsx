@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { formatErrorText } from '../../lib/formatApiError.ts';
 import {
   Send,
   Clock,
@@ -383,7 +384,7 @@ export default function CmsPublishingRevisionsPanel({
                     </p>
                     {selectedPage.lastPublishError && (
                       <div className="mt-2 p-2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
-                        Last Error: {selectedPage.lastPublishError}
+                        Last Error: {formatErrorText(selectedPage.lastPublishError, '')}
                       </div>
                     )}
                   </div>
@@ -770,7 +771,7 @@ export default function CmsPublishingRevisionsPanel({
                 </div>
               ) : previewState.error ? (
                 <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300">
-                  {previewState.error}
+                  {formatErrorText(previewState.error, 'Preview unavailable.')}
                 </div>
               ) : (
                 <>

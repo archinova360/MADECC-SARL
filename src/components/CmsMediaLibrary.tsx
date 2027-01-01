@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { formatErrorText } from '../lib/formatApiError.ts';
 import {
   Upload,
   Search,
@@ -505,8 +506,8 @@ export default function CmsMediaLibrary({
     }
   }, [showUploadModal]);
 
-  const showNotice = (type: 'success' | 'error', text: string) => {
-    setStatusNotice({ type, text });
+  const showNotice = (type: 'success' | 'error', text: unknown) => {
+    setStatusNotice({ type, text: formatErrorText(text, type === 'error' ? 'Operation failed.' : '') });
     setTimeout(() => setStatusNotice(null), 4500);
   };
 

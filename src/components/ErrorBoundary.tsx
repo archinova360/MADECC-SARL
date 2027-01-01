@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
+import { formatErrorText } from '../lib/formatApiError.ts';
 
 interface Props {
   children: ReactNode;
@@ -68,9 +69,9 @@ export class ErrorBoundary extends React.Component<Props, State> {
               </p>
             </div>
 
-            {this.state.error?.message && (
+            {this.state.error && (
               <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 text-xs font-mono text-amber-300 text-left overflow-auto max-h-32">
-                {this.state.error.message}
+                {formatErrorText(this.state.error.message ?? this.state.error, 'Unexpected runtime error.')}
               </div>
             )}
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { getCsrfHeaders } from '../lib/csrf.ts';
+import { extractApiError } from '../lib/formatApiError.ts';
 import { 
   Calendar, 
   Clock, 
@@ -117,7 +118,7 @@ export default function Booking({ setCurrentTab }: BookingProps = {}) {
         setCaptcha('');
       } else {
         setStatus('error');
-        setMsg(data.error || 'Failed to request consultation.');
+        setMsg(extractApiError(data, 'Failed to request consultation.'));
       }
     } catch (err) {
       console.error(err);

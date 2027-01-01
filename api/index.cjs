@@ -2322,6 +2322,7 @@ var init_schema = __esm({
     apiEntitlements = (0, import_pg_core.pgTable)("api_entitlements", {
       id: (0, import_pg_core.serial)("id").primaryKey(),
       customerId: (0, import_pg_core.integer)("customer_id").references(() => apiCustomers.id, { onDelete: "cascade" }),
+      tenantId: (0, import_pg_core.integer)("tenant_id"),
       customerEmail: (0, import_pg_core.text)("customer_email").notNull(),
       planCode: (0, import_pg_core.text)("plan_code").notNull(),
       permissions: (0, import_pg_core.json)("permissions").notNull(),
@@ -2341,6 +2342,7 @@ var init_schema = __esm({
     apiKeys = (0, import_pg_core.pgTable)("api_keys", {
       id: (0, import_pg_core.serial)("id").primaryKey(),
       customerId: (0, import_pg_core.integer)("customer_id").references(() => apiCustomers.id, { onDelete: "cascade" }),
+      tenantId: (0, import_pg_core.integer)("tenant_id"),
       customerEmail: (0, import_pg_core.text)("customer_email").notNull(),
       name: (0, import_pg_core.text)("name").notNull(),
       // e.g. 'Production Core Server Key'
@@ -2367,6 +2369,7 @@ var init_schema = __esm({
     apiRequestsLog = (0, import_pg_core.pgTable)("api_requests_log", {
       id: (0, import_pg_core.serial)("id").primaryKey(),
       keyId: (0, import_pg_core.text)("key_id"),
+      tenantId: (0, import_pg_core.integer)("tenant_id"),
       customerEmail: (0, import_pg_core.text)("customer_email"),
       endpoint: (0, import_pg_core.text)("endpoint").notNull(),
       // e.g. '/api/v1/boq/calculate'
@@ -7207,19 +7210,49 @@ async function testSmtpConnection(override) {
     }
   }
 }
+async function recordMailLog(entry) {
+  if (!process.env.DATABASE_URL) return;
+  try {
+    const { pool: pool2, getOrInitPool: getOrInitPool2 } = await Promise.resolve().then(() => (init_db(), db_exports));
+    const activePool = pool2 || getOrInitPool2();
+    if (!activePool) return;
+    const status = entry.result.ok ? "SENT" : entry.result.configured ? "RETRY_QUEUED" : "FAILED";
+    await activePool.query(
+      `INSERT INTO email_delivery_logs (
+         category, recipient, subject, status, provider_source,
+         message_id, attempts, error_message, payload_text, payload_html, last_attempt_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,$9,NOW())`,
+      [
+        entry.category,
+        String(entry.recipient || "").slice(0, 320),
+        String(entry.subject || "").slice(0, 300),
+        status,
+        entry.result.source || "unconfigured",
+        entry.result.messageId || null,
+        entry.result.error ? String(entry.result.error).slice(0, 1e3) : null,
+        entry.result.ok ? null : String(entry.text || "").slice(0, 4e3),
+        entry.result.ok ? null : String(entry.html || "").slice(0, 12e3)
+      ]
+    );
+  } catch {
+  }
+}
 async function sendNotificationEmail(subject, text2, html, options) {
   const { transporter, config: config2 } = await getActiveTransporter();
   const recipient = options?.to || config2.adminNotifyEmail || process.env.ADMIN_EMAIL || SMTP_CANONICAL_USER;
   const recipientStr = Array.isArray(recipient) ? recipient.join(", ") : recipient;
   if (!transporter) {
     console.warn(`[SMTP_NOT_CONFIGURED] Notification email not dispatched to ${recipientStr} \u2014 Subject: ${subject}`);
-    return {
+    const uncfgRes = {
       ok: false,
       configured: false,
       source: config2.source,
       code: "SMTP_NOT_CONFIGURED",
       error: "Email delivery is not configured yet. Configure SMTP settings in Admin \u2192 Website Settings \u2192 Email & SMTP, or set SMTP_HOST/SMTP_USER/SMTP_PASS in your hosting environment."
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: "FORM_ADMIN_NOTIFICATION", recipient: recipientStr, subject, result: uncfgRes, text: text2, html }).catch(() => {
+    });
+    return uncfgRes;
   }
   try {
     const mailOpts = {
@@ -7235,34 +7268,43 @@ async function sendNotificationEmail(subject, text2, html, options) {
     if (options?.attachments) mailOpts.attachments = options.attachments;
     const info = await transporter.sendMail(mailOpts);
     console.log(`[SMTP] Notification email sent to ${recipientStr} via ${config2.source}:`, info.messageId);
-    return {
+    const okRes = {
       ok: true,
       configured: true,
       source: config2.source,
       messageId: info.messageId
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: "FORM_ADMIN_NOTIFICATION", recipient: recipientStr, subject, result: okRes, text: text2, html }).catch(() => {
+    });
+    return okRes;
   } catch (err) {
     console.error(`[SMTP_ERROR] Failed to send notification email to ${recipientStr}:`, err?.message || err);
-    return {
+    const failRes = {
       ok: false,
       configured: true,
       source: config2.source,
       code: err?.code || "SMTP_SEND_FAILED",
       error: err?.message || "Failed to send email notification."
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: "FORM_ADMIN_NOTIFICATION", recipient: recipientStr, subject, result: failRes, text: text2, html }).catch(() => {
+    });
+    return failRes;
   }
 }
 async function sendEmail(recipient, subject, text2, html, options) {
   const { transporter, config: config2 } = await getActiveTransporter();
   if (!transporter) {
     console.warn(`[SMTP_NOT_CONFIGURED] Client email not dispatched to ${recipient} \u2014 Subject: ${subject}`);
-    return {
+    const uncfgRes = {
       ok: false,
       configured: false,
       source: config2.source,
       code: "SMTP_NOT_CONFIGURED",
       error: "Email delivery is not configured yet. Configure SMTP settings in Admin \u2192 Website Settings \u2192 Email & SMTP, or set SMTP_HOST/SMTP_USER/SMTP_PASS in your hosting environment."
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: "SYSTEM_EMAIL", recipient, subject, result: uncfgRes, text: text2, html }).catch(() => {
+    });
+    return uncfgRes;
   }
   try {
     const mailOpts = {
@@ -7278,21 +7320,27 @@ async function sendEmail(recipient, subject, text2, html, options) {
     if (options?.attachments) mailOpts.attachments = options.attachments;
     const info = await transporter.sendMail(mailOpts);
     console.log(`[SMTP] Client email sent to ${recipient} via ${config2.source}:`, info.messageId);
-    return {
+    const okRes = {
       ok: true,
       configured: true,
       source: config2.source,
       messageId: info.messageId
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: "SYSTEM_EMAIL", recipient, subject, result: okRes, text: text2, html }).catch(() => {
+    });
+    return okRes;
   } catch (err) {
     console.error(`[SMTP_ERROR] Failed to send client email to ${recipient}:`, err?.message || err);
-    return {
+    const failRes = {
       ok: false,
       configured: true,
       source: config2.source,
       code: err?.code || "SMTP_SEND_FAILED",
       error: err?.message || "Failed to send email."
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: "SYSTEM_EMAIL", recipient, subject, result: failRes, text: text2, html }).catch(() => {
+    });
+    return failRes;
   }
 }
 async function sendTestSmtpEmail(to) {
@@ -17071,6 +17119,18 @@ async function ensureSaasTables() {
         ALTER TABLE tenants ADD COLUMN IF NOT EXISTS published_at TIMESTAMP DEFAULT NOW();
         ALTER TABLE tenants ADD COLUMN IF NOT EXISTS last_republished_at TIMESTAMP;
         ALTER TABLE tenants ADD COLUMN IF NOT EXISTS storage_usage_bytes BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS subscription_status TEXT NOT NULL DEFAULT 'ACTIVE';
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMP;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS grace_ends_at TIMESTAMP;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_reason TEXT;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMP;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS last_expiry_notified_at TIMESTAMP;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS last_quota_notified_at TIMESTAMP;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS owner_user_id INTEGER;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS is_read_only BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS website_template TEXT NOT NULL DEFAULT 'modern-corporate';
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS website_published BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE tenants ADD COLUMN IF NOT EXISTS maintenance_mode BOOLEAN NOT NULL DEFAULT FALSE;
 
         CREATE TABLE IF NOT EXISTS tenant_memberships (
           id SERIAL PRIMARY KEY,
@@ -17114,6 +17174,18 @@ async function ensureSaasTables() {
         ALTER TABLE plans ADD COLUMN IF NOT EXISTS publish_status TEXT NOT NULL DEFAULT 'PUBLISHED';
         ALTER TABLE plans ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE plans ADD COLUMN IF NOT EXISTS published_at TIMESTAMP DEFAULT NOW();
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS max_records INTEGER NOT NULL DEFAULT 100;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS max_branches INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS api_requests_monthly INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS api_rate_limit_per_min INTEGER NOT NULL DEFAULT 60;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS whatsapp_sms_monthly INTEGER NOT NULL DEFAULT 50;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS emails_monthly INTEGER NOT NULL DEFAULT 500;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS max_file_uploads_mb INTEGER NOT NULL DEFAULT 10;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS enabled_modules JSONB DEFAULT '["dashboard","billing","website","users","enquiries","support","security"]'::jsonb;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS custom_restrictions JSONB DEFAULT '{}'::jsonb;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS grace_period_days INTEGER NOT NULL DEFAULT 7;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS billing_cycle_days INTEGER NOT NULL DEFAULT 30;
+        ALTER TABLE plans ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT TRUE;
 
         CREATE TABLE IF NOT EXISTS subscriptions (
           id SERIAL PRIMARY KEY,
@@ -17199,43 +17271,259 @@ async function ensureSaasTables() {
           created_by TEXT,
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );
+
+        CREATE TABLE IF NOT EXISTS tenant_websites (
+          id SERIAL PRIMARY KEY,
+          tenant_id INTEGER NOT NULL UNIQUE,
+          slug TEXT NOT NULL UNIQUE,
+          business_name TEXT NOT NULL,
+          tagline TEXT NOT NULL DEFAULT '',
+          logo_url TEXT NOT NULL DEFAULT '',
+          favicon_url TEXT NOT NULL DEFAULT '',
+          theme_template TEXT NOT NULL DEFAULT 'modern-corporate',
+          primary_color TEXT NOT NULL DEFAULT '#0f172a',
+          secondary_color TEXT NOT NULL DEFAULT '#f59e0b',
+          accent_color TEXT NOT NULL DEFAULT '#0284c7',
+          font_family TEXT NOT NULL DEFAULT 'Inter',
+          hero_title TEXT NOT NULL DEFAULT '',
+          hero_subtitle TEXT NOT NULL DEFAULT '',
+          hero_cta_text TEXT NOT NULL DEFAULT 'Get in Touch',
+          hero_cta_link TEXT NOT NULL DEFAULT '#contact',
+          hero_image_url TEXT NOT NULL DEFAULT '',
+          about_content TEXT NOT NULL DEFAULT '',
+          services_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          gallery_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          blog_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          testimonials_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          faqs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          contact_email TEXT NOT NULL DEFAULT '',
+          contact_phone TEXT NOT NULL DEFAULT '',
+          whatsapp_number TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          city TEXT NOT NULL DEFAULT '',
+          country TEXT NOT NULL DEFAULT '',
+          social_links_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          nav_links_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          footer_text TEXT NOT NULL DEFAULT '',
+          seo_title TEXT NOT NULL DEFAULT '',
+          seo_description TEXT NOT NULL DEFAULT '',
+          og_image_url TEXT NOT NULL DEFAULT '',
+          adsense_publisher_id TEXT NOT NULL DEFAULT '',
+          custom_domain TEXT NOT NULL DEFAULT '',
+          published BOOLEAN NOT NULL DEFAULT FALSE,
+          maintenance_mode BOOLEAN NOT NULL DEFAULT FALSE,
+          maintenance_message TEXT NOT NULL DEFAULT 'We are currently updating our website. Please check back shortly.',
+          published_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS tenant_records (
+          id SERIAL PRIMARY KEY,
+          tenant_id INTEGER NOT NULL,
+          record_type TEXT NOT NULL DEFAULT 'CUSTOMER',
+          full_name TEXT NOT NULL,
+          email TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          reference_code TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'ACTIVE',
+          notes TEXT NOT NULL DEFAULT '',
+          metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_by TEXT,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS tenant_branches (
+          id SERIAL PRIMARY KEY,
+          tenant_id INTEGER NOT NULL,
+          name TEXT NOT NULL,
+          code TEXT NOT NULL DEFAULT '',
+          city TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          email TEXT NOT NULL DEFAULT '',
+          manager_name TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'ACTIVE',
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS tenant_enquiries (
+          id SERIAL PRIMARY KEY,
+          tenant_id INTEGER NOT NULL,
+          source TEXT NOT NULL DEFAULT 'WEBSITE_CONTACT',
+          sender_name TEXT NOT NULL,
+          sender_email TEXT NOT NULL,
+          sender_phone TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL DEFAULT 'Website Enquiry',
+          message TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'NEW',
+          dedupe_hash TEXT,
+          ip_address TEXT,
+          smtp_notified BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS tenant_notifications (
+          id SERIAL PRIMARY KEY,
+          tenant_id INTEGER NOT NULL,
+          category TEXT NOT NULL DEFAULT 'SYSTEM',
+          severity TEXT NOT NULL DEFAULT 'INFO',
+          title TEXT NOT NULL,
+          message TEXT NOT NULL,
+          action_url TEXT,
+          is_read BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS tenant_support_tickets (
+          id SERIAL PRIMARY KEY,
+          ticket_number TEXT NOT NULL UNIQUE,
+          tenant_id INTEGER NOT NULL,
+          created_by_email TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'GENERAL',
+          priority TEXT NOT NULL DEFAULT 'NORMAL',
+          status TEXT NOT NULL DEFAULT 'OPEN',
+          message TEXT NOT NULL,
+          admin_reply TEXT,
+          replied_by TEXT,
+          replied_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS tenant_invoices (
+          id SERIAL PRIMARY KEY,
+          invoice_number TEXT NOT NULL UNIQUE,
+          tenant_id INTEGER NOT NULL,
+          subscription_id INTEGER,
+          plan_code TEXT NOT NULL,
+          billing_cycle TEXT NOT NULL DEFAULT 'MONTHLY',
+          amount INTEGER NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'XAF',
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          payment_method TEXT,
+          payment_reference TEXT,
+          payer_phone TEXT,
+          proof_url TEXT,
+          period_start TIMESTAMP,
+          period_end TIMESTAMP,
+          paid_at TIMESTAMP,
+          verified_by TEXT,
+          notes TEXT,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS email_delivery_logs (
+          id SERIAL PRIMARY KEY,
+          tenant_id INTEGER,
+          category TEXT NOT NULL DEFAULT 'SYSTEM',
+          recipient TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'SENT',
+          provider_source TEXT NOT NULL DEFAULT 'unconfigured',
+          message_id TEXT,
+          attempts INTEGER NOT NULL DEFAULT 1,
+          error_message TEXT,
+          payload_text TEXT,
+          payload_html TEXT,
+          last_attempt_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );
       `);
+      const indexSqls = [
+        `CREATE INDEX IF NOT EXISTS idx_tenant_records_tenant ON tenant_records(tenant_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_tenant_branches_tenant ON tenant_branches(tenant_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_tenant_enquiries_tenant ON tenant_enquiries(tenant_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_tenant_notifications_tenant ON tenant_notifications(tenant_id, is_read)`,
+        `CREATE INDEX IF NOT EXISTS idx_tenant_invoices_tenant ON tenant_invoices(tenant_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_status ON email_delivery_logs(status, created_at DESC)`,
+        `CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_tenant ON email_delivery_logs(tenant_id, created_at DESC)`
+      ];
+      for (const sqlStmt of indexSqls) {
+        await client.query(sqlStmt).catch(() => {
+        });
+      }
       const planCount = await client.query(`SELECT COUNT(*)::int AS cnt FROM plans`);
       if ((planCount.rows[0]?.cnt || 0) === 0) {
         await client.query(`
-          INSERT INTO plans (code, name, description, monthly_price, annual_price, currency, max_users, max_projects, max_storage_gb, ai_credits_monthly, features, is_popular, status, publish_status, version, display_order)
+          INSERT INTO plans (
+            code, name, description, monthly_price, annual_price, currency,
+            max_users, max_projects, max_storage_gb, ai_credits_monthly,
+            max_records, max_branches, api_requests_monthly, api_rate_limit_per_min,
+            whatsapp_sms_monthly, emails_monthly, max_file_uploads_mb,
+            enabled_modules, grace_period_days, billing_cycle_days,
+            features, is_popular, status, publish_status, version, display_order
+          )
           VALUES
           (
             'STARTER',
-            'Starter Construction Portal',
-            'Perfect for small construction contractors, craft teams, and specialized site builders.',
-            50000, 500000, 'XAF', 3, 5, 5, 100,
-            '["Basic Construction Company Website","Client Quote Intake System","Standard BOQ Studio (up to 5 active projects)","Basic Labor Cost Calculator","5 GB Cloud Storage","100 AI Estimation Credits/month","Standard Email & WhatsApp Support"]'::jsonb,
+            'Starter Business Portal',
+            'For small businesses, schools, contractors, and emerging teams launching an independently branded portal.',
+            50000, 500000, 'XAF',
+            3, 5, 5, 100,
+            250, 1, 2000, 30,
+            100, 500, 10,
+            '["dashboard","billing","website","users","records","enquiries","branding","support","security"]'::jsonb,
+            7, 30,
+            '["Independent Branded Public Website","Up to 3 Staff Users & 250 Records","1 Branch / Department","2,000 API Requests/month","500 Branded Emails & 100 SMS/WhatsApp","5 GB Cloud Storage","Email & Ticket Support"]'::jsonb,
             false, 'ACTIVE', 'PUBLISHED', 1, 1
           ),
           (
             'PROFESSIONAL',
-            'Professional Engineering Suite',
-            'Designed for growing civil engineering firms, general contractors, and project consultancies.',
-            100000, 1000000, 'XAF', 10, 25, 25, 500,
-            '["Full Dynamic White-Label Website & CMS","Complete BOQ Studio with Revision Tree","AI CAD/Drawing Takeoff Studio (Auto-Quantities)","EN 1992 Eurocode 2 Structural Calculator","Document Studio (Contracts, IPCs, Receipts with QR)","Social Media Studio Multi-Platform Publisher","Enterprise Staff & Subcontractor RBAC","25 GB Cloud Storage","500 AI Quantity Takeoff Credits/month","Priority Phone & WhatsApp Support"]'::jsonb,
+            'Professional Growth Suite',
+            'For growing organizations requiring full CMS, multi-branch operations, API access, and automated communications.',
+            100000, 1000000, 'XAF',
+            15, 25, 25, 500,
+            5000, 5, 25000, 120,
+            1000, 5000, 25,
+            '["dashboard","billing","website","cms","users","records","branches","branding","enquiries","communications","api","support","analytics","security"]'::jsonb,
+            7, 30,
+            '["Full Independent Website Builder & Custom Domain","Up to 15 Staff Users & 5,000 Records","5 Branches / Departments","25,000 API Requests/month (120 req/min)","5,000 Emails & 1,000 SMS/WhatsApp","25 GB Cloud Storage","Analytics, RBAC & Priority Support"]'::jsonb,
             true, 'ACTIVE', 'PUBLISHED', 1, 2
           ),
           (
             'ENTERPRISE',
-            'Enterprise Cloud ERP',
-            'Comprehensive platform for premier construction groups, developers, and multinational builders.',
-            250000, 2500000, 'XAF', -1, -1, 100, 5000,
-            '["Unlimited Users, Engineers & Project Managers","Unlimited Concurrent Construction Projects","Custom Domain Support (e.g., yourcompany.com)","Full White-Label Branding (Zero MADECC references)","Advanced AI Quantity Takeoff & Drawing Analysis","Full ERP Hub (Inventory, Change Orders, Site Daily Logs)","Dedicated Cloud Database & Storage Partition","Custom Eurocode & Local Parametric Libraries","100 GB High-Speed Storage","24/7 Dedicated Account Director & Engineering Support"]'::jsonb,
+            'Enterprise Cloud Platform',
+            'Unlimited capacity platform for large institutions, multi-branch enterprises, and high-volume API ecosystems.',
+            250000, 2500000, 'XAF',
+            -1, -1, 100, 5000,
+            -1, -1, 250000, 600,
+            10000, 50000, 100,
+            '["dashboard","billing","website","cms","users","records","branches","branding","enquiries","communications","api","support","analytics","security","projects","documents","crm"]'::jsonb,
+            14, 30,
+            '["Unlimited Staff Users & Records","Unlimited Branches & Locations","Custom Domain + Full White-Label Identity","250,000 API Requests/month (600 req/min)","50,000 Emails & 10,000 SMS/WhatsApp","100 GB Cloud Storage","Dedicated Account & 24/7 Support"]'::jsonb,
             false, 'ACTIVE', 'PUBLISHED', 1, 3
           )
           ON CONFLICT (code) DO NOTHING
         `);
+      } else {
+        await client.query(`
+          UPDATE plans SET
+            max_records = CASE WHEN code='ENTERPRISE' THEN -1 WHEN code='PROFESSIONAL' THEN 5000 ELSE 250 END,
+            max_branches = CASE WHEN code='ENTERPRISE' THEN -1 WHEN code='PROFESSIONAL' THEN 5 ELSE 1 END,
+            api_requests_monthly = CASE WHEN code='ENTERPRISE' THEN 250000 WHEN code='PROFESSIONAL' THEN 25000 ELSE 2000 END,
+            api_rate_limit_per_min = CASE WHEN code='ENTERPRISE' THEN 600 WHEN code='PROFESSIONAL' THEN 120 ELSE 30 END,
+            whatsapp_sms_monthly = CASE WHEN code='ENTERPRISE' THEN 10000 WHEN code='PROFESSIONAL' THEN 1000 ELSE 100 END,
+            emails_monthly = CASE WHEN code='ENTERPRISE' THEN 50000 WHEN code='PROFESSIONAL' THEN 5000 ELSE 500 END,
+            max_file_uploads_mb = CASE WHEN code='ENTERPRISE' THEN 100 WHEN code='PROFESSIONAL' THEN 25 ELSE 10 END,
+            enabled_modules = CASE
+              WHEN code='ENTERPRISE' THEN '["dashboard","billing","website","cms","users","records","branches","branding","enquiries","communications","api","support","analytics","security","projects","documents","crm"]'::jsonb
+              WHEN code='PROFESSIONAL' THEN '["dashboard","billing","website","cms","users","records","branches","branding","enquiries","communications","api","support","analytics","security"]'::jsonb
+              ELSE '["dashboard","billing","website","users","records","enquiries","branding","support","security"]'::jsonb
+            END
+          WHERE api_requests_monthly = 0
+        `).catch(() => {
+        });
       }
       const tenantCount = await client.query(`SELECT COUNT(*)::int AS cnt FROM tenants`);
       if ((tenantCount.rows[0]?.cnt || 0) === 0) {
         await client.query(`
-          INSERT INTO tenants (name, slug, legal_name, logo_url, primary_domain, custom_domain, status, publish_status, published_version, plan_code, currency, timezone, phone, email, address, country, settings, ai_credits_balance, storage_usage_bytes, is_flagship)
+          INSERT INTO tenants (name, slug, legal_name, logo_url, primary_domain, custom_domain, status, publish_status, published_version, plan_code, currency, timezone, phone, email, address, country, settings, ai_credits_balance, storage_usage_bytes, is_flagship, subscription_status, subscription_expires_at)
           VALUES
           (
             'MADECC GROUP',
@@ -17250,40 +17538,17 @@ async function ensureSaasTables() {
             'Yaound\xE9, Cameroon',
             'Cameroon',
             '{"primaryColor":"#0f172a","secondaryColor":"#f59e0b","accentColor":"#2563eb","fontFamily":"Plus Jakarta Sans","tagline":"Building Cameroon''s Future \u2014 Civil Engineering, Construction & Multi-Division Enterprise","companyAddress":"Yaound\xE9, Cameroon","phone":"+237 671 063 511","email":"kreboya603@gmail.com","whatsappNumber":"+237671063511","taxNumber":"P030217852934P","currency":"XAF"}'::jsonb,
-            50000, 3435973836, true
-          ),
-          (
-            'BuildPro Engineering Ltd',
-            'buildpro-engineering',
-            'BuildPro Civil & Structural Contractors Ltd',
-            'https://images.unsplash.com/photo-1503387762-592deb58ef4e?auto=format&fit=crop&w=400&q=80',
-            'buildpro.madecccloud.com',
-            'buildpro-contractors.com',
-            'ACTIVE', 'PUBLISHED', 1, 'PROFESSIONAL', 'XAF', 'Africa/Douala',
-            '+237 689 115 595',
-            'info@buildpro-contractors.com',
-            'Plot 42, Bonab\xE9ri Industrial Zone, Douala',
-            'Cameroon',
-            '{"primaryColor":"#1e3a8a","secondaryColor":"#10b981","accentColor":"#f97316","fontFamily":"Inter","tagline":"Heavy Industrial Steel Structures, Logistics Warehouses & Commercial Buildings","companyAddress":"Plot 42, Bonab\xE9ri Industrial Zone, Douala, Cameroon","phone":"+237 689 115 595","email":"info@buildpro-contractors.com","whatsappNumber":"+237689115595","currency":"XAF"}'::jsonb,
-            450, 1288490188, false
-          ),
-          (
-            'Alpha Civil & Infra Group',
-            'alpha-civil',
-            'Alpha Civil Infrastructure, Roads & Geotechnics SARL',
-            'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=400&q=80',
-            'alphacivil.madecccloud.com',
-            'alphacivil.cm',
-            'ACTIVE', 'PUBLISHED', 1, 'STARTER', 'XAF', 'Africa/Douala',
-            '+237 640 194 505',
-            'projects@alphacivil.cm',
-            'Avenue Rosa Parks, Bastos, Yaound\xE9',
-            'Cameroon',
-            '{"primaryColor":"#18181b","secondaryColor":"#e11d48","accentColor":"#0284c7","fontFamily":"Plus Jakarta Sans","tagline":"Heavy Earthworks, Highway Paving, Box Culverts & Reinforced Bridge Construction","companyAddress":"Avenue Rosa Parks, Bastos, Yaound\xE9, Cameroon","phone":"+237 640 194 505","email":"projects@alphacivil.cm","whatsappNumber":"+237640194505","currency":"XAF"}'::jsonb,
-            85, 536870912, false
+            50000, 3435973836, true, 'ACTIVE', NOW() + INTERVAL '365 days'
           )
           ON CONFLICT (slug) DO NOTHING
         `);
+      } else {
+        await client.query(`
+          UPDATE tenants
+          SET subscription_expires_at = NOW() + INTERVAL '365 days'
+          WHERE is_flagship = TRUE AND subscription_expires_at IS NULL
+        `).catch(() => {
+        });
       }
       const versionCount = await client.query(`SELECT COUNT(*)::int AS cnt FROM saas_workspace_versions`);
       if ((versionCount.rows[0]?.cnt || 0) === 0) {
@@ -17313,12 +17578,29 @@ async function ensureSaasTables() {
          ON CONFLICT (key) DO NOTHING`,
         [JSON.stringify(DEFAULT_SAAS_PAYMENT_CONFIG)]
       );
+      const defaultLifecyclePolicy = {
+        gracePeriodDays: 7,
+        warningDaysBeforeExpiry: [14, 7, 3, 1],
+        quotaWarningThresholdPct: 80,
+        autoSuspendOnExpiry: true,
+        readOnlyOnExpiry: true,
+        autoRestoreOnPayment: true,
+        allowManualProofSubmission: true,
+        defaultStarterTemplate: "modern-corporate",
+        enforceApiSuspensionOnExpiry: true
+      };
+      await client.query(
+        `INSERT INTO saas_platform_settings (key, value, category, description, updated_by)
+         VALUES ('saas_lifecycle_policy', $1::jsonb, 'saas', 'Configurable subscription expiry, grace period, quota warning, and restoration policy', 'system')
+         ON CONFLICT (key) DO NOTHING`,
+        [JSON.stringify(defaultLifecyclePolicy)]
+      );
       const auditCount = await client.query(`SELECT COUNT(*)::int AS cnt FROM platform_audit_logs`);
       if ((auditCount.rows[0]?.cnt || 0) === 0) {
         await client.query(`
           INSERT INTO platform_audit_logs (tenant_id, user_id, user_email, action, resource_type, resource_id, metadata)
           VALUES
-          (1, 'system', 'kreboya603@gmail.com', 'SAAS_PLATFORM_INITIALIZED', 'SAAS_WORKSPACE', '1', '{"note":"Flagship MADECC GROUP tenant & SaaS workspace versioning initialized in Neon PostgreSQL"}'::jsonb)
+          (1, 'system', 'kreboya603@gmail.com', 'SAAS_PLATFORM_INITIALIZED', 'SAAS_WORKSPACE', '1', '{"note":"Multi-tenant SaaS ecosystem initialized in Neon PostgreSQL"}'::jsonb)
         `);
       }
       saasTablesReady = true;
@@ -20672,6 +20954,10 @@ async function ensureApiPlatformTables(force = false) {
           ip_address TEXT,
           timestamp TIMESTAMP DEFAULT NOW() NOT NULL
         );
+
+        ALTER TABLE api_entitlements ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
+        ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
+        ALTER TABLE api_requests_log ADD COLUMN IF NOT EXISTS tenant_id INTEGER;
       `);
       await client.query(`
         UPDATE api_plans
@@ -24246,6 +24532,14 @@ function getBootstrapSecret() {
   }
   return raw;
 }
+function getSuperAdminTempPassword() {
+  const raw = (process.env.SUPER_ADMIN_TEMP_PASSWORD || "").trim();
+  const lower = raw.toLowerCase();
+  if (!raw || raw.length < 12 || lower.startsWith("your_") || lower.includes("change_me") || lower.includes("placeholder") || lower.includes("example")) {
+    return null;
+  }
+  return raw;
+}
 
 // src/server/enterprise/enterpriseAuthRoutes.ts
 var authRateMap = /* @__PURE__ */ new Map();
@@ -24320,7 +24614,7 @@ async function resolveAuthenticatedEnterpriseUser(req) {
   const u = userRes.rows[0];
   if (!u) return null;
   const credRes = await activePool.query(
-    `SELECT status FROM user_credentials WHERE user_id = $1 LIMIT 1;`,
+    `SELECT status, must_change_password FROM user_credentials WHERE user_id = $1 LIMIT 1;`,
     [u.id]
   );
   const credStatus = credRes.rows[0]?.status;
@@ -24333,6 +24627,7 @@ async function resolveAuthenticatedEnterpriseUser(req) {
     name: String(u.name || u.email),
     role: String(u.role),
     adminRole: u.admin_role || null,
+    mustChangePassword: Boolean(credRes.rows[0]?.must_change_password),
     access
   };
 }
@@ -24411,6 +24706,7 @@ function setupEnterpriseAuthRoutes(app) {
         databaseConfigured: false,
         claimingOpen: false,
         bootstrapConfigured: Boolean(getBootstrapSecret()),
+        tempPasswordConfigured: Boolean(getSuperAdminTempPassword()),
         smtpConfigured: smtpStatus,
         domain: domainCtx
       });
@@ -24425,6 +24721,7 @@ function setupEnterpriseAuthRoutes(app) {
         databaseConfigured: true,
         claimingOpen: !claimed,
         bootstrapConfigured: Boolean(getBootstrapSecret()),
+        tempPasswordConfigured: Boolean(getSuperAdminTempPassword()),
         smtpConfigured: smtpStatus,
         domain: domainCtx
       });
@@ -24673,6 +24970,175 @@ Portal: ${origin}/claim-admin`,
       client.release();
     }
   });
+  app.post("/api/enterprise-auth/claim/temp-password", async (req, res) => {
+    try {
+      const ip = getClientIp(req);
+      if (!checkRateLimit(`claim-temp:${ip}`, 8, 15 * 60 * 1e3)) {
+        return res.status(429).json({ success: false, error: "Too many claiming attempts. Please wait 15 minutes." });
+      }
+      const activePool = pool || getOrInitPool();
+      if (!activePool) {
+        return res.status(503).json({ success: false, error: "Neon PostgreSQL database is not configured (DATABASE_URL missing)." });
+      }
+      const email = String(req.body?.email || "").toLowerCase().trim();
+      const tempPassword = String(req.body?.tempPassword || "");
+      const fullName = String(req.body?.fullName || "Super Admin").trim().slice(0, 120) || "Super Admin";
+      const newPassword = String(req.body?.newPassword || "");
+      const host = getRequestHostname(req.headers);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ success: false, error: "Enter a valid administrator email address." });
+      }
+      const expectedTemp = getSuperAdminTempPassword();
+      if (!expectedTemp) {
+        return res.status(503).json({
+          success: false,
+          code: "TEMP_PASSWORD_MISSING",
+          error: "Temporary-password claiming is disabled because SUPER_ADMIN_TEMP_PASSWORD is not configured (min 12 characters) in the server environment variables."
+        });
+      }
+      const pwCheck = validatePasswordStrength(newPassword);
+      if (!pwCheck.valid) {
+        return res.status(400).json({ success: false, error: pwCheck.errors.join(" ") });
+      }
+      if (constantTimeStringMatch(newPassword, expectedTemp)) {
+        return res.status(400).json({ success: false, error: "Your new permanent password cannot match the temporary password." });
+      }
+      const tablesReady = await ensureEnterpriseAuthTables();
+      if (!tablesReady) {
+        return res.status(503).json({
+          success: false,
+          code: "AUTH_SCHEMA_UNAVAILABLE",
+          error: "Could not verify the authentication tables in Neon PostgreSQL. Confirm DATABASE_URL points to a writable database and retry."
+        });
+      }
+      if (!constantTimeStringMatch(tempPassword, expectedTemp)) {
+        await recordLoginAudit({
+          email,
+          action: "CLAIM_TEMP_PASSWORD",
+          status: "FAILED",
+          domain: host,
+          ipAddress: ip,
+          userAgent: req.headers["user-agent"],
+          details: "Invalid temporary password supplied during claim."
+        });
+        return res.status(403).json({ success: false, error: "Invalid email address or temporary password." });
+      }
+      const client = await activePool.connect();
+      try {
+        await client.query("BEGIN");
+        const lockRes = await client.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 FOR UPDATE;`);
+        if (lockRes.rows[0]?.claimed || lockRes.rows[0]?.claim_disabled) {
+          await client.query("ROLLBACK");
+          await recordLoginAudit({
+            email,
+            action: "CLAIM_TEMP_PASSWORD",
+            status: "BLOCKED",
+            domain: host,
+            ipAddress: ip,
+            userAgent: req.headers["user-agent"],
+            details: "Blocked temp-password claim after ownership already claimed."
+          });
+          return res.status(403).json({ success: false, error: "Super Admin ownership has already been claimed. Public claiming is permanently disabled." });
+        }
+        const allowRes = await client.query(
+          `SELECT id, email FROM super_admin_claim_allowlist WHERE LOWER(email) = $1 AND is_active = TRUE LIMIT 1;`,
+          [email]
+        );
+        if (allowRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          await recordLoginAudit({
+            email,
+            action: "CLAIM_TEMP_PASSWORD",
+            status: "BLOCKED",
+            domain: host,
+            ipAddress: ip,
+            userAgent: req.headers["user-agent"],
+            details: "Email not on super_admin_claim_allowlist."
+          });
+          return res.status(403).json({ success: false, error: "This email address is not authorized to claim the Super Admin portal." });
+        }
+        const existingUser = await client.query(`SELECT id, uid FROM users WHERE LOWER(email) = $1 LIMIT 1;`, [email]);
+        let userId;
+        let userUid;
+        if (existingUser.rows[0]) {
+          userId = Number(existingUser.rows[0].id);
+          userUid = String(existingUser.rows[0].uid);
+          await client.query(
+            `UPDATE users SET name = $1, role = 'admin', admin_role = 'SUPER_ADMIN' WHERE id = $2;`,
+            [fullName, userId]
+          );
+        } else {
+          const uid = `neon_${import_crypto8.default.randomUUID()}`;
+          const ins = await client.query(
+            `INSERT INTO users (uid, email, name, role, admin_role) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN') RETURNING id, uid;`,
+            [uid, email, fullName]
+          );
+          userId = Number(ins.rows[0].id);
+          userUid = String(ins.rows[0].uid);
+        }
+        const passwordHash = hashPasswordArgon2id(newPassword);
+        await client.query(
+          `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, must_change_password, password_changed_at, email_verified_at, status, failed_attempts, locked_until, updated_at)
+           VALUES ($1, $2, $3, 'argon2id', FALSE, NOW(), NOW(), 'ACTIVE', 0, NULL, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             email = EXCLUDED.email,
+             password_hash = EXCLUDED.password_hash,
+             hash_algorithm = 'argon2id',
+             must_change_password = FALSE,
+             password_changed_at = NOW(),
+             email_verified_at = NOW(),
+             status = 'ACTIVE',
+             failed_attempts = 0,
+             locked_until = NULL,
+             updated_at = NOW();`,
+          [userId, email, passwordHash]
+        );
+        await client.query(
+          `INSERT INTO user_roles (user_id, role_id, is_primary, assigned_by)
+           SELECT $1, id, TRUE, 'temp_password_claim' FROM roles WHERE slug = 'super_admin'
+           ON CONFLICT (user_id, role_id) DO UPDATE SET is_primary = TRUE;`,
+          [userId]
+        );
+        await client.query(`UPDATE super_admin_claim_allowlist SET claimed_at = NOW() WHERE LOWER(email) = $1;`, [email]);
+        await client.query(
+          `UPDATE platform_ownership SET claimed = TRUE, claimed_by_user_id = $1, claimed_by_email = $2, claimed_at = NOW(), claim_disabled = TRUE, updated_at = NOW() WHERE id = 1;`,
+          [userId, email]
+        );
+        await client.query("COMMIT");
+        await recordLoginAudit({
+          userId,
+          email,
+          action: "SUPER_ADMIN_CLAIMED",
+          status: "SUCCESS",
+          domain: host,
+          ipAddress: ip,
+          userAgent: req.headers["user-agent"],
+          details: "Super Admin claimed ownership with temporary password and replaced it with a permanent Argon2id password; public claiming permanently disabled."
+        });
+        const sess = await createDatabaseSession(userUid, email, "admin");
+        res.cookie("madecc_auth_session", sess.sessionToken, cookieOpts(req, 7 * 24 * 60 * 60 * 1e3));
+        const access = await resolveUserRolesAndPermissions(userId, "admin", "SUPER_ADMIN");
+        return res.json({
+          success: true,
+          sessionToken: sess.sessionToken,
+          mustChangePassword: false,
+          user: { id: userId, uid: userUid, email, name: fullName, role: "admin", adminRole: "SUPER_ADMIN" },
+          access,
+          redirectPath: "/enterprise-control",
+          message: "Super Admin ownership claimed and permanent password saved. Public claiming is now permanently disabled."
+        });
+      } catch (txErr) {
+        await client.query("ROLLBACK").catch(() => {
+        });
+        throw txErr;
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      console.error("[CLAIM_TEMP_PASSWORD_ERROR]", err?.code || "", err?.message || err);
+      return res.status(500).json({ success: false, error: "Failed to complete temporary-password claiming." });
+    }
+  });
   app.post("/api/enterprise-auth/login", async (req, res) => {
     try {
       const ip = getClientIp(req);
@@ -24708,6 +25174,102 @@ Portal: ${origin}/claim-admin`,
       );
       const rec = rowRes.rows[0];
       if (!rec) {
+        const expectedTemp = getSuperAdminTempPassword();
+        if (expectedTemp && constantTimeStringMatch(password, expectedTemp)) {
+          const client = await activePool.connect();
+          try {
+            await client.query("BEGIN");
+            const lockRes = await client.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 FOR UPDATE;`);
+            const isClaimed = Boolean(lockRes.rows[0]?.claimed || lockRes.rows[0]?.claim_disabled);
+            const allowRes = !isClaimed ? await client.query(
+              `SELECT id, email FROM super_admin_claim_allowlist WHERE LOWER(email) = $1 AND is_active = TRUE LIMIT 1;`,
+              [email]
+            ) : { rows: [] };
+            if (!isClaimed && allowRes.rows.length > 0) {
+              const existingUser = await client.query(`SELECT id, uid, name FROM users WHERE LOWER(email) = $1 LIMIT 1;`, [email]);
+              let userId;
+              let userUid;
+              let userName = "Super Admin";
+              if (existingUser.rows[0]) {
+                userId = Number(existingUser.rows[0].id);
+                userUid = String(existingUser.rows[0].uid);
+                userName = String(existingUser.rows[0].name || "Super Admin");
+                await client.query(
+                  `UPDATE users SET role = 'admin', admin_role = 'SUPER_ADMIN' WHERE id = $1;`,
+                  [userId]
+                );
+              } else {
+                const uid = `neon_${import_crypto8.default.randomUUID()}`;
+                const ins = await client.query(
+                  `INSERT INTO users (uid, email, name, role, admin_role) VALUES ($1, $2, $3, 'admin', 'SUPER_ADMIN') RETURNING id, uid, name;`,
+                  [uid, email, userName]
+                );
+                userId = Number(ins.rows[0].id);
+                userUid = String(ins.rows[0].uid);
+                userName = String(ins.rows[0].name || "Super Admin");
+              }
+              const tempHash = hashPasswordArgon2id(expectedTemp);
+              await client.query(
+                `INSERT INTO user_credentials (user_id, email, password_hash, hash_algorithm, must_change_password, email_verified_at, status, last_login_at, failed_attempts, locked_until, updated_at)
+                 VALUES ($1, $2, $3, 'argon2id', TRUE, NOW(), 'ACTIVE', NOW(), 0, NULL, NOW())
+                 ON CONFLICT (user_id) DO UPDATE SET
+                   email = EXCLUDED.email,
+                   password_hash = EXCLUDED.password_hash,
+                   hash_algorithm = 'argon2id',
+                   must_change_password = TRUE,
+                   email_verified_at = NOW(),
+                   status = 'ACTIVE',
+                   last_login_at = NOW(),
+                   failed_attempts = 0,
+                   locked_until = NULL,
+                   updated_at = NOW();`,
+                [userId, email, tempHash]
+              );
+              await client.query(
+                `INSERT INTO user_roles (user_id, role_id, is_primary, assigned_by)
+                 SELECT $1, id, TRUE, 'temp_password_login' FROM roles WHERE slug = 'super_admin'
+                 ON CONFLICT (user_id, role_id) DO UPDATE SET is_primary = TRUE;`,
+                [userId]
+              );
+              await client.query("COMMIT");
+              await recordLoginAudit({
+                userId,
+                email,
+                action: "SUPER_ADMIN_TEMP_LOGIN",
+                status: "SUCCESS",
+                domain: host,
+                ipAddress: ip,
+                userAgent: req.headers["user-agent"],
+                details: "Initial allowlisted Super Admin signed in with temporary password; permanent password change required before dashboard access."
+              });
+              const access2 = await resolveUserRolesAndPermissions(userId, "admin", "SUPER_ADMIN");
+              const sess2 = await createDatabaseSession(userUid, email, "admin");
+              res.cookie("madecc_auth_session", sess2.sessionToken, cookieOpts(req, 7 * 24 * 60 * 60 * 1e3));
+              return res.json({
+                success: true,
+                sessionToken: sess2.sessionToken,
+                mustChangePassword: true,
+                user: {
+                  id: userId,
+                  uid: userUid,
+                  email,
+                  name: userName,
+                  role: "admin",
+                  adminRole: "SUPER_ADMIN"
+                },
+                access: access2,
+                redirectPath: "/enterprise-control"
+              });
+            }
+            await client.query("ROLLBACK");
+          } catch (tempErr) {
+            await client.query("ROLLBACK").catch(() => {
+            });
+            console.error("[TEMP_LOGIN_PROVISION_ERROR]", tempErr);
+          } finally {
+            client.release();
+          }
+        }
         await recordLoginAudit({ email, action: "LOGIN", status: "FAILED", domain: host, ipAddress: ip, userAgent: req.headers["user-agent"], details: "No Neon credential record found." });
         return res.status(401).json({ success: false, error: "Invalid email address or password." });
       }
@@ -24790,6 +25352,7 @@ Portal: ${origin}/claim-admin`,
     const user = req.enterpriseUser;
     return res.json({
       success: true,
+      mustChangePassword: user.mustChangePassword,
       user: {
         id: user.id,
         uid: user.uid,
@@ -24825,7 +25388,11 @@ Portal: ${origin}/claim-admin`,
         });
       }
       const userRes = await activePool.query(
-        `SELECT u.id, u.email, u.name FROM users u INNER JOIN user_credentials c ON c.user_id = u.id WHERE LOWER(u.email) = $1 LIMIT 1;`,
+        `SELECT u.id, u.email, u.name
+         FROM users u
+         INNER JOIN user_credentials c ON c.user_id = u.id
+         WHERE LOWER(u.email) = $1 OR LOWER(c.email) = $1
+         LIMIT 1;`,
         [email]
       );
       const user = userRes.rows[0];
@@ -24896,6 +25463,10 @@ If you did not request this, ignore this email.`,
       if (!pwCheck.valid) {
         return res.status(400).json({ success: false, error: pwCheck.errors.join(" ") });
       }
+      const expectedTemp = getSuperAdminTempPassword();
+      if (expectedTemp && constantTimeStringMatch(newPassword, expectedTemp)) {
+        return res.status(400).json({ success: false, error: "You cannot reuse the temporary bootstrap password as your permanent password." });
+      }
       const activePool = pool || getOrInitPool();
       if (!activePool || !token) {
         return res.status(400).json({ success: false, error: "Invalid or missing reset token." });
@@ -24935,26 +25506,111 @@ If you did not request this, ignore this email.`,
     }
   });
   app.post("/api/enterprise-auth/password/change", requireNeonAuth, async (req, res) => {
-    const user = req.enterpriseUser;
-    const currentPassword = String(req.body?.currentPassword || "");
-    const newPassword = String(req.body?.newPassword || "");
-    const pwCheck = validatePasswordStrength(newPassword);
-    if (!pwCheck.valid) {
-      return res.status(400).json({ success: false, error: pwCheck.errors.join(" ") });
+    try {
+      const user = req.enterpriseUser;
+      const currentPassword = String(req.body?.currentPassword || "");
+      const newPassword = String(req.body?.newPassword || "");
+      const pwCheck = validatePasswordStrength(newPassword);
+      if (!pwCheck.valid) {
+        return res.status(400).json({ success: false, error: pwCheck.errors.join(" ") });
+      }
+      if (!currentPassword) {
+        return res.status(400).json({ success: false, error: "Current password is required." });
+      }
+      if (constantTimeStringMatch(currentPassword, newPassword)) {
+        return res.status(400).json({ success: false, error: "Your new password must be different from your current password." });
+      }
+      const expectedTemp = getSuperAdminTempPassword();
+      if (expectedTemp && constantTimeStringMatch(newPassword, expectedTemp)) {
+        return res.status(400).json({ success: false, error: "Your permanent password cannot match the temporary password." });
+      }
+      const activePool = pool || getOrInitPool();
+      if (!activePool) return res.status(503).json({ success: false, error: "Database unavailable." });
+      const tablesReady = await ensureEnterpriseAuthTables();
+      if (!tablesReady) {
+        return res.status(503).json({ success: false, error: "Authentication tables are not ready in Neon PostgreSQL." });
+      }
+      const credRes = await activePool.query(`SELECT password_hash FROM user_credentials WHERE user_id = $1 LIMIT 1;`, [user.id]);
+      if (!credRes.rows[0] || !verifyPasswordArgon2id(currentPassword, credRes.rows[0].password_hash)) {
+        return res.status(400).json({ success: false, error: "Current password is incorrect." });
+      }
+      const nextHash = hashPasswordArgon2id(newPassword);
+      let ownershipJustClaimed = false;
+      const client = await activePool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          `UPDATE user_credentials
+           SET password_hash = $1, hash_algorithm = 'argon2id', must_change_password = FALSE,
+               password_changed_at = NOW(), failed_attempts = 0, locked_until = NULL, status = 'ACTIVE', updated_at = NOW()
+           WHERE user_id = $2;`,
+          [nextHash, user.id]
+        );
+        if (user.access.isSuperAdmin) {
+          const lockRes = await client.query(`SELECT claimed, claim_disabled FROM platform_ownership WHERE id = 1 FOR UPDATE;`);
+          if (!lockRes.rows[0]?.claimed && !lockRes.rows[0]?.claim_disabled) {
+            await client.query(
+              `UPDATE super_admin_claim_allowlist SET claimed_at = NOW() WHERE LOWER(email) = $1;`,
+              [user.email.toLowerCase().trim()]
+            );
+            await client.query(
+              `UPDATE platform_ownership
+               SET claimed = TRUE, claimed_by_user_id = $1, claimed_by_email = $2, claimed_at = NOW(), claim_disabled = TRUE, updated_at = NOW()
+               WHERE id = 1;`,
+              [user.id, user.email.toLowerCase().trim()]
+            );
+            ownershipJustClaimed = true;
+          }
+        }
+        await client.query("COMMIT");
+      } catch (txErr) {
+        await client.query("ROLLBACK").catch(() => {
+        });
+        throw txErr;
+      } finally {
+        client.release();
+      }
+      const currentToken = extractSessionToken(req) || "";
+      if (currentToken) {
+        await activePool.query(
+          `UPDATE auth_sessions SET is_active = FALSE, revoked_at = NOW()
+           WHERE LOWER(email) = $1 AND is_active = TRUE AND session_token <> $2;`,
+          [user.email.toLowerCase().trim(), currentToken]
+        ).catch(() => {
+        });
+      }
+      if (ownershipJustClaimed) {
+        await recordLoginAudit({
+          userId: user.id,
+          email: user.email,
+          action: "SUPER_ADMIN_CLAIMED",
+          status: "SUCCESS",
+          domain: getRequestHostname(req.headers),
+          ipAddress: getClientIp(req),
+          userAgent: req.headers["user-agent"],
+          details: "Super Admin replaced temporary password with a permanent Argon2id password; public claiming permanently disabled."
+        });
+      }
+      await recordLoginAudit({
+        userId: user.id,
+        email: user.email,
+        action: "PASSWORD_CHANGED",
+        status: "SUCCESS",
+        domain: getRequestHostname(req.headers),
+        ipAddress: getClientIp(req),
+        userAgent: req.headers["user-agent"],
+        details: ownershipJustClaimed ? "Mandatory initial password change completed." : "User changed password."
+      });
+      return res.json({
+        success: true,
+        mustChangePassword: false,
+        ownershipClaimed: ownershipJustClaimed,
+        message: ownershipJustClaimed ? "Permanent password saved and Super Admin claiming is now permanently locked." : "Password updated successfully."
+      });
+    } catch (err) {
+      console.error("[PASSWORD_CHANGE_ERROR]", err?.code || "", err?.message || err);
+      return res.status(500).json({ success: false, error: "Unable to update password right now. Please try again." });
     }
-    const activePool = pool || getOrInitPool();
-    if (!activePool) return res.status(503).json({ success: false, error: "Database unavailable." });
-    const credRes = await activePool.query(`SELECT password_hash FROM user_credentials WHERE user_id = $1 LIMIT 1;`, [user.id]);
-    if (!credRes.rows[0] || !verifyPasswordArgon2id(currentPassword, credRes.rows[0].password_hash)) {
-      return res.status(400).json({ success: false, error: "Current password is incorrect." });
-    }
-    const nextHash = hashPasswordArgon2id(newPassword);
-    await activePool.query(
-      `UPDATE user_credentials SET password_hash = $1, hash_algorithm = 'argon2id', must_change_password = FALSE, password_changed_at = NOW(), updated_at = NOW() WHERE user_id = $2;`,
-      [nextHash, user.id]
-    );
-    await recordLoginAudit({ userId: user.id, email: user.email, action: "PASSWORD_CHANGED", status: "SUCCESS", domain: getRequestHostname(req.headers), ipAddress: getClientIp(req), details: "User changed password." });
-    return res.json({ success: true, message: "Password updated successfully." });
   });
   app.post("/api/enterprise-auth/invite/accept", async (req, res) => {
     try {
@@ -45970,6 +46626,2586 @@ function setupSocialRoutes(app) {
 // src/server/routes/saasRoutes.ts
 init_db();
 init_mailService();
+
+// src/server/routes/tenantPortalRoutes.ts
+var import_crypto16 = __toESM(require("crypto"), 1);
+init_db();
+init_sessionService();
+init_mailService();
+
+// src/server/saas/smtpLoggerService.ts
+init_db();
+init_mailService();
+function escapeHtml7(val) {
+  return String(val ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function safeHref(url) {
+  const s = String(url ?? "").trim();
+  if (/^https?:\/\//i.test(s) || /^mailto:/i.test(s) || s.startsWith("/")) {
+    return escapeHtml7(s);
+  }
+  return "#";
+}
+function buildTenantBrandedEmailHtml(params) {
+  const name = escapeHtml7(params.brand.businessName || "Workspace Notification");
+  const primary = /^#[0-9a-f]{3,8}$/i.test(params.brand.primaryColor || "") ? params.brand.primaryColor : "#0f172a";
+  const accent = /^#[0-9a-f]{3,8}$/i.test(params.brand.secondaryColor || "") ? params.brand.secondaryColor : "#f59e0b";
+  const email = params.brand.contactEmail ? escapeHtml7(params.brand.contactEmail) : "";
+  const phone = params.brand.contactPhone ? escapeHtml7(params.brand.contactPhone) : "";
+  const address = params.brand.address ? escapeHtml7(params.brand.address) : "";
+  return `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;color:#0f172a;">
+      <div style="background:${primary};padding:24px 28px;text-align:center;border-bottom:4px solid ${accent};">
+        <h1 style="color:#ffffff;margin:0;font-size:21px;font-weight:800;letter-spacing:0.04em;">${name}</h1>
+        ${params.badge ? `<p style="color:#e2e8f0;margin:6px 0 0;font-size:11px;font-family:monospace;letter-spacing:0.12em;text-transform:uppercase;">${escapeHtml7(params.badge)}</p>` : ""}
+      </div>
+      <div style="padding:26px 28px;">
+        <h2 style="color:#0f172a;margin:0 0 14px;font-size:19px;font-weight:700;">${escapeHtml7(params.title)}</h2>
+        ${params.recipientName ? `<p style="font-size:15px;margin:0 0 12px;">Hello <strong>${escapeHtml7(params.recipientName)}</strong>,</p>` : ""}
+        ${params.leadParagraph ? `<p style="font-size:14px;margin:0 0 18px;line-height:1.6;color:#334155;">${escapeHtml7(params.leadParagraph)}</p>` : ""}
+        ${params.sectionsHtml}
+        ${params.actionButton ? `
+          <div style="text-align:center;margin:24px 0 14px;">
+            <a href="${safeHref(params.actionButton.url)}" style="background:${accent};color:#0f172a;font-weight:700;font-size:14px;text-decoration:none;padding:12px 26px;border-radius:8px;display:inline-block;">${escapeHtml7(params.actionButton.label)}</a>
+          </div>
+        ` : ""}
+        <hr style="border:0;border-top:1px solid #e2e8f0;margin:24px 0 16px;" />
+        <div style="font-size:12px;color:#64748b;line-height:1.6;">
+          <p style="margin:0 0 4px;"><strong>${name}</strong>${address ? ` &bull; ${address}` : ""}</p>
+          ${email || phone ? `<p style="margin:0 0 4px;">${email ? `Email: <a href="mailto:${email}" style="color:${primary};text-decoration:none;">${email}</a>` : ""}${email && phone ? " &bull; " : ""}${phone ? `Tel: ${phone}` : ""}</p>` : ""}
+          <p style="margin:0;font-size:11px;color:#94a3b8;">${escapeHtml7(params.footerNote || `Sent on behalf of ${params.brand.businessName}.`)}</p>
+        </div>
+      </div>
+    </div>
+  `;
+}
+async function logEmailDelivery(entry) {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) return;
+  try {
+    await ensureSaasTables();
+    const status = entry.result.ok ? "SENT" : entry.result.configured ? "RETRY_QUEUED" : "FAILED";
+    await activePool.query(
+      `INSERT INTO email_delivery_logs (
+         tenant_id, category, recipient, subject, status, provider_source,
+         message_id, attempts, error_message, payload_text, payload_html, last_attempt_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())`,
+      [
+        entry.tenantId ?? null,
+        entry.category,
+        String(entry.recipient || "").slice(0, 320),
+        String(entry.subject || "").slice(0, 300),
+        status,
+        entry.result.source || "unconfigured",
+        entry.result.messageId || null,
+        entry.attempts,
+        entry.result.error ? String(entry.result.error).slice(0, 1e3) : null,
+        entry.result.ok ? null : String(entry.text || "").slice(0, 4e3),
+        entry.result.ok ? null : String(entry.html || "").slice(0, 12e3)
+      ]
+    );
+  } catch (err) {
+    console.warn("[EMAIL_LOG_WRITE_WARN]", err);
+  }
+}
+async function sendLoggedEmail(params) {
+  const maxAttempts = Math.max(1, Math.min(3, params.maxAttempts ?? 2));
+  let lastRes = {
+    ok: false,
+    configured: false,
+    source: "unconfigured",
+    error: "Not attempted"
+  };
+  let attempts = 0;
+  for (let i = 0; i < maxAttempts; i++) {
+    attempts = i + 1;
+    lastRes = params.isAdminNotification ? await sendNotificationEmail(params.subject, params.text, params.html, {
+      to: params.to,
+      replyTo: params.replyTo,
+      skipDeliveryLog: true
+    }) : await sendEmail(params.to, params.subject, params.text, params.html, {
+      replyTo: params.replyTo,
+      skipDeliveryLog: true
+    });
+    if (lastRes.ok || !lastRes.configured) break;
+    const code = String(lastRes.code || "").toUpperCase();
+    if (code === "EAUTH") break;
+    await new Promise((r) => setTimeout(r, 300 * (i + 1)));
+  }
+  await logEmailDelivery({
+    tenantId: params.tenantId ?? null,
+    category: params.category,
+    recipient: params.to,
+    subject: params.subject,
+    result: lastRes,
+    attempts,
+    text: params.text,
+    html: params.html
+  });
+  return lastRes;
+}
+async function retryQueuedEmails(limit = 20) {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) return { attempted: 0, succeeded: 0, failed: 0 };
+  await ensureSaasTables();
+  const cfg = await resolveSmtpSettings();
+  if (!cfg.enabled || !cfg.pass) {
+    return { attempted: 0, succeeded: 0, failed: 0 };
+  }
+  const rowsRes = await activePool.query(
+    `SELECT id, recipient, subject, payload_text, payload_html, attempts
+     FROM email_delivery_logs
+     WHERE status = 'RETRY_QUEUED' AND attempts < 3 AND payload_html IS NOT NULL
+     ORDER BY id ASC
+     LIMIT $1`,
+    [Math.max(1, Math.min(50, limit))]
+  );
+  let succeeded = 0;
+  let failed = 0;
+  for (const row of rowsRes.rows) {
+    const res = await sendEmail(
+      String(row.recipient),
+      String(row.subject),
+      String(row.payload_text || ""),
+      String(row.payload_html || ""),
+      { skipDeliveryLog: true }
+    );
+    const nextAttempts = Number(row.attempts || 1) + 1;
+    if (res.ok) {
+      succeeded++;
+      await activePool.query(
+        `UPDATE email_delivery_logs
+         SET status = 'SENT', message_id = $1, attempts = $2, error_message = NULL,
+             payload_text = NULL, payload_html = NULL, last_attempt_at = NOW()
+         WHERE id = $3`,
+        [res.messageId || null, nextAttempts, row.id]
+      );
+    } else {
+      failed++;
+      const nextStatus = nextAttempts >= 3 ? "FAILED" : "RETRY_QUEUED";
+      await activePool.query(
+        `UPDATE email_delivery_logs
+         SET status = $1, attempts = $2, error_message = $3, last_attempt_at = NOW()
+         WHERE id = $4`,
+        [nextStatus, nextAttempts, String(res.error || "SMTP retry failed").slice(0, 1e3), row.id]
+      );
+    }
+  }
+  return { attempted: rowsRes.rows.length, succeeded, failed };
+}
+
+// src/server/saas/subscriptionEnforcement.ts
+init_db();
+init_mailService();
+var DEFAULT_LIFECYCLE_POLICY = {
+  gracePeriodDays: 7,
+  warningDaysBeforeExpiry: [14, 7, 3, 1],
+  quotaWarningThresholdPct: 80,
+  autoSuspendOnExpiry: true,
+  readOnlyOnExpiry: true,
+  autoRestoreOnPayment: true,
+  allowManualProofSubmission: true,
+  defaultStarterTemplate: "modern-corporate",
+  enforceApiSuspensionOnExpiry: true
+};
+function calcQuota(used, limit) {
+  if (limit < 0) {
+    return { used, limit: -1, remaining: -1, pct: 0, exhausted: false };
+  }
+  const safeLimit = Math.max(0, limit);
+  const remaining = Math.max(0, safeLimit - used);
+  const pct = safeLimit === 0 ? used > 0 ? 100 : 0 : Math.min(100, Math.round(used / safeLimit * 100));
+  return { used, limit: safeLimit, remaining, pct, exhausted: used >= safeLimit };
+}
+async function getLifecyclePolicy(client) {
+  const activePool = client || pool || getOrInitPool();
+  if (!activePool) return DEFAULT_LIFECYCLE_POLICY;
+  try {
+    await ensureSaasTables();
+    const res = await activePool.query(
+      `SELECT value FROM saas_platform_settings WHERE key = 'saas_lifecycle_policy' LIMIT 1`
+    );
+    if (res.rows[0]?.value && typeof res.rows[0].value === "object") {
+      return { ...DEFAULT_LIFECYCLE_POLICY, ...res.rows[0].value };
+    }
+  } catch (err) {
+    console.warn("[LIFECYCLE_POLICY_READ_WARN]", err);
+  }
+  return DEFAULT_LIFECYCLE_POLICY;
+}
+async function saveLifecyclePolicy(partial, updatedBy) {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) throw new Error("Database unavailable");
+  await ensureSaasTables();
+  const current = await getLifecyclePolicy(activePool);
+  const next = {
+    gracePeriodDays: Math.max(0, Math.min(90, Number(partial.gracePeriodDays ?? current.gracePeriodDays))),
+    warningDaysBeforeExpiry: Array.isArray(partial.warningDaysBeforeExpiry) ? partial.warningDaysBeforeExpiry.map((n) => Math.max(1, Math.min(90, Number(n)))).filter((n) => !Number.isNaN(n)) : current.warningDaysBeforeExpiry,
+    quotaWarningThresholdPct: Math.max(50, Math.min(99, Number(partial.quotaWarningThresholdPct ?? current.quotaWarningThresholdPct))),
+    autoSuspendOnExpiry: partial.autoSuspendOnExpiry !== void 0 ? Boolean(partial.autoSuspendOnExpiry) : current.autoSuspendOnExpiry,
+    readOnlyOnExpiry: partial.readOnlyOnExpiry !== void 0 ? Boolean(partial.readOnlyOnExpiry) : current.readOnlyOnExpiry,
+    autoRestoreOnPayment: partial.autoRestoreOnPayment !== void 0 ? Boolean(partial.autoRestoreOnPayment) : current.autoRestoreOnPayment,
+    allowManualProofSubmission: partial.allowManualProofSubmission !== void 0 ? Boolean(partial.allowManualProofSubmission) : current.allowManualProofSubmission,
+    defaultStarterTemplate: String(partial.defaultStarterTemplate || current.defaultStarterTemplate || "modern-corporate"),
+    enforceApiSuspensionOnExpiry: partial.enforceApiSuspensionOnExpiry !== void 0 ? Boolean(partial.enforceApiSuspensionOnExpiry) : current.enforceApiSuspensionOnExpiry
+  };
+  await activePool.query(
+    `INSERT INTO saas_platform_settings (key, value, category, description, updated_at, updated_by)
+     VALUES ('saas_lifecycle_policy', $1::jsonb, 'saas', 'Subscription lifecycle and enforcement policy', NOW(), $2)
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = NOW(), updated_by = $2`,
+    [JSON.stringify(next), updatedBy || SMTP_CANONICAL_USER]
+  );
+  return next;
+}
+async function createTenantNotification(tenantId, params, client) {
+  const runner = client || pool || getOrInitPool();
+  if (!runner) return;
+  try {
+    await runner.query(
+      `INSERT INTO tenant_notifications (tenant_id, category, severity, title, message, action_url)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [tenantId, params.category, params.severity, params.title, params.message, params.actionUrl || "/tenant-portal?tab=billing"]
+    );
+  } catch (err) {
+    console.warn("[TENANT_NOTIFY_INSERT_WARN]", err);
+  }
+}
+async function getTenantEntitlementsAndUsage(tenantId, providedClient) {
+  const runner = providedClient || pool || getOrInitPool();
+  if (!runner) return null;
+  await ensureSaasTables();
+  await ensureApiPlatformTables().catch(() => {
+  });
+  const tRes = await runner.query(`SELECT * FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]);
+  const t = tRes.rows[0];
+  if (!t) return null;
+  const pRes = await runner.query(`SELECT * FROM plans WHERE UPPER(code) = UPPER($1) LIMIT 1`, [t.plan_code]);
+  const p2 = pRes.rows[0] || {
+    name: t.plan_code,
+    max_users: 3,
+    max_projects: 5,
+    max_storage_gb: 5,
+    ai_credits_monthly: 100,
+    max_records: 250,
+    max_branches: 1,
+    api_requests_monthly: 2e3,
+    api_rate_limit_per_min: 30,
+    whatsapp_sms_monthly: 100,
+    emails_monthly: 500,
+    max_file_uploads_mb: 10,
+    enabled_modules: ["dashboard", "billing", "website", "users", "records", "enquiries", "branding", "support", "security"],
+    custom_restrictions: {}
+  };
+  const monthStart = /* @__PURE__ */ new Date();
+  monthStart.setUTCDate(1);
+  monthStart.setUTCHours(0, 0, 0, 0);
+  const [membersRes, recordsRes, branchesRes, emailsRes, smsRes, apiRes, creditsRes] = await Promise.all([
+    runner.query(`SELECT COUNT(*)::int AS cnt FROM tenant_memberships WHERE tenant_id = $1 AND status IN ('ACTIVE','INVITED')`, [tenantId]),
+    runner.query(`SELECT COUNT(*)::int AS cnt FROM tenant_records WHERE tenant_id = $1 AND status <> 'ARCHIVED'`, [tenantId]),
+    runner.query(`SELECT COUNT(*)::int AS cnt FROM tenant_branches WHERE tenant_id = $1 AND status = 'ACTIVE'`, [tenantId]),
+    runner.query(`SELECT COUNT(*)::int AS cnt FROM email_delivery_logs WHERE tenant_id = $1 AND status = 'SENT' AND created_at >= $2`, [tenantId, monthStart]).catch(() => ({ rows: [{ cnt: 0 }] })),
+    runner.query(`SELECT COALESCE(SUM(quantity), 0)::int AS cnt FROM usage_events WHERE tenant_id = $1 AND event_type IN ('SMS_SENT','WHATSAPP_SENT') AND created_at >= $2`, [tenantId, monthStart]).catch(() => ({ rows: [{ cnt: 0 }] })),
+    runner.query(`SELECT COUNT(*)::int AS cnt FROM api_requests_log WHERE tenant_id = $1 AND timestamp >= $2`, [tenantId, monthStart]).catch(() => ({ rows: [{ cnt: 0 }] })),
+    runner.query(`SELECT COALESCE(SUM(quantity), 0)::int AS cnt FROM usage_events WHERE tenant_id = $1 AND unit = 'credit' AND created_at >= $2`, [tenantId, monthStart]).catch(() => ({ rows: [{ cnt: 0 }] }))
+  ]);
+  const now = Date.now();
+  const expiresAtDate = t.subscription_expires_at ? new Date(t.subscription_expires_at) : null;
+  const graceEndsDate = t.grace_ends_at ? new Date(t.grace_ends_at) : null;
+  const daysUntilExpiry = expiresAtDate ? Math.ceil((expiresAtDate.getTime() - now) / (1e3 * 60 * 60 * 24)) : null;
+  let subStatus = String(t.subscription_status || t.status || "ACTIVE").toUpperCase();
+  if (t.status === "SUSPENDED") subStatus = "SUSPENDED";
+  if (t.status === "PENDING_APPROVAL") subStatus = "PENDING_APPROVAL";
+  if (!t.is_flagship && expiresAtDate && expiresAtDate.getTime() <= now && subStatus === "ACTIVE") {
+    if (graceEndsDate && graceEndsDate.getTime() > now) subStatus = "GRACE_PERIOD";
+    else subStatus = t.is_read_only ? "READ_ONLY" : "EXPIRED";
+  }
+  const isSuspendedOrExpired = ["SUSPENDED", "EXPIRED", "READ_ONLY", "PENDING_APPROVAL"].includes(subStatus) && !t.is_flagship;
+  const enabledModules = Array.isArray(p2.enabled_modules) ? p2.enabled_modules.map((m) => String(m).toLowerCase()) : ["dashboard", "billing", "website", "users", "records", "enquiries", "branding", "support", "security"];
+  const storageUsedGb = Number((Number(t.storage_usage_bytes || 0) / (1024 * 1024 * 1024)).toFixed(3));
+  const usedUsers = Number(membersRes.rows[0]?.cnt || 0);
+  const usedRecords = Number(recordsRes.rows[0]?.cnt || 0);
+  const usedBranches = Number(branchesRes.rows[0]?.cnt || 0);
+  const usedApi = Number(apiRes.rows[0]?.cnt || 0);
+  const usedEmails = Number(emailsRes.rows[0]?.cnt || 0);
+  const usedSms = Number(smsRes.rows[0]?.cnt || 0);
+  const usedCredits = Number(creditsRes.rows[0]?.cnt || 0);
+  return {
+    tenantId,
+    tenantName: String(t.name),
+    tenantSlug: String(t.slug),
+    tenantEmail: String(t.email || ""),
+    planCode: String(t.plan_code),
+    planName: String(p2.name || t.plan_code),
+    subscriptionStatus: subStatus,
+    isReadOnly: Boolean(t.is_read_only) || ["READ_ONLY", "EXPIRED", "SUSPENDED"].includes(subStatus),
+    isFlagship: Boolean(t.is_flagship),
+    isSuspendedOrExpired,
+    subscriptionExpiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
+    graceEndsAt: graceEndsDate ? graceEndsDate.toISOString() : null,
+    daysUntilExpiry,
+    suspendedReason: t.suspended_reason || null,
+    enabledModules: t.is_flagship ? Array.from(/* @__PURE__ */ new Set([...enabledModules, "dashboard", "billing", "website", "cms", "users", "records", "branches", "branding", "enquiries", "communications", "api", "support", "analytics", "security", "projects", "documents", "crm"])) : enabledModules,
+    customRestrictions: p2.custom_restrictions && typeof p2.custom_restrictions === "object" ? p2.custom_restrictions : {},
+    maxFileUploadsMb: Number(p2.max_file_uploads_mb ?? 10),
+    apiRateLimitPerMin: Number(p2.api_rate_limit_per_min ?? 30),
+    quotas: {
+      users: calcQuota(usedUsers, Number(p2.max_users ?? 3)),
+      records: calcQuota(usedRecords, Number(p2.max_records ?? 250)),
+      branches: calcQuota(usedBranches, Number(p2.max_branches ?? 1)),
+      storageGb: calcQuota(storageUsedGb, Number(p2.max_storage_gb ?? 5)),
+      apiRequests: calcQuota(usedApi, Number(p2.api_requests_monthly ?? 2e3)),
+      emails: calcQuota(usedEmails, Number(p2.emails_monthly ?? 500)),
+      whatsappSms: calcQuota(usedSms, Number(p2.whatsapp_sms_monthly ?? 100)),
+      aiCredits: calcQuota(usedCredits, Number(p2.ai_credits_monthly ?? 100))
+    }
+  };
+}
+async function assertTenantModuleAccess(tenantId, moduleSlug, options) {
+  const snap = await getTenantEntitlementsAndUsage(tenantId);
+  if (!snap) {
+    return { allowed: false, statusCode: 404, code: "TENANT_NOT_FOUND", error: "Tenant workspace not found." };
+  }
+  const mod = moduleSlug.toLowerCase();
+  const alwaysAllowed = ["dashboard", "billing", "support", "security", "notifications"];
+  if (!options?.allowWhenSuspended && snap.isSuspendedOrExpired && !alwaysAllowed.includes(mod)) {
+    return {
+      allowed: false,
+      statusCode: 402,
+      code: `SUBSCRIPTION_${snap.subscriptionStatus}`,
+      error: `Your subscription is currently ${snap.subscriptionStatus.replace(/_/g, " ")}. Please renew or complete payment verification in Billing to restore access.`,
+      snapshot: snap
+    };
+  }
+  if (!snap.isFlagship && !alwaysAllowed.includes(mod) && !snap.enabledModules.includes(mod)) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      code: "MODULE_NOT_IN_PLAN",
+      error: `The "${moduleSlug}" module is not included in your current ${snap.planName} plan. Upgrade your subscription to unlock it.`,
+      snapshot: snap
+    };
+  }
+  return { allowed: true, statusCode: 200, snapshot: snap };
+}
+async function assertTenantWritable(tenantId) {
+  const snap = await getTenantEntitlementsAndUsage(tenantId);
+  if (!snap) {
+    return { allowed: false, statusCode: 404, code: "TENANT_NOT_FOUND", error: "Tenant workspace not found." };
+  }
+  if (snap.isFlagship) return { allowed: true, statusCode: 200, snapshot: snap };
+  if (snap.subscriptionStatus === "PENDING_APPROVAL") {
+    return {
+      allowed: false,
+      statusCode: 402,
+      code: "SUBSCRIPTION_PENDING_APPROVAL",
+      error: "Your tenant subscription is awaiting payment verification. Editing is unlocked once your payment is verified.",
+      snapshot: snap
+    };
+  }
+  if (snap.isReadOnly || snap.isSuspendedOrExpired) {
+    return {
+      allowed: false,
+      statusCode: 402,
+      code: `SUBSCRIPTION_${snap.subscriptionStatus}`,
+      error: `Your workspace is in ${snap.subscriptionStatus.replace(/_/g, " ")} mode. You can still view records, export data, and renew in Billing.`,
+      snapshot: snap
+    };
+  }
+  return { allowed: true, statusCode: 200, snapshot: snap };
+}
+async function assertTenantQuota(tenantId, metric, delta = 1) {
+  const snap = await getTenantEntitlementsAndUsage(tenantId);
+  if (!snap) {
+    return { allowed: false, statusCode: 404, code: "TENANT_NOT_FOUND", error: "Tenant workspace not found." };
+  }
+  if (snap.isFlagship) return { allowed: true, statusCode: 200, snapshot: snap };
+  if (snap.isSuspendedOrExpired && metric !== "emails") {
+    return {
+      allowed: false,
+      statusCode: 402,
+      code: `SUBSCRIPTION_${snap.subscriptionStatus}`,
+      error: `Subscription is ${snap.subscriptionStatus.replace(/_/g, " ")}. Renew in Billing to resume this action.`,
+      snapshot: snap
+    };
+  }
+  let q;
+  let label;
+  switch (metric) {
+    case "users":
+      q = snap.quotas.users;
+      label = "staff/user accounts";
+      break;
+    case "records":
+      q = snap.quotas.records;
+      label = "records";
+      break;
+    case "branches":
+      q = snap.quotas.branches;
+      label = "branches/locations";
+      break;
+    case "storage_bytes":
+      q = snap.quotas.storageGb;
+      label = "storage (GB)";
+      delta = delta / (1024 * 1024 * 1024);
+      break;
+    case "api_requests":
+      q = snap.quotas.apiRequests;
+      label = "monthly API requests";
+      break;
+    case "emails":
+      q = snap.quotas.emails;
+      label = "monthly emails";
+      break;
+    case "whatsapp_sms":
+      q = snap.quotas.whatsappSms;
+      label = "monthly SMS/WhatsApp messages";
+      break;
+    default:
+      return { allowed: true, statusCode: 200, snapshot: snap };
+  }
+  if (q.limit >= 0 && q.used + delta > q.limit) {
+    await createTenantNotification(tenantId, {
+      category: "QUOTA",
+      severity: "CRITICAL",
+      title: `Quota Exhausted: ${label}`,
+      message: `Your ${snap.planName} plan limit (${q.limit} ${label}) has been reached. Upgrade your plan in Billing to continue.`
+    }).catch(() => {
+    });
+    return {
+      allowed: false,
+      statusCode: 429,
+      code: "QUOTA_EXCEEDED",
+      error: `Plan limit reached: your ${snap.planName} plan allows up to ${q.limit} ${label}. Upgrade your subscription to increase this quota.`,
+      snapshot: snap
+    };
+  }
+  if (q.limit > 0) {
+    const policy = await getLifecyclePolicy();
+    const nextPct = Math.round((q.used + delta) / q.limit * 100);
+    if (nextPct >= policy.quotaWarningThresholdPct && q.pct < policy.quotaWarningThresholdPct) {
+      await createTenantNotification(tenantId, {
+        category: "QUOTA",
+        severity: "WARNING",
+        title: `Approaching Quota Limit: ${label} (${nextPct}%)`,
+        message: `You have used ${Math.round((q.used + delta) * 100) / 100} of ${q.limit} ${label} on your ${snap.planName} plan.`
+      }).catch(() => {
+      });
+      if (snap.tenantEmail) {
+        sendLoggedEmail({
+          tenantId,
+          category: "QUOTA_WARNING",
+          to: snap.tenantEmail,
+          subject: `[${snap.tenantName}] Approaching ${label} limit (${nextPct}%)`,
+          text: `Your ${snap.planName} plan has reached ${nextPct}% of its ${label} quota (${q.used + delta}/${q.limit}).`,
+          html: buildTenantBrandedEmailHtml({
+            brand: { businessName: snap.tenantName, contactEmail: snap.tenantEmail },
+            title: `Approaching ${label} Limit`,
+            badge: `QUOTA ALERT \u2022 ${nextPct}% USED`,
+            recipientName: snap.tenantName,
+            leadParagraph: `Your ${snap.planName} subscription is approaching its monthly limit for ${label}.`,
+            sectionsHtml: `<p style="font-size:14px;color:#334155;">Current usage: <strong>${Math.round((q.used + delta) * 100) / 100} / ${q.limit} ${label}</strong>. Upgrade your plan anytime to avoid service interruption.</p>`
+          })
+        }).catch(() => {
+        });
+      }
+    }
+  }
+  return { allowed: true, statusCode: 200, snapshot: snap };
+}
+async function restoreTenantAfterVerifiedPayment(client, params) {
+  const policy = await getLifecyclePolicy(client);
+  const planRes = await client.query(`SELECT * FROM plans WHERE UPPER(code) = UPPER($1) LIMIT 1`, [params.planCode]);
+  const plan = planRes.rows[0];
+  const cycleDays = String(params.billingCycle).toUpperCase() === "ANNUAL" ? 365 : Number(plan?.billing_cycle_days || 30);
+  const graceDays = Number(plan?.grace_period_days ?? policy.gracePeriodDays ?? 7);
+  const planCredits = Number(plan?.ai_credits_monthly || 100);
+  const apiMonthlyQuota = Number(plan?.api_requests_monthly ?? 0);
+  const apiRateLimit = Number(plan?.api_rate_limit_per_min ?? 60);
+  const curRes = await client.query(`SELECT * FROM tenants WHERE id = $1 FOR UPDATE`, [params.tenantId]);
+  const cur = curRes.rows[0];
+  if (!cur) throw new Error("Tenant not found during restoration.");
+  const baseMs = cur.subscription_expires_at && new Date(cur.subscription_expires_at).getTime() > Date.now() ? new Date(cur.subscription_expires_at).getTime() : Date.now();
+  const newExpiresAt = new Date(baseMs + cycleDays * 864e5);
+  const newGraceEndsAt = new Date(newExpiresAt.getTime() + graceDays * 864e5);
+  const updTenant = await client.query(
+    `UPDATE tenants
+     SET status = 'ACTIVE',
+         subscription_status = 'ACTIVE',
+         publish_status = CASE WHEN publish_status = 'DRAFT' THEN 'PUBLISHED' ELSE publish_status END,
+         is_read_only = FALSE,
+         suspended_reason = NULL,
+         suspended_at = NULL,
+         plan_code = $1,
+         subscription_expires_at = $2,
+         grace_ends_at = $3,
+         ai_credits_balance = GREATEST(ai_credits_balance, $4),
+         last_expiry_notified_at = NULL,
+         last_quota_notified_at = NULL,
+         updated_at = NOW()
+     WHERE id = $5
+     RETURNING *`,
+    [String(params.planCode).toUpperCase(), newExpiresAt, newGraceEndsAt, planCredits, params.tenantId]
+  );
+  if (params.subscriptionId) {
+    await client.query(
+      `UPDATE subscriptions
+       SET status = 'ACTIVE', confirmed_at = NOW(), confirmed_by = $1, renewal_date = $2, updated_at = NOW()
+       WHERE id = $3`,
+      [params.confirmedBy, newExpiresAt, params.subscriptionId]
+    );
+  }
+  if (params.invoiceId) {
+    await client.query(
+      `UPDATE tenant_invoices
+       SET status = 'PAID', paid_at = NOW(), verified_by = $1, period_start = NOW(), period_end = $2, updated_at = NOW()
+       WHERE id = $3`,
+      [params.confirmedBy, newExpiresAt, params.invoiceId]
+    );
+  } else if (params.subscriptionId) {
+    await client.query(
+      `UPDATE tenant_invoices
+       SET status = 'PAID', paid_at = NOW(), verified_by = $1, period_start = NOW(), period_end = $2, updated_at = NOW()
+       WHERE subscription_id = $3`,
+      [params.confirmedBy, newExpiresAt, params.subscriptionId]
+    ).catch(() => {
+    });
+  }
+  if (policy.autoRestoreOnPayment) {
+    await client.query(
+      `UPDATE api_entitlements
+       SET status = 'ACTIVE',
+           monthly_quota = CASE WHEN $1 = -1 THEN -1 ELSE GREATEST(monthly_quota, $1) END,
+           rate_limit_per_minute = GREATEST(rate_limit_per_minute, $2),
+           expires_at = $3,
+           updated_at = NOW()
+       WHERE tenant_id = $4 AND status IN ('SUSPENDED','EXPIRED','QUOTA_EXHAUSTED')`,
+      [apiMonthlyQuota, apiRateLimit, newExpiresAt, params.tenantId]
+    ).catch(() => {
+    });
+    await client.query(
+      `UPDATE api_keys
+       SET status = 'ACTIVE', expires_at = $1, updated_at = NOW()
+       WHERE tenant_id = $2 AND status IN ('SUSPENDED','EXPIRED')`,
+      [newExpiresAt, params.tenantId]
+    ).catch(() => {
+    });
+  }
+  await createTenantNotification(
+    params.tenantId,
+    {
+      category: "BILLING",
+      severity: "SUCCESS",
+      title: "Subscription Verified & Services Restored",
+      message: `Your ${params.planCode} (${params.billingCycle}) subscription is active until ${newExpiresAt.toISOString().slice(0, 10)}. All eligible modules and API credentials are active.`,
+      actionUrl: "/tenant-portal?tab=billing"
+    },
+    client
+  );
+  return { tenant: updTenant.rows[0], newExpiresAt };
+}
+async function runLifecycleSweep() {
+  const activePool = pool || getOrInitPool();
+  if (!activePool) {
+    return { checkedTenants: 0, warned: 0, movedToGrace: 0, suspendedOrReadOnly: 0, apiSuspended: 0 };
+  }
+  await ensureSaasTables();
+  await ensureApiPlatformTables().catch(() => {
+  });
+  const policy = await getLifecyclePolicy(activePool);
+  const res = await activePool.query(
+    `SELECT * FROM tenants WHERE is_flagship = FALSE AND status <> 'PENDING_APPROVAL'`
+  );
+  const now = Date.now();
+  let warned = 0;
+  let movedToGrace = 0;
+  let suspendedOrReadOnly = 0;
+  let apiSuspended = 0;
+  for (const t of res.rows) {
+    if (!t.subscription_expires_at) continue;
+    const expMs = new Date(t.subscription_expires_at).getTime();
+    const graceMs = t.grace_ends_at ? new Date(t.grace_ends_at).getTime() : expMs + policy.gracePeriodDays * 864e5;
+    const daysLeft = Math.ceil((expMs - now) / 864e5);
+    if (daysLeft > 0 && policy.warningDaysBeforeExpiry.includes(daysLeft) && (!t.last_expiry_notified_at || now - new Date(t.last_expiry_notified_at).getTime() > 20 * 3600 * 1e3)) {
+      await activePool.query(`UPDATE tenants SET last_expiry_notified_at = NOW() WHERE id = $1`, [t.id]);
+      await createTenantNotification(t.id, {
+        category: "EXPIRY",
+        severity: "WARNING",
+        title: `Subscription Expires in ${daysLeft} Day${daysLeft === 1 ? "" : "s"}`,
+        message: `Renew your ${t.plan_code} plan before ${new Date(expMs).toISOString().slice(0, 10)} to avoid entering grace period or read-only mode.`
+      });
+      if (t.email) {
+        sendLoggedEmail({
+          tenantId: t.id,
+          category: "EXPIRY_WARNING",
+          to: t.email,
+          subject: `[${t.name}] Subscription renews in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`,
+          text: `Your ${t.plan_code} subscription expires on ${new Date(expMs).toISOString().slice(0, 10)}. Please renew in your Tenant Portal.`,
+          html: buildTenantBrandedEmailHtml({
+            brand: { businessName: t.name, contactEmail: t.email },
+            title: `Subscription Expiring in ${daysLeft} Day${daysLeft === 1 ? "" : "s"}`,
+            badge: "RENEWAL REMINDER",
+            recipientName: t.name,
+            leadParagraph: `Your ${t.plan_code} subscription expires on ${new Date(expMs).toISOString().slice(0, 10)}. Renew early so your website and API services continue uninterrupted.`,
+            sectionsHtml: `<p style="font-size:13px;color:#334155;">No data is ever deleted on expiration. After a ${policy.gracePeriodDays}-day grace period, editing and API services pause until renewal is verified.</p>`
+          })
+        }).catch(() => {
+        });
+      }
+      warned++;
+    }
+    if (expMs <= now && graceMs > now && t.subscription_status === "ACTIVE") {
+      await activePool.query(
+        `UPDATE tenants SET subscription_status = 'GRACE_PERIOD', grace_ends_at = $1, updated_at = NOW() WHERE id = $2`,
+        [new Date(graceMs), t.id]
+      );
+      await createTenantNotification(t.id, {
+        category: "EXPIRY",
+        severity: "WARNING",
+        title: "Subscription Expired \u2014 Grace Period Active",
+        message: `Your plan expired on ${new Date(expMs).toISOString().slice(0, 10)}. You have until ${new Date(graceMs).toISOString().slice(0, 10)} to renew before services pause.`
+      });
+      movedToGrace++;
+    }
+    if (policy.autoSuspendOnExpiry && graceMs <= now && !["READ_ONLY", "SUSPENDED"].includes(t.subscription_status)) {
+      const nextStatus = policy.readOnlyOnExpiry ? "READ_ONLY" : "SUSPENDED";
+      await activePool.query(
+        `UPDATE tenants
+         SET subscription_status = $1,
+             is_read_only = TRUE,
+             suspended_reason = 'Subscription expired beyond grace period',
+             suspended_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $2`,
+        [nextStatus, t.id]
+      );
+      if (policy.enforceApiSuspensionOnExpiry) {
+        const kRes = await activePool.query(
+          `UPDATE api_keys SET status = 'SUSPENDED', updated_at = NOW() WHERE tenant_id = $1 AND status = 'ACTIVE'`,
+          [t.id]
+        ).catch(() => ({ rowCount: 0 }));
+        await activePool.query(
+          `UPDATE api_entitlements SET status = 'SUSPENDED', updated_at = NOW() WHERE tenant_id = $1 AND status = 'ACTIVE'`,
+          [t.id]
+        ).catch(() => {
+        });
+        apiSuspended += Number(kRes.rowCount || 0);
+      }
+      await createTenantNotification(t.id, {
+        category: "SUSPENSION",
+        severity: "CRITICAL",
+        title: `Workspace Placed in ${nextStatus.replace(/_/g, " ")} Mode`,
+        message: "Your subscription expired. All records are safely preserved. Visit Billing to renew and automatically restore full access."
+      });
+      if (t.email) {
+        sendLoggedEmail({
+          tenantId: t.id,
+          category: "SUBSCRIPTION_SUSPENDED",
+          to: t.email,
+          subject: `[${t.name}] Action Required \u2014 Subscription Expired`,
+          text: `Your ${t.plan_code} subscription has passed its grace period. Your data is preserved. Renew in Billing to restore all services immediately.`,
+          html: buildTenantBrandedEmailHtml({
+            brand: { businessName: t.name, contactEmail: t.email },
+            title: "Subscription Expired \u2014 Renew to Restore Access",
+            badge: nextStatus.replace(/_/g, " "),
+            recipientName: t.name,
+            leadParagraph: "Your subscription has passed its grace period. Editing and API access are paused while your data remains safely preserved.",
+            sectionsHtml: `<p style="font-size:13px;color:#334155;">Sign in to your Tenant Portal and open <strong>Billing & Renewals</strong> to complete renewal and automatically restore all services.</p>`
+          })
+        }).catch(() => {
+        });
+      }
+      await activePool.query(
+        `INSERT INTO platform_audit_logs (tenant_id, user_id, user_email, action, resource_type, resource_id, metadata)
+         VALUES ($1, 'system', $2, 'AUTO_SUSPENDED_EXPIRED', 'SAAS_TENANT', $3, $4::jsonb)`,
+        [t.id, SMTP_CANONICAL_USER, String(t.id), JSON.stringify({ nextStatus, expiredAt: t.subscription_expires_at })]
+      ).catch(() => {
+      });
+      suspendedOrReadOnly++;
+    }
+  }
+  if (policy.enforceApiSuspensionOnExpiry) {
+    const expApi = await activePool.query(
+      `UPDATE api_entitlements SET status = 'EXPIRED', updated_at = NOW()
+       WHERE status = 'ACTIVE' AND expires_at IS NOT NULL AND expires_at <= NOW()`
+    ).catch(() => ({ rowCount: 0 }));
+    const expKeys = await activePool.query(
+      `UPDATE api_keys SET status = 'EXPIRED', updated_at = NOW()
+       WHERE status = 'ACTIVE' AND expires_at IS NOT NULL AND expires_at <= NOW()`
+    ).catch(() => ({ rowCount: 0 }));
+    apiSuspended += Number(expApi.rowCount || 0) + Number(expKeys.rowCount || 0);
+  }
+  return {
+    checkedTenants: res.rows.length,
+    warned,
+    movedToGrace,
+    suspendedOrReadOnly,
+    apiSuspended
+  };
+}
+
+// src/server/routes/tenantPortalRoutes.ts
+var NEUTRAL_STARTER_TEMPLATES = /* @__PURE__ */ new Set([
+  "modern-corporate",
+  "minimal-editorial",
+  "bold-industrial",
+  "clean-academy"
+]);
+var publicRateMap = /* @__PURE__ */ new Map();
+function checkPublicRateLimit(key, maxRequests, windowMs) {
+  const now = Date.now();
+  const entry = publicRateMap.get(key);
+  if (!entry || entry.resetAt <= now) {
+    publicRateMap.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) return false;
+  entry.count += 1;
+  return true;
+}
+function getClientIp2(req) {
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) return fwd.split(",")[0].trim();
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+function sanitizeText(val, maxLen = 500) {
+  return String(val ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim().slice(0, maxLen);
+}
+function sanitizeUrl(val, allowRelative = true) {
+  const s = String(val ?? "").trim().slice(0, 1e3);
+  if (!s) return "";
+  if (/^https?:\/\//i.test(s)) return s;
+  if (allowRelative && s.startsWith("/") && !s.startsWith("//")) return s;
+  return "";
+}
+function sanitizeHexColor(val, fallback) {
+  const s = String(val ?? "").trim();
+  return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fallback;
+}
+function slugify(raw) {
+  const s = raw.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+  return s || `workspace-${import_crypto16.default.randomBytes(3).toString("hex")}`;
+}
+function getCookieOpts(req, maxAge) {
+  const isHttps = Boolean(req.secure || req.headers["x-forwarded-proto"] === "https" || process.env.NODE_ENV === "production");
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? "none" : "lax",
+    path: "/",
+    ...isHttps ? { partitioned: true } : {},
+    ...typeof maxAge === "number" ? { maxAge } : {}
+  };
+}
+async function isSameOriginSafe(req) {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) return true;
+  if (typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ")) {
+    return true;
+  }
+  const origin = req.headers.origin;
+  if (!origin || typeof origin !== "string") return true;
+  const originHost = normalizeHostname(origin);
+  if (!originHost) return false;
+  const reqHost = normalizeHostname(
+    typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"].split(",")[0] : String(req.headers.host || "")
+  );
+  if (reqHost && originHost === reqHost) return true;
+  return isRegisteredActiveDomain(originHost);
+}
+async function requireEnterpriseUser(req, res, next) {
+  try {
+    if (!await isSameOriginSafe(req)) {
+      return res.status(403).json({ error: "Cross-origin state-changing request rejected." });
+    }
+    const user = await resolveAuthenticatedEnterpriseUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Authentication required. Please sign in with your account." });
+    }
+    req.enterpriseUser = user;
+    next();
+  } catch (err) {
+    console.error("[PORTAL_AUTH_ERR]", err);
+    return res.status(500).json({ error: "Failed to verify authentication session." });
+  }
+}
+async function requireSuperAdminUser(req, res, next) {
+  try {
+    if (!await isSameOriginSafe(req)) {
+      return res.status(403).json({ error: "Cross-origin state-changing request rejected." });
+    }
+    const user = await resolveAuthenticatedEnterpriseUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Super Admin authentication required." });
+    }
+    if (!user.access.isSuperAdmin) {
+      return res.status(403).json({ error: "Forbidden: Super Admin privileges required." });
+    }
+    req.enterpriseUser = user;
+    next();
+  } catch (err) {
+    console.error("[SUPER_ADMIN_AUTH_ERR]", err);
+    return res.status(500).json({ error: "Failed to verify Super Admin privileges." });
+  }
+}
+async function userCanAccessTenant(user, tenantId) {
+  if (user.access.isSuperAdmin) {
+    return { allowed: true, role: "SUPER_ADMIN" };
+  }
+  const activePool = pool || getOrInitPool();
+  if (!activePool) return { allowed: false, role: "" };
+  await ensureSaasTables();
+  const ownerRes = await activePool.query(
+    `SELECT owner_user_id, email FROM tenants WHERE id = $1 LIMIT 1`,
+    [tenantId]
+  );
+  const t = ownerRes.rows[0];
+  if (!t) return { allowed: false, role: "" };
+  if (t.owner_user_id && Number(t.owner_user_id) === user.id) {
+    return { allowed: true, role: "OWNER" };
+  }
+  const memRes = await activePool.query(
+    `SELECT role, status FROM tenant_memberships
+     WHERE tenant_id = $1 AND (LOWER(email) = $2 OR user_id = $3 OR user_id = $4)
+     AND status IN ('ACTIVE','INVITED')
+     LIMIT 1`,
+    [tenantId, user.email.toLowerCase(), user.uid, String(user.id)]
+  );
+  if (memRes.rows[0]) {
+    return { allowed: true, role: String(memRes.rows[0].role || "MEMBER").toUpperCase() };
+  }
+  return { allowed: false, role: "" };
+}
+function requireTenantAccess(paramName = "tenantId") {
+  return async (req, res, next) => {
+    try {
+      if (!await isSameOriginSafe(req)) {
+        return res.status(403).json({ error: "Cross-origin state-changing request rejected." });
+      }
+      const user = await resolveAuthenticatedEnterpriseUser(req);
+      if (!user) {
+        return res.status(401).json({ error: "Authentication required. Please sign in to access your Tenant Portal." });
+      }
+      const tenantId = Number(req.params[paramName] || req.body?.tenantId);
+      if (!Number.isInteger(tenantId) || tenantId <= 0) {
+        return res.status(400).json({ error: "Invalid tenant identifier." });
+      }
+      const access = await userCanAccessTenant(user, tenantId);
+      if (!access.allowed) {
+        return res.status(403).json({ error: "Forbidden: you do not have access to this tenant workspace." });
+      }
+      req.enterpriseUser = user;
+      req.tenantMembershipRole = access.role;
+      next();
+    } catch (err) {
+      console.error("[TENANT_ACCESS_ERR]", err);
+      return res.status(500).json({ error: "Failed to authorize tenant access." });
+    }
+  };
+}
+function makeInvoiceNumber() {
+  return `INV-${(/* @__PURE__ */ new Date()).getUTCFullYear()}-${import_crypto16.default.randomBytes(3).toString("hex").toUpperCase()}`;
+}
+function makeTicketNumber() {
+  return `TKT-${Date.now().toString(36).toUpperCase()}-${import_crypto16.default.randomBytes(2).toString("hex").toUpperCase()}`;
+}
+async function getAdminAlertEmail() {
+  const activePool = pool || getOrInitPool();
+  if (activePool) {
+    try {
+      const res = await activePool.query(
+        `SELECT value FROM saas_platform_settings WHERE key = 'saas_payment_config' LIMIT 1`
+      );
+      const email = res.rows[0]?.value?.contactEmail;
+      if (typeof email === "string" && email.includes("@")) return email.trim();
+    } catch {
+    }
+  }
+  return process.env.ADMIN_ALERT_EMAIL || DEFAULT_SAAS_PAYMENT_CONFIG.contactEmail || SMTP_CANONICAL_USER;
+}
+function formatWebsiteRow(r) {
+  return {
+    id: r.id,
+    tenantId: r.tenant_id,
+    slug: r.slug,
+    businessName: r.business_name,
+    tagline: r.tagline || "",
+    logoUrl: r.logo_url || "",
+    faviconUrl: r.favicon_url || "",
+    themeTemplate: r.theme_template || "modern-corporate",
+    primaryColor: r.primary_color || "#0f172a",
+    secondaryColor: r.secondary_color || "#f59e0b",
+    accentColor: r.accent_color || "#0284c7",
+    fontFamily: r.font_family || "Inter",
+    heroTitle: r.hero_title || "",
+    heroSubtitle: r.hero_subtitle || "",
+    heroCtaText: r.hero_cta_text || "Get in Touch",
+    heroCtaLink: r.hero_cta_link || "#contact",
+    heroImageUrl: r.hero_image_url || "",
+    aboutContent: r.about_content || "",
+    services: Array.isArray(r.services_json) ? r.services_json : [],
+    gallery: Array.isArray(r.gallery_json) ? r.gallery_json : [],
+    blog: Array.isArray(r.blog_json) ? r.blog_json : [],
+    testimonials: Array.isArray(r.testimonials_json) ? r.testimonials_json : [],
+    faqs: Array.isArray(r.faqs_json) ? r.faqs_json : [],
+    contactEmail: r.contact_email || "",
+    contactPhone: r.contact_phone || "",
+    whatsappNumber: r.whatsapp_number || "",
+    address: r.address || "",
+    city: r.city || "",
+    country: r.country || "",
+    socialLinks: r.social_links_json && typeof r.social_links_json === "object" ? r.social_links_json : {},
+    navLinks: Array.isArray(r.nav_links_json) ? r.nav_links_json : [],
+    footerText: r.footer_text || "",
+    seoTitle: r.seo_title || "",
+    seoDescription: r.seo_description || "",
+    ogImageUrl: r.og_image_url || "",
+    adsensePublisherId: r.adsense_publisher_id || "",
+    customDomain: r.custom_domain || "",
+    published: Boolean(r.published),
+    maintenanceMode: Boolean(r.maintenance_mode),
+    maintenanceMessage: r.maintenance_message || "We are currently updating our website. Please check back shortly.",
+    publishedAt: r.published_at,
+    updatedAt: r.updated_at
+  };
+}
+function buildNeutralWebsiteDefaults(params) {
+  const safeTemplate = NEUTRAL_STARTER_TEMPLATES.has(params.template) ? params.template : "modern-corporate";
+  return {
+    themeTemplate: safeTemplate,
+    heroTitle: `Welcome to ${params.businessName}`,
+    heroSubtitle: "Configure this headline, your services, branding colors, and contact details from your Tenant Portal.",
+    aboutContent: `${params.businessName} is an independent organization. Update this section inside your Tenant Portal under Website Builder to tell visitors about your mission, history, and leadership.`,
+    footerText: `\xA9 ${(/* @__PURE__ */ new Date()).getUTCFullYear()} ${params.businessName}. All rights reserved.`,
+    seoTitle: `${params.businessName} \u2014 Official Website`,
+    seoDescription: `Official website of ${params.businessName}. Contact us to learn more about our services and offerings.`
+  };
+}
+function setupTenantPortalRoutes(app) {
+  app.use(["/api/tenant-portal", "/api/public/site", "/api/saas/admin", "/api/saas/register"], async (_req, _res, next) => {
+    try {
+      await ensureSaasTables();
+      await ensureEnterpriseAuthTables();
+    } catch (err) {
+      console.warn("[PORTAL_ENSURE_WARN]", err);
+    }
+    next();
+  });
+  app.post("/api/saas/register", async (req, res) => {
+    const ip = getClientIp2(req);
+    if (!checkPublicRateLimit(`reg:${ip}`, 8, 15 * 60 * 1e3)) {
+      return res.status(429).json({ error: "Too many registration attempts. Please try again in 15 minutes." });
+    }
+    const body = req.body || {};
+    if (body.website_hp || body.honeypot) {
+      return res.status(200).json({ success: true, message: "Registration received." });
+    }
+    const businessName = sanitizeText(body.name || body.businessName, 140);
+    const fullName = sanitizeText(body.fullName || body.ownerName || businessName, 120);
+    const email = sanitizeText(body.email, 200).toLowerCase();
+    const password = String(body.password || "");
+    const phone = sanitizeText(body.phone, 50);
+    const address = sanitizeText(body.address, 250);
+    const city = sanitizeText(body.city, 100);
+    const country = sanitizeText(body.country || "Cameroon", 80);
+    const planCode = sanitizeText(body.planCode || "STARTER", 40).toUpperCase();
+    const billingCycle = String(body.billingCycle || "MONTHLY").toUpperCase() === "ANNUAL" ? "ANNUAL" : "MONTHLY";
+    const paymentMethod = sanitizeText(body.paymentMethod || "MTN_MOMO", 40).toUpperCase();
+    const paymentReference = sanitizeText(body.paymentReference, 120);
+    const senderPhone = sanitizeText(body.senderPhone || phone, 50);
+    const proofUrl = sanitizeUrl(body.proofUrl, false);
+    const template = sanitizeText(body.websiteTemplate || "modern-corporate", 40);
+    const requestedSlug = slugify(sanitizeText(body.slug || businessName, 60));
+    if (!businessName || businessName.length < 2) {
+      return res.status(400).json({ error: "Organization / business name is required." });
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "A valid business email address is required." });
+    }
+    const pwCheck = validatePasswordStrength(password);
+    if (!pwCheck.valid) {
+      return res.status(400).json({ error: pwCheck.errors.join(" ") || "Password does not meet security requirements." });
+    }
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const client = await activePool.connect();
+    try {
+      await client.query("BEGIN");
+      const planRes = await client.query(
+        `SELECT * FROM plans WHERE UPPER(code) = $1 AND status = 'ACTIVE' LIMIT 1`,
+        [planCode]
+      );
+      if (!planRes.rows[0]) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: `Selected subscription plan "${planCode}" is not available.` });
+      }
+      const plan = planRes.rows[0];
+      const amount = billingCycle === "ANNUAL" ? Number(plan.annual_price) : Number(plan.monthly_price);
+      const currency = String(plan.currency || "XAF");
+      let userId;
+      let userUid;
+      const existingUser = await client.query(
+        `SELECT id, uid, role, name FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+        [email]
+      );
+      if (existingUser.rows[0]) {
+        userId = Number(existingUser.rows[0].id);
+        userUid = String(existingUser.rows[0].uid);
+        const credRes = await client.query(
+          `SELECT password_hash FROM user_credentials WHERE user_id = $1 LIMIT 1`,
+          [userId]
+        );
+        if (credRes.rows[0]?.password_hash) {
+          const ok = await verifyPasswordArgon2id(password, credRes.rows[0].password_hash);
+          if (!ok) {
+            await client.query("ROLLBACK");
+            return res.status(409).json({
+              error: "An account with this email already exists. Please sign in or enter the existing account password to add a workspace."
+            });
+          }
+        } else {
+          const pwHash = await hashPasswordArgon2id(password);
+          await client.query(
+            `INSERT INTO user_credentials (user_id, email, password_hash, status, email_verified, must_change_password)
+             VALUES ($1, $2, $3, 'ACTIVE', TRUE, FALSE)
+             ON CONFLICT (user_id) DO UPDATE SET password_hash = $3, status = 'ACTIVE', updated_at = NOW()`,
+            [userId, email, pwHash]
+          );
+        }
+      } else {
+        userUid = `usr_${import_crypto16.default.randomBytes(10).toString("hex")}`;
+        const insUser = await client.query(
+          `INSERT INTO users (uid, email, name, role, email_verified, created_at)
+           VALUES ($1, $2, $3, 'CLIENT', FALSE, NOW())
+           RETURNING id, uid`,
+          [userUid, email, fullName]
+        );
+        userId = Number(insUser.rows[0].id);
+        const pwHash = await hashPasswordArgon2id(password);
+        await client.query(
+          `INSERT INTO user_credentials (user_id, email, password_hash, status, email_verified, must_change_password)
+           VALUES ($1, $2, $3, 'ACTIVE', FALSE, FALSE)`,
+          [userId, email, pwHash]
+        );
+      }
+      let finalSlug = requestedSlug;
+      const slugCheck = await client.query(`SELECT id FROM tenants WHERE slug = $1 LIMIT 1`, [finalSlug]);
+      if (slugCheck.rows[0]) {
+        finalSlug = `${requestedSlug}-${import_crypto16.default.randomBytes(2).toString("hex")}`;
+      }
+      const policy = await getLifecyclePolicy(client);
+      const defaults = buildNeutralWebsiteDefaults({
+        businessName,
+        slug: finalSlug,
+        email,
+        phone,
+        city,
+        country,
+        template: template || policy.defaultStarterTemplate
+      });
+      const tenantRes = await client.query(
+        `INSERT INTO tenants (
+           name, slug, legal_name, primary_domain, status, subscription_status,
+           publish_status, plan_code, currency, phone, email, address, country,
+           owner_user_id, is_read_only, website_template, website_published,
+           maintenance_mode, settings, ai_credits_balance, is_flagship
+         ) VALUES (
+           $1, $2, $3, $4, 'PENDING_APPROVAL', 'PENDING_APPROVAL',
+           'DRAFT', $5, $6, $7, $8, $9, $10,
+           $11, TRUE, $12, FALSE,
+           FALSE, $13::jsonb, 0, FALSE
+         ) RETURNING *`,
+        [
+          businessName,
+          finalSlug,
+          businessName,
+          `/site/${finalSlug}`,
+          planCode,
+          currency,
+          phone,
+          email,
+          [address, city].filter(Boolean).join(", "),
+          country,
+          userId,
+          defaults.themeTemplate,
+          JSON.stringify({
+            primaryColor: "#0f172a",
+            secondaryColor: "#f59e0b",
+            accentColor: "#0284c7",
+            fontFamily: "Inter",
+            tagline: "",
+            currency
+          })
+        ]
+      );
+      const tenant = tenantRes.rows[0];
+      await client.query(
+        `INSERT INTO tenant_memberships (tenant_id, user_id, email, full_name, role, status, invited_by)
+         VALUES ($1, $2, $3, $4, 'OWNER', 'ACTIVE', 'self-registration')`,
+        [tenant.id, userUid, email, fullName]
+      );
+      await client.query(
+        `INSERT INTO tenant_websites (
+           tenant_id, slug, business_name, tagline, theme_template,
+           hero_title, hero_subtitle, about_content, contact_email, contact_phone,
+           whatsapp_number, address, city, country, footer_text, seo_title, seo_description,
+           published, maintenance_mode
+         ) VALUES (
+           $1, $2, $3, '', $4,
+           $5, $6, $7, $8, $9,
+           $9, $10, $11, $12, $13, $14, $15,
+           FALSE, FALSE
+         )`,
+        [
+          tenant.id,
+          finalSlug,
+          businessName,
+          defaults.themeTemplate,
+          defaults.heroTitle,
+          defaults.heroSubtitle,
+          defaults.aboutContent,
+          email,
+          phone,
+          address,
+          city,
+          country,
+          defaults.footerText,
+          defaults.seoTitle,
+          defaults.seoDescription
+        ]
+      );
+      const cycleDays = billingCycle === "ANNUAL" ? 365 : Number(plan.billing_cycle_days || 30);
+      const renewalDate = new Date(Date.now() + cycleDays * 864e5);
+      const subRes = await client.query(
+        `INSERT INTO subscriptions (
+           tenant_id, plan_code, billing_cycle, amount, currency, status,
+           payment_method, payment_reference, sender_phone, proof_url, notes, renewal_date
+         ) VALUES ($1,$2,$3,$4,$5,'PENDING_CONFIRMATION',$6,$7,$8,$9,$10,$11)
+         RETURNING *`,
+        [
+          tenant.id,
+          planCode,
+          billingCycle,
+          amount,
+          currency,
+          paymentMethod,
+          paymentReference || null,
+          senderPhone || null,
+          proofUrl || null,
+          "Self-service tenant registration awaiting verified payment confirmation.",
+          renewalDate
+        ]
+      );
+      const sub = subRes.rows[0];
+      const invoiceNumber = makeInvoiceNumber();
+      const invRes = await client.query(
+        `INSERT INTO tenant_invoices (
+           invoice_number, tenant_id, subscription_id, plan_code, billing_cycle,
+           amount, currency, status, payment_method, payment_reference, payer_phone, proof_url, notes
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING',$8,$9,$10,$11,$12)
+         RETURNING *`,
+        [
+          invoiceNumber,
+          tenant.id,
+          sub.id,
+          planCode,
+          billingCycle,
+          amount,
+          currency,
+          paymentMethod,
+          paymentReference || null,
+          senderPhone || null,
+          proofUrl || null,
+          `Initial ${plan.name} (${billingCycle}) subscription invoice.`
+        ]
+      );
+      await createTenantNotification(
+        tenant.id,
+        {
+          category: "BILLING",
+          severity: "INFO",
+          title: "Workspace Created \u2014 Complete Payment Verification",
+          message: `Invoice ${invoiceNumber} (${amount.toLocaleString()} ${currency}) has been generated for your ${plan.name} (${billingCycle}) plan. Your workspace activates once payment is verified.`,
+          actionUrl: "/tenant-portal?tab=billing"
+        },
+        client
+      );
+      await client.query(
+        `INSERT INTO platform_audit_logs (tenant_id, user_id, user_email, action, resource_type, resource_id, ip_address, metadata)
+         VALUES ($1,$2,$3,'TENANT_SELF_REGISTERED','SAAS_TENANT',$4,$5,$6::jsonb)`,
+        [
+          tenant.id,
+          userUid,
+          email,
+          String(tenant.id),
+          ip,
+          JSON.stringify({ planCode, billingCycle, invoiceNumber, paymentMethod })
+        ]
+      );
+      await client.query("COMMIT");
+      const { sessionToken } = await createDatabaseSession(userUid, email, "CLIENT");
+      res.cookie("madecc_auth_session", sessionToken, getCookieOpts(req, 7 * 24 * 60 * 60 * 1e3));
+      const adminEmail = await getAdminAlertEmail();
+      sendLoggedEmail({
+        tenantId: tenant.id,
+        category: "TENANT_REGISTRATION_CONFIRMATION",
+        to: email,
+        subject: `[${businessName}] Workspace Created \u2014 Invoice ${invoiceNumber}`,
+        text: `Welcome to your Tenant Portal. Invoice ${invoiceNumber} for ${plan.name} (${billingCycle}) \u2014 ${amount.toLocaleString()} ${currency} is pending verification.`,
+        html: buildTenantBrandedEmailHtml({
+          brand: { businessName, contactEmail: email, contactPhone: phone, address: [address, city, country].filter(Boolean).join(", ") },
+          title: "Your Tenant Portal Is Ready for Verification",
+          badge: `INVOICE ${invoiceNumber}`,
+          recipientName: fullName,
+          leadParagraph: `Thank you for registering ${businessName}. Your isolated tenant workspace has been provisioned in Pending Verification mode.`,
+          sectionsHtml: `
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:16px;font-size:13px;line-height:1.7;">
+              <div><strong>Workspace Slug:</strong> ${finalSlug}</div>
+              <div><strong>Plan:</strong> ${plan.name} (${billingCycle})</div>
+              <div><strong>Amount Due:</strong> ${amount.toLocaleString()} ${currency}</div>
+              <div><strong>Payment Method:</strong> ${paymentMethod}</div>
+              <div><strong>Invoice Number:</strong> ${invoiceNumber}</div>
+              <div><strong>Status:</strong> Awaiting Payment Verification</div>
+            </div>
+            <p style="font-size:13px;color:#334155;margin-top:14px;">Sign in to your Tenant Portal to submit or review your payment proof. Editing, API access, and website publishing unlock automatically once payment is verified.</p>
+          `
+        })
+      }).catch(() => {
+      });
+      sendLoggedEmail({
+        tenantId: tenant.id,
+        category: "ADMIN_NEW_TENANT_ALERT",
+        to: adminEmail,
+        isAdminNotification: true,
+        subject: `[SaaS Registration] ${businessName} \u2014 ${plan.name} (${invoiceNumber})`,
+        text: `New tenant registration: ${businessName} (${email}). Plan: ${plan.name} ${billingCycle}, Amount: ${amount} ${currency}, Ref: ${paymentReference || "none"}.`,
+        html: buildTenantBrandedEmailHtml({
+          brand: { businessName: "Platform Administration", contactEmail: adminEmail },
+          title: "New Tenant Subscription Registration",
+          badge: invoiceNumber,
+          leadParagraph: `${businessName} submitted a self-service SaaS registration and requires payment verification.`,
+          sectionsHtml: `
+            <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:14px;font-size:13px;line-height:1.7;">
+              <div><strong>Tenant:</strong> ${businessName} (ID #${tenant.id}, /${finalSlug})</div>
+              <div><strong>Owner:</strong> ${fullName} (${email}, ${phone || "no phone"})</div>
+              <div><strong>Plan:</strong> ${plan.name} (${billingCycle}) \u2014 ${amount.toLocaleString()} ${currency}</div>
+              <div><strong>Payment Method:</strong> ${paymentMethod} | Ref: ${paymentReference || "Not submitted yet"}</div>
+            </div>
+          `
+        })
+      }).catch(() => {
+      });
+      return res.status(201).json({
+        success: true,
+        sessionToken,
+        tenant: {
+          id: tenant.id,
+          name: tenant.name,
+          slug: tenant.slug,
+          status: tenant.status,
+          subscriptionStatus: tenant.subscription_status,
+          planCode: tenant.plan_code,
+          isReadOnly: true
+        },
+        invoice: invRes.rows[0],
+        subscription: sub,
+        redirectTo: "/tenant-portal"
+      });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {
+      });
+      console.error("[SAAS_REGISTER_ERR]", err);
+      return res.status(500).json({ error: "Unable to complete registration. Please check your details and try again." });
+    } finally {
+      client.release();
+    }
+  });
+  app.get("/api/tenant-portal/my-tenants", requireEnterpriseUser, async (req, res) => {
+    const user = req.enterpriseUser;
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    try {
+      let rows;
+      if (user.access.isSuperAdmin) {
+        const allRes = await activePool.query(
+          `SELECT id, name, slug, logo_url, plan_code, status, subscription_status, subscription_expires_at,
+                  is_read_only, is_flagship, website_published, 'SUPER_ADMIN' AS membership_role
+           FROM tenants
+           ORDER BY is_flagship DESC, id DESC`
+        );
+        rows = allRes.rows;
+      } else {
+        const myRes = await activePool.query(
+          `SELECT DISTINCT t.id, t.name, t.slug, t.logo_url, t.plan_code, t.status, t.subscription_status,
+                  t.subscription_expires_at, t.is_read_only, t.is_flagship, t.website_published,
+                  COALESCE(tm.role, CASE WHEN t.owner_user_id = $1 THEN 'OWNER' ELSE 'MEMBER' END) AS membership_role
+           FROM tenants t
+           LEFT JOIN tenant_memberships tm
+             ON tm.tenant_id = t.id
+            AND (LOWER(tm.email) = $2 OR tm.user_id = $3 OR tm.user_id = $4)
+            AND tm.status IN ('ACTIVE','INVITED')
+           WHERE t.owner_user_id = $1 OR tm.id IS NOT NULL
+           ORDER BY t.id DESC`,
+          [user.id, user.email.toLowerCase(), user.uid, String(user.id)]
+        );
+        rows = myRes.rows;
+      }
+      return res.json({
+        user: {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          isSuperAdmin: user.access.isSuperAdmin
+        },
+        tenants: rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          slug: r.slug,
+          logoUrl: r.logo_url,
+          planCode: r.plan_code,
+          status: r.status,
+          subscriptionStatus: r.subscription_status || r.status,
+          subscriptionExpiresAt: r.subscription_expires_at,
+          isReadOnly: Boolean(r.is_read_only),
+          isFlagship: Boolean(r.is_flagship),
+          websitePublished: Boolean(r.website_published),
+          role: r.membership_role
+        }))
+      });
+    } catch (err) {
+      console.error("[MY_TENANTS_ERR]", err);
+      return res.status(500).json({ error: "Failed to load workspaces." });
+    }
+  });
+  app.get("/api/tenant-portal/:tenantId/overview", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    try {
+      const snapshot = await getTenantEntitlementsAndUsage(tenantId);
+      if (!snapshot) return res.status(404).json({ error: "Tenant not found." });
+      const [invRes, notifRes, enqRes, webRes, payCfgRes] = await Promise.all([
+        activePool.query(`SELECT * FROM tenant_invoices WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 8`, [tenantId]),
+        activePool.query(`SELECT COUNT(*)::int AS cnt FROM tenant_notifications WHERE tenant_id = $1 AND is_read = FALSE`, [tenantId]),
+        activePool.query(`SELECT COUNT(*)::int AS cnt FROM tenant_enquiries WHERE tenant_id = $1 AND status = 'NEW'`, [tenantId]),
+        activePool.query(`SELECT slug, published, maintenance_mode, updated_at FROM tenant_websites WHERE tenant_id = $1 LIMIT 1`, [tenantId]),
+        activePool.query(`SELECT value FROM saas_platform_settings WHERE key = 'saas_payment_config' LIMIT 1`)
+      ]);
+      return res.json({
+        snapshot,
+        membershipRole: req.tenantMembershipRole,
+        unreadNotifications: Number(notifRes.rows[0]?.cnt || 0),
+        newEnquiries: Number(enqRes.rows[0]?.cnt || 0),
+        websiteSummary: webRes.rows[0] || null,
+        recentInvoices: invRes.rows,
+        paymentConfig: payCfgRes.rows[0]?.value ? { ...DEFAULT_SAAS_PAYMENT_CONFIG, ...payCfgRes.rows[0].value } : DEFAULT_SAAS_PAYMENT_CONFIG
+      });
+    } catch (err) {
+      console.error("[PORTAL_OVERVIEW_ERR]", err);
+      return res.status(500).json({ error: "Failed to load tenant overview." });
+    }
+  });
+  app.get("/api/tenant-portal/:tenantId/members", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const rows = await activePool.query(
+      `SELECT id, user_id, email, full_name, role, permissions, status, invited_by, invited_at, last_active_at, created_at
+       FROM tenant_memberships WHERE tenant_id = $1 ORDER BY id ASC`,
+      [tenantId]
+    );
+    return res.json({ members: rows.rows });
+  });
+  app.post("/api/tenant-portal/:tenantId/members", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const role = req.tenantMembershipRole || "MEMBER";
+    if (!["OWNER", "ADMIN", "SUPER_ADMIN"].includes(role)) {
+      return res.status(403).json({ error: "Only workspace owners or admins can invite staff members." });
+    }
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const quotaCheck = await assertTenantQuota(tenantId, "users", 1);
+    if (!quotaCheck.allowed) return res.status(quotaCheck.statusCode).json(quotaCheck);
+    const email = sanitizeText(req.body?.email, 200).toLowerCase();
+    const fullName = sanitizeText(req.body?.fullName, 120) || email.split("@")[0];
+    const staffRole = ["ADMIN", "MANAGER", "EDITOR", "MEMBER"].includes(String(req.body?.role || "").toUpperCase()) ? String(req.body.role).toUpperCase() : "MEMBER";
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Valid staff email address is required." });
+    }
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    try {
+      const dup = await activePool.query(
+        `SELECT id FROM tenant_memberships WHERE tenant_id = $1 AND LOWER(email) = $2 LIMIT 1`,
+        [tenantId, email]
+      );
+      if (dup.rows[0]) {
+        return res.status(409).json({ error: "This email is already a member of your workspace." });
+      }
+      const ins = await activePool.query(
+        `INSERT INTO tenant_memberships (tenant_id, user_id, email, full_name, role, status, invited_by, invited_at)
+         VALUES ($1, $2, $3, $4, $5, 'INVITED', $6, NOW())
+         RETURNING id, user_id, email, full_name, role, status, invited_at`,
+        [tenantId, `inv_${import_crypto16.default.randomBytes(6).toString("hex")}`, email, fullName, staffRole, req.enterpriseUser.email]
+      );
+      const snap = quotaCheck.snapshot;
+      sendLoggedEmail({
+        tenantId,
+        category: "STAFF_INVITATION",
+        to: email,
+        subject: `[${snap.tenantName}] You have been invited to join as ${staffRole}`,
+        text: `${req.enterpriseUser.name} invited you to join ${snap.tenantName} as ${staffRole}.`,
+        html: buildTenantBrandedEmailHtml({
+          brand: { businessName: snap.tenantName, contactEmail: snap.tenantEmail },
+          title: `Invitation to ${snap.tenantName}`,
+          badge: `ROLE: ${staffRole}`,
+          recipientName: fullName,
+          leadParagraph: `${req.enterpriseUser.name} has invited you to access the ${snap.tenantName} workspace with the ${staffRole} role.`,
+          sectionsHtml: `<p style="font-size:13px;color:#334155;">Register or sign in using <strong>${email}</strong> to access your assigned workspace modules.</p>`
+        })
+      }).catch(() => {
+      });
+      return res.status(201).json({ success: true, member: ins.rows[0] });
+    } catch (err) {
+      console.error("[MEMBER_INVITE_ERR]", err);
+      return res.status(500).json({ error: "Failed to invite team member." });
+    }
+  });
+  app.delete("/api/tenant-portal/:tenantId/members/:memberId", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const memberId = Number(req.params.memberId);
+    if (!["OWNER", "ADMIN", "SUPER_ADMIN"].includes(req.tenantMembershipRole || "")) {
+      return res.status(403).json({ error: "Insufficient role permissions." });
+    }
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await activePool.query(
+      `DELETE FROM tenant_memberships WHERE id = $1 AND tenant_id = $2 AND role <> 'OWNER'`,
+      [memberId, tenantId]
+    );
+    return res.json({ success: true });
+  });
+  app.get("/api/tenant-portal/:tenantId/records", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const rows = await activePool.query(
+      `SELECT * FROM tenant_records WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 500`,
+      [tenantId]
+    );
+    return res.json({ records: rows.rows });
+  });
+  app.post("/api/tenant-portal/:tenantId/records", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const quotaCheck = await assertTenantQuota(tenantId, "records", 1);
+    if (!quotaCheck.allowed) return res.status(quotaCheck.statusCode).json(quotaCheck);
+    const fullName = sanitizeText(req.body?.fullName, 160);
+    if (!fullName) return res.status(400).json({ error: "Record name is required." });
+    const recordType = sanitizeText(req.body?.recordType || "CUSTOMER", 40).toUpperCase();
+    const email = sanitizeText(req.body?.email, 200).toLowerCase();
+    const phone = sanitizeText(req.body?.phone, 50);
+    const referenceCode = sanitizeText(req.body?.referenceCode, 60) || `REC-${import_crypto16.default.randomBytes(3).toString("hex").toUpperCase()}`;
+    const notes = sanitizeText(req.body?.notes, 2e3);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const ins = await activePool.query(
+      `INSERT INTO tenant_records (tenant_id, record_type, full_name, email, phone, reference_code, notes, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [tenantId, recordType, fullName, email, phone, referenceCode, notes, req.enterpriseUser.email]
+    );
+    return res.status(201).json({ success: true, record: ins.rows[0] });
+  });
+  app.delete("/api/tenant-portal/:tenantId/records/:recordId", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await activePool.query(
+      `UPDATE tenant_records SET status = 'ARCHIVED', updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
+      [Number(req.params.recordId), tenantId]
+    );
+    return res.json({ success: true });
+  });
+  app.get("/api/tenant-portal/:tenantId/branches", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const rows = await activePool.query(
+      `SELECT * FROM tenant_branches WHERE tenant_id = $1 ORDER BY id ASC`,
+      [tenantId]
+    );
+    return res.json({ branches: rows.rows });
+  });
+  app.post("/api/tenant-portal/:tenantId/branches", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const modCheck = await assertTenantModuleAccess(tenantId, "branches");
+    if (!modCheck.allowed) return res.status(modCheck.statusCode).json(modCheck);
+    const quotaCheck = await assertTenantQuota(tenantId, "branches", 1);
+    if (!quotaCheck.allowed) return res.status(quotaCheck.statusCode).json(quotaCheck);
+    const name = sanitizeText(req.body?.name, 140);
+    if (!name) return res.status(400).json({ error: "Branch name is required." });
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const ins = await activePool.query(
+      `INSERT INTO tenant_branches (tenant_id, name, code, city, address, phone, email, manager_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [
+        tenantId,
+        name,
+        sanitizeText(req.body?.code, 30),
+        sanitizeText(req.body?.city, 80),
+        sanitizeText(req.body?.address, 200),
+        sanitizeText(req.body?.phone, 50),
+        sanitizeText(req.body?.email, 160),
+        sanitizeText(req.body?.managerName, 120)
+      ]
+    );
+    return res.status(201).json({ success: true, branch: ins.rows[0] });
+  });
+  app.delete("/api/tenant-portal/:tenantId/branches/:branchId", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await activePool.query(
+      `DELETE FROM tenant_branches WHERE id = $1 AND tenant_id = $2`,
+      [Number(req.params.branchId), tenantId]
+    );
+    return res.json({ success: true });
+  });
+  app.get("/api/tenant-portal/:tenantId/website", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const webRes = await activePool.query(`SELECT * FROM tenant_websites WHERE tenant_id = $1 LIMIT 1`, [tenantId]);
+    if (webRes.rows[0]) {
+      return res.json({ website: formatWebsiteRow(webRes.rows[0]) });
+    }
+    const tRes = await activePool.query(`SELECT name, slug, email, phone, address, country, website_template FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]);
+    if (!tRes.rows[0]) return res.status(404).json({ error: "Tenant not found." });
+    const t = tRes.rows[0];
+    const defaults = buildNeutralWebsiteDefaults({
+      businessName: t.name,
+      slug: t.slug,
+      email: t.email || "",
+      phone: t.phone || "",
+      city: "",
+      country: t.country || "",
+      template: t.website_template || "modern-corporate"
+    });
+    const ins = await activePool.query(
+      `INSERT INTO tenant_websites (
+         tenant_id, slug, business_name, theme_template, hero_title, hero_subtitle,
+         about_content, contact_email, contact_phone, address, country,
+         footer_text, seo_title, seo_description, published, maintenance_mode
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,FALSE,FALSE)
+       RETURNING *`,
+      [
+        tenantId,
+        t.slug,
+        t.name,
+        defaults.themeTemplate,
+        defaults.heroTitle,
+        defaults.heroSubtitle,
+        defaults.aboutContent,
+        t.email || "",
+        t.phone || "",
+        t.address || "",
+        t.country || "",
+        defaults.footerText,
+        defaults.seoTitle,
+        defaults.seoDescription
+      ]
+    );
+    return res.json({ website: formatWebsiteRow(ins.rows[0]) });
+  });
+  app.put("/api/tenant-portal/:tenantId/website", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const modCheck = await assertTenantModuleAccess(tenantId, "website");
+    if (!modCheck.allowed) return res.status(modCheck.statusCode).json(modCheck);
+    const b = req.body || {};
+    const template = NEUTRAL_STARTER_TEMPLATES.has(String(b.themeTemplate || "")) ? String(b.themeTemplate) : "modern-corporate";
+    const cleanArray = (arr, max) => Array.isArray(arr) ? arr.slice(0, max) : [];
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    try {
+      const upd = await activePool.query(
+        `UPDATE tenant_websites SET
+           business_name = $1,
+           tagline = $2,
+           logo_url = $3,
+           favicon_url = $4,
+           theme_template = $5,
+           primary_color = $6,
+           secondary_color = $7,
+           accent_color = $8,
+           font_family = $9,
+           hero_title = $10,
+           hero_subtitle = $11,
+           hero_cta_text = $12,
+           hero_cta_link = $13,
+           hero_image_url = $14,
+           about_content = $15,
+           services_json = $16::jsonb,
+           gallery_json = $17::jsonb,
+           blog_json = $18::jsonb,
+           testimonials_json = $19::jsonb,
+           faqs_json = $20::jsonb,
+           contact_email = $21,
+           contact_phone = $22,
+           whatsapp_number = $23,
+           address = $24,
+           city = $25,
+           country = $26,
+           social_links_json = $27::jsonb,
+           nav_links_json = $28::jsonb,
+           footer_text = $29,
+           seo_title = $30,
+           seo_description = $31,
+           og_image_url = $32,
+           adsense_publisher_id = $33,
+           custom_domain = $34,
+           maintenance_mode = $35,
+           maintenance_message = $36,
+           updated_at = NOW()
+         WHERE tenant_id = $37
+         RETURNING *`,
+        [
+          sanitizeText(b.businessName, 140) || "My Organization",
+          sanitizeText(b.tagline, 200),
+          sanitizeUrl(b.logoUrl),
+          sanitizeUrl(b.faviconUrl),
+          template,
+          sanitizeHexColor(b.primaryColor, "#0f172a"),
+          sanitizeHexColor(b.secondaryColor, "#f59e0b"),
+          sanitizeHexColor(b.accentColor, "#0284c7"),
+          sanitizeText(b.fontFamily || "Inter", 60),
+          sanitizeText(b.heroTitle, 200),
+          sanitizeText(b.heroSubtitle, 500),
+          sanitizeText(b.heroCtaText || "Get in Touch", 60),
+          sanitizeUrl(b.heroCtaLink) || "#contact",
+          sanitizeUrl(b.heroImageUrl),
+          sanitizeText(b.aboutContent, 6e3),
+          JSON.stringify(cleanArray(b.services, 24)),
+          JSON.stringify(cleanArray(b.gallery, 30)),
+          JSON.stringify(cleanArray(b.blog, 24)),
+          JSON.stringify(cleanArray(b.testimonials, 20)),
+          JSON.stringify(cleanArray(b.faqs, 30)),
+          sanitizeText(b.contactEmail, 200),
+          sanitizeText(b.contactPhone, 60),
+          sanitizeText(b.whatsappNumber, 40),
+          sanitizeText(b.address, 250),
+          sanitizeText(b.city, 100),
+          sanitizeText(b.country, 80),
+          JSON.stringify(b.socialLinks && typeof b.socialLinks === "object" ? b.socialLinks : {}),
+          JSON.stringify(cleanArray(b.navLinks, 12)),
+          sanitizeText(b.footerText, 300),
+          sanitizeText(b.seoTitle, 160),
+          sanitizeText(b.seoDescription, 320),
+          sanitizeUrl(b.ogImageUrl),
+          sanitizeText(b.adsensePublisherId, 60),
+          normalizeHostname(b.customDomain),
+          Boolean(b.maintenanceMode),
+          sanitizeText(b.maintenanceMessage || "We are currently updating our website. Please check back shortly.", 300),
+          tenantId
+        ]
+      );
+      if (!upd.rows[0]) return res.status(404).json({ error: "Website configuration not found." });
+      await activePool.query(
+        `UPDATE tenants SET website_template = $1, maintenance_mode = $2, updated_at = NOW() WHERE id = $3`,
+        [template, Boolean(b.maintenanceMode), tenantId]
+      );
+      return res.json({ success: true, website: formatWebsiteRow(upd.rows[0]) });
+    } catch (err) {
+      console.error("[WEBSITE_UPDATE_ERR]", err);
+      return res.status(500).json({ error: "Failed to save website configuration." });
+    }
+  });
+  app.post("/api/tenant-portal/:tenantId/website/publish", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const publish = req.body?.published !== false;
+    if (publish) {
+      const writeCheck = await assertTenantWritable(tenantId);
+      if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    }
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const upd = await activePool.query(
+      `UPDATE tenant_websites
+       SET published = $1, published_at = CASE WHEN $1 THEN NOW() ELSE published_at END, updated_at = NOW()
+       WHERE tenant_id = $2 RETURNING *`,
+      [publish, tenantId]
+    );
+    await activePool.query(
+      `UPDATE tenants SET website_published = $1, updated_at = NOW() WHERE id = $2`,
+      [publish, tenantId]
+    );
+    return res.json({ success: true, website: upd.rows[0] ? formatWebsiteRow(upd.rows[0]) : null });
+  });
+  app.get("/api/tenant-portal/:tenantId/enquiries", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const rows = await activePool.query(
+      `SELECT * FROM tenant_enquiries WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 200`,
+      [tenantId]
+    );
+    return res.json({ enquiries: rows.rows });
+  });
+  app.put("/api/tenant-portal/:tenantId/enquiries/:enquiryId", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const status = ["NEW", "READ", "REPLIED", "CLOSED"].includes(String(req.body?.status || "").toUpperCase()) ? String(req.body.status).toUpperCase() : "READ";
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await activePool.query(
+      `UPDATE tenant_enquiries SET status = $1, updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
+      [status, Number(req.params.enquiryId), tenantId]
+    );
+    return res.json({ success: true });
+  });
+  app.get("/api/tenant-portal/:tenantId/billing/invoices", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const [invRes, subRes, plansRes, payCfgRes] = await Promise.all([
+      activePool.query(`SELECT * FROM tenant_invoices WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50`, [tenantId]),
+      activePool.query(`SELECT * FROM subscriptions WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 20`, [tenantId]),
+      activePool.query(`SELECT * FROM plans WHERE status = 'ACTIVE' AND is_public = TRUE ORDER BY display_order ASC`),
+      activePool.query(`SELECT value FROM saas_platform_settings WHERE key = 'saas_payment_config' LIMIT 1`)
+    ]);
+    return res.json({
+      invoices: invRes.rows,
+      subscriptions: subRes.rows,
+      plans: plansRes.rows,
+      paymentConfig: payCfgRes.rows[0]?.value ? { ...DEFAULT_SAAS_PAYMENT_CONFIG, ...payCfgRes.rows[0].value } : DEFAULT_SAAS_PAYMENT_CONFIG
+    });
+  });
+  app.post("/api/tenant-portal/:tenantId/billing/checkout", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const planCode = sanitizeText(req.body?.planCode, 40).toUpperCase();
+    const billingCycle = String(req.body?.billingCycle || "MONTHLY").toUpperCase() === "ANNUAL" ? "ANNUAL" : "MONTHLY";
+    const paymentMethod = sanitizeText(req.body?.paymentMethod || "MTN_MOMO", 40).toUpperCase();
+    const paymentReference = sanitizeText(req.body?.paymentReference, 120);
+    const payerPhone = sanitizeText(req.body?.payerPhone, 50);
+    const proofUrl = sanitizeUrl(req.body?.proofUrl, false);
+    const notes = sanitizeText(req.body?.notes, 500);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const client = await activePool.connect();
+    try {
+      await client.query("BEGIN");
+      const [tRes, pRes] = await Promise.all([
+        client.query(`SELECT * FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]),
+        client.query(`SELECT * FROM plans WHERE UPPER(code) = $1 AND status = 'ACTIVE' LIMIT 1`, [planCode])
+      ]);
+      const tenant = tRes.rows[0];
+      const plan = pRes.rows[0];
+      if (!tenant) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Tenant not found." });
+      }
+      if (!plan) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Selected plan is unavailable." });
+      }
+      const amount = billingCycle === "ANNUAL" ? Number(plan.annual_price) : Number(plan.monthly_price);
+      const currency = String(plan.currency || "XAF");
+      const cycleDays = billingCycle === "ANNUAL" ? 365 : Number(plan.billing_cycle_days || 30);
+      const renewalDate = new Date(Date.now() + cycleDays * 864e5);
+      const invoiceNumber = makeInvoiceNumber();
+      const subRes = await client.query(
+        `INSERT INTO subscriptions (
+           tenant_id, plan_code, billing_cycle, amount, currency, status,
+           payment_method, payment_reference, sender_phone, proof_url, notes, renewal_date
+         ) VALUES ($1,$2,$3,$4,$5,'PENDING_CONFIRMATION',$6,$7,$8,$9,$10,$11)
+         RETURNING *`,
+        [tenantId, planCode, billingCycle, amount, currency, paymentMethod, paymentReference || null, payerPhone || null, proofUrl || null, notes || "Renewal/upgrade submitted via Tenant Portal", renewalDate]
+      );
+      const invRes = await client.query(
+        `INSERT INTO tenant_invoices (
+           invoice_number, tenant_id, subscription_id, plan_code, billing_cycle,
+           amount, currency, status, payment_method, payment_reference, payer_phone, proof_url, notes
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING',$8,$9,$10,$11,$12)
+         RETURNING *`,
+        [invoiceNumber, tenantId, subRes.rows[0].id, planCode, billingCycle, amount, currency, paymentMethod, paymentReference || null, payerPhone || null, proofUrl || null, notes || null]
+      );
+      await createTenantNotification(
+        tenantId,
+        {
+          category: "BILLING",
+          severity: "INFO",
+          title: `Payment Proof Received \u2014 ${invoiceNumber}`,
+          message: `Your ${plan.name} (${billingCycle}) request for ${amount.toLocaleString()} ${currency} is pending payment verification.`
+        },
+        client
+      );
+      await client.query("COMMIT");
+      const adminEmail = await getAdminAlertEmail();
+      if (tenant.email) {
+        sendLoggedEmail({
+          tenantId,
+          category: "PAYMENT_PROOF_SUBMITTED",
+          to: tenant.email,
+          subject: `[${tenant.name}] Payment Proof Received (${invoiceNumber})`,
+          text: `We received your payment request ${invoiceNumber} for ${plan.name} (${billingCycle}) \u2014 ${amount.toLocaleString()} ${currency}. It is pending verification.`,
+          html: buildTenantBrandedEmailHtml({
+            brand: { businessName: tenant.name, contactEmail: tenant.email },
+            title: "Payment Submission Received",
+            badge: `INVOICE ${invoiceNumber}`,
+            leadParagraph: "Your renewal/upgrade request has been logged and is awaiting payment verification.",
+            sectionsHtml: `<p style="font-size:13px;color:#334155;"><strong>Plan:</strong> ${plan.name} (${billingCycle})<br/><strong>Amount:</strong> ${amount.toLocaleString()} ${currency}<br/><strong>Method:</strong> ${paymentMethod}<br/><strong>Reference:</strong> ${paymentReference || "Pending"}</p>`
+          })
+        }).catch(() => {
+        });
+      }
+      sendLoggedEmail({
+        tenantId,
+        category: "ADMIN_PAYMENT_VERIFICATION_ALERT",
+        to: adminEmail,
+        isAdminNotification: true,
+        subject: `[Payment Verification] ${tenant.name} \u2014 ${invoiceNumber} (${amount.toLocaleString()} ${currency})`,
+        text: `Tenant ${tenant.name} submitted payment proof ${invoiceNumber} via ${paymentMethod}. Ref: ${paymentReference || "N/A"}.`,
+        html: buildTenantBrandedEmailHtml({
+          brand: { businessName: "Platform Billing Verification", contactEmail: adminEmail },
+          title: "Payment Verification Required",
+          badge: invoiceNumber,
+          leadParagraph: `${tenant.name} submitted a subscription payment proof in the Tenant Portal.`,
+          sectionsHtml: `<p style="font-size:13px;color:#334155;"><strong>Plan:</strong> ${plan.name} (${billingCycle})<br/><strong>Amount:</strong> ${amount.toLocaleString()} ${currency}<br/><strong>Method:</strong> ${paymentMethod}<br/><strong>Reference:</strong> ${paymentReference || "Not provided"}<br/><strong>Payer Phone:</strong> ${payerPhone || "Not provided"}</p>`
+        })
+      }).catch(() => {
+      });
+      return res.status(201).json({
+        success: true,
+        message: "Payment request submitted. Your subscription will activate automatically once payment is verified.",
+        invoice: invRes.rows[0],
+        subscription: subRes.rows[0]
+      });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {
+      });
+      console.error("[BILLING_CHECKOUT_ERR]", err);
+      return res.status(500).json({ error: "Failed to submit payment request." });
+    } finally {
+      client.release();
+    }
+  });
+  app.get("/api/tenant-portal/:tenantId/api/keys", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await ensureApiPlatformTables().catch(() => {
+    });
+    const keysRes = await activePool.query(
+      `SELECT id, name, key_id, secret_prefix, environment, permissions, rate_limit_per_minute,
+              monthly_quota, status, last_used_at, expires_at, created_at
+       FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC`,
+      [tenantId]
+    );
+    return res.json({ keys: keysRes.rows });
+  });
+  app.post("/api/tenant-portal/:tenantId/api/keys", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const modCheck = await assertTenantModuleAccess(tenantId, "api");
+    if (!modCheck.allowed) return res.status(modCheck.statusCode).json(modCheck);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await ensureApiPlatformTables();
+    const snap = modCheck.snapshot;
+    const existingKeys = await activePool.query(
+      `SELECT COUNT(*)::int AS cnt FROM api_keys WHERE tenant_id = $1 AND status = 'ACTIVE'`,
+      [tenantId]
+    );
+    const maxKeys = Number(snap.customRestrictions?.maxApiKeys ?? 5);
+    if (maxKeys > 0 && Number(existingKeys.rows[0]?.cnt || 0) >= maxKeys) {
+      return res.status(429).json({ error: `Your plan allows up to ${maxKeys} active API keys. Revoke an unused key first.` });
+    }
+    const name = sanitizeText(req.body?.name || "Production API Key", 100);
+    const env = String(req.body?.environment || "production") === "sandbox" ? "sandbox" : "production";
+    const keyId = `mdk_${env === "sandbox" ? "sbx" : "live"}_${import_crypto16.default.randomBytes(6).toString("hex")}`;
+    const rawSecret = `mds_${import_crypto16.default.randomBytes(24).toString("base64url")}`;
+    const secretHash = hashTokenSha256(rawSecret);
+    const secretPrefix = rawSecret.slice(0, 10);
+    const permissions = Array.isArray(req.body?.permissions) ? req.body.permissions.slice(0, 12).map((p2) => sanitizeText(p2, 60)).filter(Boolean) : ["boq:calculate", "budget:calculate", "costs:read"];
+    const ins = await activePool.query(
+      `INSERT INTO api_keys (
+         tenant_id, customer_email, name, key_id, secret_hash, secret_prefix,
+         environment, permissions, rate_limit_per_minute, monthly_quota, status, expires_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,'ACTIVE',$11)
+       RETURNING id, name, key_id, secret_prefix, environment, permissions, rate_limit_per_minute, monthly_quota, status, expires_at, created_at`,
+      [
+        tenantId,
+        snap.tenantEmail || req.enterpriseUser.email,
+        name,
+        keyId,
+        secretHash,
+        secretPrefix,
+        env,
+        JSON.stringify(permissions),
+        snap.apiRateLimitPerMin,
+        snap.quotas.apiRequests.limit,
+        snap.subscriptionExpiresAt ? new Date(snap.subscriptionExpiresAt) : null
+      ]
+    );
+    return res.status(201).json({
+      success: true,
+      apiKey: ins.rows[0],
+      // Shown once — never stored in plaintext or returned again
+      secretOnce: rawSecret
+    });
+  });
+  app.delete("/api/tenant-portal/:tenantId/api/keys/:keyId", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await ensureApiPlatformTables();
+    await activePool.query(
+      `UPDATE api_keys SET status = 'REVOKED', updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
+      [Number(req.params.keyId), tenantId]
+    );
+    return res.json({ success: true });
+  });
+  app.get("/api/tenant-portal/:tenantId/api/logs", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await ensureApiPlatformTables().catch(() => {
+    });
+    const logsRes = await activePool.query(
+      `SELECT id, key_id, endpoint, method, status_code, latency_ms, error_message, timestamp
+       FROM api_requests_log WHERE tenant_id = $1 ORDER BY timestamp DESC LIMIT 100`,
+      [tenantId]
+    );
+    return res.json({ logs: logsRes.rows });
+  });
+  app.post("/api/tenant-portal/:tenantId/communications/send", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const writeCheck = await assertTenantWritable(tenantId);
+    if (!writeCheck.allowed) return res.status(writeCheck.statusCode).json(writeCheck);
+    const modCheck = await assertTenantModuleAccess(tenantId, "communications");
+    if (!modCheck.allowed) return res.status(modCheck.statusCode).json(modCheck);
+    const quotaCheck = await assertTenantQuota(tenantId, "emails", 1);
+    if (!quotaCheck.allowed) return res.status(quotaCheck.statusCode).json(quotaCheck);
+    const recipient = sanitizeText(req.body?.to, 200).toLowerCase();
+    const subject = sanitizeText(req.body?.subject, 200);
+    const message = sanitizeText(req.body?.message, 4e3);
+    if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+      return res.status(400).json({ error: "Valid recipient email is required." });
+    }
+    if (!subject || !message) {
+      return res.status(400).json({ error: "Subject and message body are required." });
+    }
+    const snap = quotaCheck.snapshot;
+    const dispatch = await sendLoggedEmail({
+      tenantId,
+      category: "TENANT_COMMUNICATION",
+      to: recipient,
+      subject,
+      text: message,
+      replyTo: snap.tenantEmail || void 0,
+      html: buildTenantBrandedEmailHtml({
+        brand: { businessName: snap.tenantName, contactEmail: snap.tenantEmail },
+        title: subject,
+        leadParagraph: message,
+        sectionsHtml: ""
+      })
+    });
+    if (!dispatch.ok) {
+      return res.status(502).json({
+        success: false,
+        error: dispatch.configured ? "Message queued for retry because the SMTP server returned a temporary error." : "SMTP email server is not configured yet in this environment."
+      });
+    }
+    return res.json({ success: true, messageId: dispatch.messageId });
+  });
+  app.get("/api/tenant-portal/:tenantId/support", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const rows = await activePool.query(
+      `SELECT * FROM tenant_support_tickets WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 100`,
+      [tenantId]
+    );
+    return res.json({ tickets: rows.rows });
+  });
+  app.post("/api/tenant-portal/:tenantId/support", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const subject = sanitizeText(req.body?.subject, 180);
+    const message = sanitizeText(req.body?.message, 4e3);
+    const category = sanitizeText(req.body?.category || "GENERAL", 40).toUpperCase();
+    const priority = ["LOW", "NORMAL", "HIGH", "URGENT"].includes(String(req.body?.priority || "").toUpperCase()) ? String(req.body.priority).toUpperCase() : "NORMAL";
+    if (!subject || !message) return res.status(400).json({ error: "Subject and message are required." });
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const ticketNumber = makeTicketNumber();
+    const ins = await activePool.query(
+      `INSERT INTO tenant_support_tickets (ticket_number, tenant_id, created_by_email, subject, category, priority, message)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [ticketNumber, tenantId, req.enterpriseUser.email, subject, category, priority, message]
+    );
+    const adminEmail = await getAdminAlertEmail();
+    sendLoggedEmail({
+      tenantId,
+      category: "SUPPORT_TICKET_ALERT",
+      to: adminEmail,
+      isAdminNotification: true,
+      subject: `[Support ${ticketNumber}] ${subject} (${priority})`,
+      text: `Tenant #${tenantId} (${req.enterpriseUser.email}): ${message}`,
+      html: buildTenantBrandedEmailHtml({
+        brand: { businessName: "Platform Support Desk", contactEmail: adminEmail },
+        title: `New Support Ticket ${ticketNumber}`,
+        badge: `${category} \u2022 ${priority}`,
+        leadParagraph: `From: ${req.enterpriseUser.email} (Tenant #${tenantId})`,
+        sectionsHtml: `<p style="font-size:14px;color:#334155;white-space:pre-line;">${message.replace(/[<>]/g, "")}</p>`
+      })
+    }).catch(() => {
+    });
+    return res.status(201).json({ success: true, ticket: ins.rows[0] });
+  });
+  app.get("/api/tenant-portal/:tenantId/notifications", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const rows = await activePool.query(
+      `SELECT * FROM tenant_notifications WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 60`,
+      [tenantId]
+    );
+    return res.json({ notifications: rows.rows });
+  });
+  app.post("/api/tenant-portal/:tenantId/notifications/mark-read", requireTenantAccess(), async (req, res) => {
+    const tenantId = Number(req.params.tenantId);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await activePool.query(`UPDATE tenant_notifications SET is_read = TRUE WHERE tenant_id = $1`, [tenantId]);
+    return res.json({ success: true });
+  });
+  app.get("/api/public/site/:slug", async (req, res) => {
+    const slug = slugify(String(req.params.slug || ""));
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    try {
+      const siteRes = await activePool.query(
+        `SELECT w.*, t.subscription_status, t.status AS tenant_status, t.is_flagship
+         FROM tenant_websites w
+         JOIN tenants t ON t.id = w.tenant_id
+         WHERE LOWER(w.slug) = $1
+         LIMIT 1`,
+        [slug]
+      );
+      const row = siteRes.rows[0];
+      if (!row) {
+        return res.status(404).json({ error: "Website not found." });
+      }
+      if (!row.published) {
+        return res.status(404).json({ error: "This website has not been published yet." });
+      }
+      const paused = !row.is_flagship && ["SUSPENDED", "EXPIRED"].includes(String(row.subscription_status || "").toUpperCase());
+      if (row.maintenance_mode || paused) {
+        return res.status(503).json({
+          maintenance: true,
+          businessName: row.business_name,
+          logoUrl: row.logo_url || "",
+          primaryColor: row.primary_color || "#0f172a",
+          secondaryColor: row.secondary_color || "#f59e0b",
+          message: paused ? "This website is temporarily paused. Please check back later." : row.maintenance_message || "We are currently updating our website. Please check back shortly."
+        });
+      }
+      const formatted = formatWebsiteRow(row);
+      return res.json({ website: formatted });
+    } catch (err) {
+      console.error("[PUBLIC_SITE_ERR]", err);
+      return res.status(500).json({ error: "Failed to load website." });
+    }
+  });
+  app.post("/api/public/site/:slug/enquiry", async (req, res) => {
+    const ip = getClientIp2(req);
+    const slug = slugify(String(req.params.slug || ""));
+    if (!checkPublicRateLimit(`enq:${slug}:${ip}`, 10, 10 * 60 * 1e3)) {
+      return res.status(429).json({ error: "Too many enquiries sent. Please try again shortly." });
+    }
+    const b = req.body || {};
+    if (b.website_hp || b.honeypot) {
+      return res.json({ success: true, message: "Thank you for your message." });
+    }
+    const senderName = sanitizeText(b.name || b.senderName, 140);
+    const senderEmail = sanitizeText(b.email || b.senderEmail, 200).toLowerCase();
+    const senderPhone = sanitizeText(b.phone || b.senderPhone, 60);
+    const subject = sanitizeText(b.subject || "Website Contact Enquiry", 180);
+    const message = sanitizeText(b.message, 4e3);
+    if (!senderName || !senderEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderEmail) || !message) {
+      return res.status(400).json({ error: "Name, valid email address, and message are required." });
+    }
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    try {
+      const siteRes = await activePool.query(
+        `SELECT tenant_id, business_name, contact_email, contact_phone, primary_color, secondary_color, address
+         FROM tenant_websites WHERE LOWER(slug) = $1 AND published = TRUE LIMIT 1`,
+        [slug]
+      );
+      const site = siteRes.rows[0];
+      if (!site) return res.status(404).json({ error: "Published website not found." });
+      const dedupeHash = hashTokenSha256(`${site.tenant_id}:${senderEmail}:${message.slice(0, 200)}`);
+      const dupCheck = await activePool.query(
+        `SELECT id FROM tenant_enquiries WHERE tenant_id = $1 AND dedupe_hash = $2 AND created_at > NOW() - INTERVAL '1 hour' LIMIT 1`,
+        [site.tenant_id, dedupeHash]
+      );
+      if (dupCheck.rows[0]) {
+        return res.json({ success: true, duplicate: true, message: "Your enquiry has already been received." });
+      }
+      const ins = await activePool.query(
+        `INSERT INTO tenant_enquiries (tenant_id, source, sender_name, sender_email, sender_phone, subject, message, dedupe_hash, ip_address, smtp_notified)
+         VALUES ($1,'WEBSITE_CONTACT',$2,$3,$4,$5,$6,$7,$8,TRUE)
+         RETURNING id, created_at`,
+        [site.tenant_id, senderName, senderEmail, senderPhone, subject, message, dedupeHash, ip]
+      );
+      const brand = {
+        businessName: String(site.business_name),
+        primaryColor: String(site.primary_color || "#0f172a"),
+        secondaryColor: String(site.secondary_color || "#f59e0b"),
+        contactEmail: String(site.contact_email || ""),
+        contactPhone: String(site.contact_phone || ""),
+        address: String(site.address || "")
+      };
+      sendLoggedEmail({
+        tenantId: site.tenant_id,
+        category: "WEBSITE_ENQUIRY_CONFIRMATION",
+        to: senderEmail,
+        subject: `[${brand.businessName}] We received your message`,
+        text: `Thank you ${senderName}, ${brand.businessName} received your message: "${subject}".`,
+        replyTo: brand.contactEmail || void 0,
+        html: buildTenantBrandedEmailHtml({
+          brand,
+          title: "Thank You for Reaching Out",
+          recipientName: senderName,
+          leadParagraph: `We have received your message regarding "${subject}" and a representative from ${brand.businessName} will respond shortly.`,
+          sectionsHtml: `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;font-size:13px;color:#334155;">${message.replace(/[<>]/g, "")}</div>`
+        })
+      }).catch(() => {
+      });
+      if (brand.contactEmail) {
+        sendLoggedEmail({
+          tenantId: site.tenant_id,
+          category: "WEBSITE_ENQUIRY_TENANT_ALERT",
+          to: brand.contactEmail,
+          subject: `[New Enquiry] ${subject} \u2014 ${senderName}`,
+          text: `From: ${senderName} (${senderEmail}, ${senderPhone || "no phone"})
+
+${message}`,
+          replyTo: senderEmail,
+          html: buildTenantBrandedEmailHtml({
+            brand,
+            title: "New Website Enquiry",
+            badge: "LEAD NOTIFICATION",
+            leadParagraph: `${senderName} (${senderEmail}${senderPhone ? ` \u2022 ${senderPhone}` : ""}) sent an enquiry through your public website.`,
+            sectionsHtml: `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;font-size:13px;color:#0f172a;"><strong>Subject:</strong> ${subject.replace(/[<>]/g, "")}<br/><br/>${message.replace(/[<>]/g, "")}</div>`
+          })
+        }).catch(() => {
+        });
+      }
+      return res.status(201).json({ success: true, enquiryId: ins.rows[0].id, message: "Thank you! Your message has been sent." });
+    } catch (err) {
+      console.error("[PUBLIC_ENQUIRY_ERR]", err);
+      return res.status(500).json({ error: "Unable to submit enquiry right now." });
+    }
+  });
+  app.get("/api/saas/admin/lifecycle-policy", requireSuperAdminUser, async (_req, res) => {
+    const policy = await getLifecyclePolicy();
+    return res.json({ policy });
+  });
+  app.put("/api/saas/admin/lifecycle-policy", requireSuperAdminUser, async (req, res) => {
+    try {
+      const policy = await saveLifecyclePolicy(req.body || {}, req.enterpriseUser.email);
+      return res.json({ success: true, policy });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || "Failed to save lifecycle policy." });
+    }
+  });
+  app.post("/api/saas/admin/lifecycle/run-sweep", async (req, res) => {
+    const cronSecret = process.env.CRON_SECRET || "";
+    const authHdr = String(req.headers.authorization || "");
+    const bearer = authHdr.startsWith("Bearer ") ? authHdr.slice(7).trim() : "";
+    const cronOk = cronSecret.length >= 16 && bearer.length > 0 && constantTimeStringMatch(bearer, cronSecret);
+    if (!cronOk) {
+      const user = await resolveAuthenticatedEnterpriseUser(req);
+      if (!user || !user.access.isSuperAdmin) {
+        return res.status(401).json({ error: "Super Admin session or valid cron bearer token required." });
+      }
+    }
+    try {
+      const result = await runLifecycleSweep();
+      return res.json({ success: true, result });
+    } catch (err) {
+      console.error("[LIFECYCLE_SWEEP_ERR]", err);
+      return res.status(500).json({ error: "Lifecycle sweep failed." });
+    }
+  });
+  app.get("/api/saas/admin/email-logs", requireSuperAdminUser, async (req, res) => {
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const statusFilter = sanitizeText(req.query.status, 30).toUpperCase();
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit || 100)));
+    const rows = statusFilter ? await activePool.query(
+      `SELECT id, tenant_id, category, recipient, subject, status, provider_source, message_id, attempts, error_message, last_attempt_at, created_at
+           FROM email_delivery_logs WHERE status = $1 ORDER BY created_at DESC LIMIT $2`,
+      [statusFilter, limit]
+    ) : await activePool.query(
+      `SELECT id, tenant_id, category, recipient, subject, status, provider_source, message_id, attempts, error_message, last_attempt_at, created_at
+           FROM email_delivery_logs ORDER BY created_at DESC LIMIT $1`,
+      [limit]
+    );
+    return res.json({ logs: rows.rows });
+  });
+  app.post("/api/saas/admin/email-logs/retry", requireSuperAdminUser, async (_req, res) => {
+    const result = await retryQueuedEmails(25);
+    return res.json({ success: true, result });
+  });
+  app.get("/api/saas/admin/support-tickets", requireSuperAdminUser, async (_req, res) => {
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const rows = await activePool.query(
+      `SELECT st.*, t.name AS tenant_name, t.slug AS tenant_slug
+       FROM tenant_support_tickets st
+       LEFT JOIN tenants t ON t.id = st.tenant_id
+       ORDER BY st.created_at DESC LIMIT 200`
+    );
+    return res.json({ tickets: rows.rows });
+  });
+  app.post("/api/saas/admin/support-tickets/:id/reply", requireSuperAdminUser, async (req, res) => {
+    const reply = sanitizeText(req.body?.reply, 4e3);
+    const nextStatus = ["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"].includes(String(req.body?.status || "").toUpperCase()) ? String(req.body.status).toUpperCase() : "RESOLVED";
+    if (!reply) return res.status(400).json({ error: "Reply text is required." });
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const upd = await activePool.query(
+      `UPDATE tenant_support_tickets
+       SET admin_reply = $1, status = $2, replied_by = $3, replied_at = NOW(), updated_at = NOW()
+       WHERE id = $4 RETURNING *`,
+      [reply, nextStatus, req.enterpriseUser.email, Number(req.params.id)]
+    );
+    const t = upd.rows[0];
+    if (!t) return res.status(404).json({ error: "Support ticket not found." });
+    await createTenantNotification(t.tenant_id, {
+      category: "SUPPORT",
+      severity: "INFO",
+      title: `Support Reply: ${t.ticket_number}`,
+      message: reply.slice(0, 220),
+      actionUrl: "/tenant-portal?tab=support"
+    });
+    sendLoggedEmail({
+      tenantId: t.tenant_id,
+      category: "SUPPORT_TICKET_REPLY",
+      to: t.created_by_email,
+      subject: `[Support ${t.ticket_number}] Update on "${t.subject}"`,
+      text: reply,
+      html: buildTenantBrandedEmailHtml({
+        brand: { businessName: "Platform Support Desk", contactEmail: await getAdminAlertEmail() },
+        title: `Update on Ticket ${t.ticket_number}`,
+        badge: nextStatus,
+        leadParagraph: `Status: ${nextStatus}`,
+        sectionsHtml: `<p style="font-size:14px;color:#334155;white-space:pre-line;">${reply.replace(/[<>]/g, "")}</p>`
+      })
+    }).catch(() => {
+    });
+    return res.json({ success: true, ticket: t });
+  });
+  app.get("/api/saas/admin/tenants/:id/quotas", requireSuperAdminUser, async (req, res) => {
+    const snap = await getTenantEntitlementsAndUsage(Number(req.params.id));
+    if (!snap) return res.status(404).json({ error: "Tenant not found." });
+    return res.json({ snapshot: snap });
+  });
+  app.post("/api/saas/admin/tenants/:id/override", requireSuperAdminUser, async (req, res) => {
+    const tenantId = Number(req.params.id);
+    const action = String(req.body?.action || "").toUpperCase();
+    const reason = sanitizeText(req.body?.reason, 300);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await ensureApiPlatformTables().catch(() => {
+    });
+    const client = await activePool.connect();
+    try {
+      await client.query("BEGIN");
+      if (action === "SUSPEND" || action === "READ_ONLY") {
+        const nextStatus = action === "READ_ONLY" ? "READ_ONLY" : "SUSPENDED";
+        await client.query(
+          `UPDATE tenants SET status = CASE WHEN $1='SUSPENDED' THEN 'SUSPENDED' ELSE status END,
+                              subscription_status = $1, is_read_only = TRUE,
+                              suspended_reason = $2, suspended_at = NOW(), updated_at = NOW()
+           WHERE id = $3`,
+          [nextStatus, reason || `Admin override: ${nextStatus}`, tenantId]
+        );
+        await client.query(`UPDATE api_keys SET status = 'SUSPENDED', updated_at = NOW() WHERE tenant_id = $1 AND status = 'ACTIVE'`, [tenantId]).catch(() => {
+        });
+      } else if (action === "REACTIVATE") {
+        await client.query(
+          `UPDATE tenants SET status = 'ACTIVE', subscription_status = 'ACTIVE', is_read_only = FALSE,
+                              suspended_reason = NULL, suspended_at = NULL, updated_at = NOW()
+           WHERE id = $1`,
+          [tenantId]
+        );
+        await client.query(`UPDATE api_keys SET status = 'ACTIVE', updated_at = NOW() WHERE tenant_id = $1 AND status = 'SUSPENDED'`, [tenantId]).catch(() => {
+        });
+      } else if (action === "EXTEND_EXPIRY") {
+        const days = Math.max(1, Math.min(730, Number(req.body?.days || 30)));
+        await client.query(
+          `UPDATE tenants SET
+             subscription_expires_at = GREATEST(COALESCE(subscription_expires_at, NOW()), NOW()) + ($1 || ' days')::interval,
+             grace_ends_at = GREATEST(COALESCE(subscription_expires_at, NOW()), NOW()) + (($1 + 7) || ' days')::interval,
+             subscription_status = 'ACTIVE', status = 'ACTIVE', is_read_only = FALSE, updated_at = NOW()
+           WHERE id = $2`,
+          [days, tenantId]
+        );
+      } else if (action === "ASSIGN_PLAN") {
+        const planCode = sanitizeText(req.body?.planCode, 40).toUpperCase();
+        await client.query(`UPDATE tenants SET plan_code = $1, updated_at = NOW() WHERE id = $2`, [planCode, tenantId]);
+      } else if (action === "ADJUST_CREDITS") {
+        const credits = Math.max(-1e5, Math.min(1e6, Number(req.body?.credits || 0)));
+        await client.query(`UPDATE tenants SET ai_credits_balance = GREATEST(0, ai_credits_balance + $1), updated_at = NOW() WHERE id = $2`, [credits, tenantId]);
+      } else {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Unsupported override action." });
+      }
+      await client.query(
+        `INSERT INTO platform_audit_logs (tenant_id, user_id, user_email, action, resource_type, resource_id, metadata)
+         VALUES ($1,$2,$3,$4,'SAAS_TENANT',$5,$6::jsonb)`,
+        [tenantId, req.enterpriseUser.uid, req.enterpriseUser.email, `TENANT_OVERRIDE_${action}`, String(tenantId), JSON.stringify({ reason, body: req.body })]
+      );
+      await client.query("COMMIT");
+      const snapshot = await getTenantEntitlementsAndUsage(tenantId);
+      return res.json({ success: true, snapshot });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {
+      });
+      console.error("[TENANT_OVERRIDE_ERR]", err);
+      return res.status(500).json({ error: "Failed to apply tenant override." });
+    } finally {
+      client.release();
+    }
+  });
+  app.get("/api/saas/admin/invoices", requireSuperAdminUser, async (_req, res) => {
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const rows = await activePool.query(
+      `SELECT inv.*, t.name AS tenant_name, t.slug AS tenant_slug, t.email AS tenant_email
+       FROM tenant_invoices inv
+       LEFT JOIN tenants t ON t.id = inv.tenant_id
+       ORDER BY inv.created_at DESC LIMIT 200`
+    );
+    return res.json({ invoices: rows.rows });
+  });
+  app.post("/api/saas/admin/subscriptions/:id/verify", requireSuperAdminUser, async (req, res) => {
+    const subId = Number(req.params.id);
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const client = await activePool.connect();
+    try {
+      await client.query("BEGIN");
+      const subRes = await client.query(`SELECT * FROM subscriptions WHERE id = $1 FOR UPDATE`, [subId]);
+      const sub = subRes.rows[0];
+      if (!sub) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Subscription not found." });
+      }
+      const { tenant, newExpiresAt } = await restoreTenantAfterVerifiedPayment(client, {
+        tenantId: Number(sub.tenant_id),
+        planCode: String(sub.plan_code),
+        billingCycle: String(sub.billing_cycle || "MONTHLY"),
+        confirmedBy: req.enterpriseUser.email,
+        subscriptionId: subId,
+        amount: Number(sub.amount || 0),
+        currency: String(sub.currency || "XAF"),
+        paymentReference: sub.payment_reference || null
+      });
+      await client.query(
+        `INSERT INTO platform_audit_logs (tenant_id, user_id, user_email, action, resource_type, resource_id, metadata)
+         VALUES ($1,$2,$3,'SUBSCRIPTION_VERIFIED_RESTORED','SAAS_SUBSCRIPTION',$4,$5::jsonb)`,
+        [sub.tenant_id, req.enterpriseUser.uid, req.enterpriseUser.email, String(subId), JSON.stringify({ planCode: sub.plan_code, newExpiresAt })]
+      );
+      await client.query("COMMIT");
+      if (tenant.email) {
+        sendLoggedEmail({
+          tenantId: tenant.id,
+          category: "SUBSCRIPTION_RECEIPT",
+          to: tenant.email,
+          subject: `[${tenant.name}] Payment Verified \u2014 Subscription Active Until ${newExpiresAt.toISOString().slice(0, 10)}`,
+          text: `Your ${sub.plan_code} (${sub.billing_cycle}) payment of ${sub.amount} ${sub.currency} has been verified.`,
+          html: buildTenantBrandedEmailHtml({
+            brand: { businessName: tenant.name, contactEmail: tenant.email },
+            title: "Official Payment Receipt & Activation",
+            badge: "VERIFIED & ACTIVE",
+            leadParagraph: `Your payment has been confirmed by ${req.enterpriseUser.email}. All eligible workspace modules and API credentials are now active.`,
+            sectionsHtml: `<p style="font-size:13px;color:#334155;"><strong>Plan:</strong> ${sub.plan_code} (${sub.billing_cycle})<br/><strong>Amount:</strong> ${Number(sub.amount).toLocaleString()} ${sub.currency}<br/><strong>Active Until:</strong> ${newExpiresAt.toISOString().slice(0, 10)}</p>`
+          })
+        }).catch(() => {
+        });
+      }
+      return res.json({ success: true, tenant, newExpiresAt: newExpiresAt.toISOString() });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {
+      });
+      console.error("[ADMIN_SUB_VERIFY_ERR]", err);
+      return res.status(500).json({ error: "Failed to verify subscription." });
+    } finally {
+      client.release();
+    }
+  });
+  app.get("/api/saas/admin/api-subscriptions", requireSuperAdminUser, async (_req, res) => {
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await ensureApiPlatformTables().catch(() => {
+    });
+    const [ents, keys] = await Promise.all([
+      activePool.query(
+        `SELECT ae.*, t.name AS tenant_name, t.slug AS tenant_slug
+         FROM api_entitlements ae
+         LEFT JOIN tenants t ON t.id = ae.tenant_id
+         ORDER BY ae.created_at DESC LIMIT 150`
+      ),
+      activePool.query(
+        `SELECT ak.id, ak.tenant_id, ak.customer_email, ak.name, ak.key_id, ak.secret_prefix, ak.environment,
+                ak.rate_limit_per_minute, ak.monthly_quota, ak.status, ak.last_used_at, ak.expires_at,
+                t.name AS tenant_name
+         FROM api_keys ak
+         LEFT JOIN tenants t ON t.id = ak.tenant_id
+         ORDER BY ak.created_at DESC LIMIT 150`
+      )
+    ]);
+    return res.json({ entitlements: ents.rows, keys: keys.rows });
+  });
+  app.post("/api/saas/admin/api-subscriptions/:id/action", requireSuperAdminUser, async (req, res) => {
+    const id = Number(req.params.id);
+    const targetType = String(req.body?.targetType || "KEY").toUpperCase();
+    const action = String(req.body?.action || "").toUpperCase();
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    await ensureApiPlatformTables();
+    const table2 = targetType === "ENTITLEMENT" ? "api_entitlements" : "api_keys";
+    if (action === "SUSPEND" || action === "REVOKE" || action === "REACTIVATE") {
+      const nextStatus = action === "REACTIVATE" ? "ACTIVE" : action === "REVOKE" ? "REVOKED" : "SUSPENDED";
+      await activePool.query(`UPDATE ${table2} SET status = $1, updated_at = NOW() WHERE id = $2`, [nextStatus, id]);
+    } else if (action === "RENEW") {
+      const days = Math.max(1, Math.min(730, Number(req.body?.days || 30)));
+      await activePool.query(
+        `UPDATE ${table2}
+         SET status = 'ACTIVE', expires_at = GREATEST(COALESCE(expires_at, NOW()), NOW()) + ($1 || ' days')::interval, updated_at = NOW()
+         WHERE id = $2`,
+        [days, id]
+      );
+    } else if (action === "MODIFY") {
+      const rateLimit = Math.max(1, Math.min(1e4, Number(req.body?.rateLimitPerMinute || 60)));
+      const monthlyQuota = Number(req.body?.monthlyQuota ?? 1e4);
+      await activePool.query(
+        `UPDATE ${table2} SET rate_limit_per_minute = $1, monthly_quota = $2, updated_at = NOW() WHERE id = $3`,
+        [rateLimit, monthlyQuota, id]
+      );
+    } else {
+      return res.status(400).json({ error: "Invalid API subscription action." });
+    }
+    return res.json({ success: true });
+  });
+  app.post("/api/webhooks/saas-payments/:provider", async (req, res) => {
+    const provider = String(req.params.provider || "").toLowerCase();
+    const secretMap = {
+      flutterwave: process.env.FLUTTERWAVE_WEBHOOK_SECRET,
+      mtn_momo: process.env.MTN_MOMO_WEBHOOK_SECRET,
+      orange_money: process.env.ORANGE_MONEY_WEBHOOK_SECRET,
+      stripe: process.env.STRIPE_WEBHOOK_SECRET
+    };
+    if (!(provider in secretMap)) {
+      return res.status(404).json({ error: "Unsupported payment webhook provider." });
+    }
+    const secret = secretMap[provider];
+    if (!secret || secret.length < 16) {
+      return res.status(503).json({
+        error: `Webhook secret for ${provider} is not configured. Failing closed to protect subscriptions.`
+      });
+    }
+    const rawBody = JSON.stringify(req.body || {});
+    let verified = false;
+    if (provider === "flutterwave") {
+      const hdr = String(req.headers["verif-hash"] || "");
+      verified = hdr.length > 0 && constantTimeStringMatch(hdr, secret);
+    } else {
+      const sig = String(
+        req.headers["x-webhook-signature"] || req.headers["x-momo-signature"] || req.headers["stripe-signature"] || ""
+      ).replace(/^sha256=/i, "");
+      const expected = import_crypto16.default.createHmac("sha256", secret).update(rawBody).digest("hex");
+      verified = sig.length > 0 && constantTimeStringMatch(sig, expected);
+    }
+    if (!verified) {
+      return res.status(401).json({ error: "Invalid webhook signature." });
+    }
+    const body = req.body || {};
+    const status = String(body.status || body.data?.status || "").toUpperCase();
+    const reference = sanitizeText(body.reference || body.tx_ref || body.data?.tx_ref || body.invoiceNumber, 120);
+    if (!["SUCCESSFUL", "SUCCESS", "PAID", "COMPLETED"].includes(status) || !reference) {
+      return res.status(200).json({ received: true, activated: false, reason: "Non-completed event ignored." });
+    }
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return res.status(503).json({ error: "Database unavailable." });
+    const client = await activePool.connect();
+    try {
+      await client.query("BEGIN");
+      const invRes = await client.query(
+        `SELECT * FROM tenant_invoices WHERE (invoice_number = $1 OR payment_reference = $1) AND status = 'PENDING' FOR UPDATE`,
+        [reference]
+      );
+      const inv = invRes.rows[0];
+      if (!inv) {
+        await client.query("ROLLBACK");
+        return res.status(200).json({ received: true, activated: false, reason: "No matching pending invoice." });
+      }
+      const { tenant, newExpiresAt } = await restoreTenantAfterVerifiedPayment(client, {
+        tenantId: Number(inv.tenant_id),
+        planCode: String(inv.plan_code),
+        billingCycle: String(inv.billing_cycle || "MONTHLY"),
+        confirmedBy: `webhook:${provider}`,
+        subscriptionId: inv.subscription_id ? Number(inv.subscription_id) : null,
+        invoiceId: Number(inv.id),
+        amount: Number(inv.amount),
+        currency: String(inv.currency),
+        paymentReference: reference
+      });
+      await client.query("COMMIT");
+      if (tenant.email) {
+        sendLoggedEmail({
+          tenantId: tenant.id,
+          category: "WEBHOOK_PAYMENT_RECEIPT",
+          to: tenant.email,
+          subject: `[${tenant.name}] Payment Confirmed (${inv.invoice_number})`,
+          text: `Verified via ${provider}. Your subscription is active until ${newExpiresAt.toISOString().slice(0, 10)}.`,
+          html: buildTenantBrandedEmailHtml({
+            brand: { businessName: tenant.name, contactEmail: tenant.email },
+            title: "Payment Verified & Subscription Active",
+            badge: `INVOICE ${inv.invoice_number}`,
+            leadParagraph: `Your payment via ${provider.replace(/_/g, " ")} has been verified automatically.`,
+            sectionsHtml: `<p style="font-size:13px;color:#334155;"><strong>Plan:</strong> ${inv.plan_code}<br/><strong>Amount:</strong> ${Number(inv.amount).toLocaleString()} ${inv.currency}<br/><strong>Active Until:</strong> ${newExpiresAt.toISOString().slice(0, 10)}</p>`
+          })
+        }).catch(() => {
+        });
+      }
+      return res.json({ received: true, activated: true, newExpiresAt: newExpiresAt.toISOString() });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {
+      });
+      console.error("[WEBHOOK_SAAS_PAYMENT_ERR]", err);
+      return res.status(500).json({ error: "Webhook processing failed." });
+    } finally {
+      client.release();
+    }
+  });
+}
+
+// src/server/routes/saasRoutes.ts
 function formatTenantRow(r) {
   return {
     id: r.id,
@@ -45997,6 +49233,14 @@ function formatTenantRow(r) {
     aiCreditsBalance: Number(r.ai_credits_balance ?? 0),
     storageUsageBytes: Number(r.storage_usage_bytes ?? 0),
     isFlagship: Boolean(r.is_flagship),
+    subscriptionStatus: r.subscription_status || r.status || "ACTIVE",
+    subscriptionExpiresAt: r.subscription_expires_at || null,
+    graceEndsAt: r.grace_ends_at || null,
+    isReadOnly: Boolean(r.is_read_only),
+    suspendedReason: r.suspended_reason || null,
+    websiteTemplate: r.website_template || "modern-corporate",
+    websitePublished: Boolean(r.website_published),
+    maintenanceMode: Boolean(r.maintenance_mode),
     versionsCount: r.versions_count !== void 0 ? Number(r.versions_count) : void 0,
     membersCount: r.members_count !== void 0 ? Number(r.members_count) : void 0,
     latestSubscriptionStatus: r.latest_subscription_status || null,
@@ -46015,8 +49259,20 @@ function formatPlanRow(r) {
     currency: r.currency || "XAF",
     maxUsers: Number(r.max_users ?? 3),
     maxProjects: Number(r.max_projects ?? 5),
+    maxRecords: Number(r.max_records ?? 250),
+    maxBranches: Number(r.max_branches ?? 1),
     maxStorageGb: Number(r.max_storage_gb ?? 5),
     aiCreditsMonthly: Number(r.ai_credits_monthly ?? 100),
+    apiRequestsMonthly: Number(r.api_requests_monthly ?? 0),
+    apiRateLimitPerMin: Number(r.api_rate_limit_per_min ?? 60),
+    whatsappSmsMonthly: Number(r.whatsapp_sms_monthly ?? 50),
+    emailsMonthly: Number(r.emails_monthly ?? 500),
+    maxFileUploadsMb: Number(r.max_file_uploads_mb ?? 10),
+    enabledModules: Array.isArray(r.enabled_modules) ? r.enabled_modules : ["dashboard", "billing", "website", "users", "records", "enquiries", "branding", "support", "security"],
+    customRestrictions: r.custom_restrictions && typeof r.custom_restrictions === "object" ? r.custom_restrictions : {},
+    gracePeriodDays: Number(r.grace_period_days ?? 7),
+    billingCycleDays: Number(r.billing_cycle_days ?? 30),
+    isPublic: r.is_public !== false,
     features: Array.isArray(r.features) ? r.features : [],
     isPopular: Boolean(r.is_popular),
     status: r.status || "ACTIVE",
@@ -46124,7 +49380,7 @@ function setupSaasRoutes(app) {
       if (client) client.release();
     }
   });
-  app.post("/api/saas/plans", async (req, res) => {
+  app.post("/api/saas/plans", requireSuperAdminUser, async (req, res) => {
     const {
       code,
       name,
@@ -46134,8 +49390,20 @@ function setupSaasRoutes(app) {
       currency,
       maxUsers,
       maxProjects,
+      maxRecords,
+      maxBranches,
       maxStorageGb,
       aiCreditsMonthly,
+      apiRequestsMonthly,
+      apiRateLimitPerMin,
+      whatsappSmsMonthly,
+      emailsMonthly,
+      maxFileUploadsMb,
+      enabledModules,
+      customRestrictions,
+      gracePeriodDays,
+      billingCycleDays,
+      isPublic,
       features,
       isPopular,
       status,
@@ -46151,8 +49419,14 @@ function setupSaasRoutes(app) {
       client = await getDbClient();
       const cleanCode = String(code).trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
       const result = await client.query(
-        `INSERT INTO plans (code, name, description, monthly_price, annual_price, currency, max_users, max_projects, max_storage_gb, ai_credits_monthly, features, is_popular, status, publish_status, version, published_at, display_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, 1, NOW(), $15)
+        `INSERT INTO plans (
+           code, name, description, monthly_price, annual_price, currency,
+           max_users, max_projects, max_records, max_branches, max_storage_gb, ai_credits_monthly,
+           api_requests_monthly, api_rate_limit_per_min, whatsapp_sms_monthly, emails_monthly,
+           max_file_uploads_mb, enabled_modules, custom_restrictions, grace_period_days, billing_cycle_days, is_public,
+           features, is_popular, status, publish_status, version, published_at, display_order
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23::jsonb,$24,$25,$26,1,NOW(),$27)
          RETURNING *`,
         [
           cleanCode,
@@ -46163,8 +49437,20 @@ function setupSaasRoutes(app) {
           currency || "XAF",
           maxUsers !== void 0 ? Number(maxUsers) : 3,
           maxProjects !== void 0 ? Number(maxProjects) : 5,
+          maxRecords !== void 0 ? Number(maxRecords) : 250,
+          maxBranches !== void 0 ? Number(maxBranches) : 1,
           maxStorageGb !== void 0 ? Number(maxStorageGb) : 5,
           aiCreditsMonthly !== void 0 ? Number(aiCreditsMonthly) : 100,
+          apiRequestsMonthly !== void 0 ? Number(apiRequestsMonthly) : 2e3,
+          apiRateLimitPerMin !== void 0 ? Number(apiRateLimitPerMin) : 60,
+          whatsappSmsMonthly !== void 0 ? Number(whatsappSmsMonthly) : 100,
+          emailsMonthly !== void 0 ? Number(emailsMonthly) : 500,
+          maxFileUploadsMb !== void 0 ? Number(maxFileUploadsMb) : 10,
+          JSON.stringify(Array.isArray(enabledModules) ? enabledModules : ["dashboard", "billing", "website", "users", "records", "enquiries", "branding", "support", "security"]),
+          JSON.stringify(customRestrictions && typeof customRestrictions === "object" ? customRestrictions : {}),
+          gracePeriodDays !== void 0 ? Number(gracePeriodDays) : 7,
+          billingCycleDays !== void 0 ? Number(billingCycleDays) : 30,
+          isPublic !== void 0 ? Boolean(isPublic) : true,
           JSON.stringify(Array.isArray(features) ? features : []),
           Boolean(isPopular),
           status || "ACTIVE",
@@ -46194,7 +49480,7 @@ function setupSaasRoutes(app) {
       if (client) client.release();
     }
   });
-  app.put("/api/saas/plans/:id", async (req, res) => {
+  app.put("/api/saas/plans/:id", requireSuperAdminUser, async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid plan ID" });
     const {
@@ -46205,8 +49491,20 @@ function setupSaasRoutes(app) {
       currency,
       maxUsers,
       maxProjects,
+      maxRecords,
+      maxBranches,
       maxStorageGb,
       aiCreditsMonthly,
+      apiRequestsMonthly,
+      apiRateLimitPerMin,
+      whatsappSmsMonthly,
+      emailsMonthly,
+      maxFileUploadsMb,
+      enabledModules,
+      customRestrictions,
+      gracePeriodDays,
+      billingCycleDays,
+      isPublic,
       features,
       isPopular,
       status,
@@ -46237,9 +49535,21 @@ function setupSaasRoutes(app) {
              status = COALESCE($12, status),
              publish_status = COALESCE($13, publish_status),
              display_order = COALESCE($14, display_order),
-             version = $15,
+             max_records = COALESCE($15, max_records),
+             max_branches = COALESCE($16, max_branches),
+             api_requests_monthly = COALESCE($17, api_requests_monthly),
+             api_rate_limit_per_min = COALESCE($18, api_rate_limit_per_min),
+             whatsapp_sms_monthly = COALESCE($19, whatsapp_sms_monthly),
+             emails_monthly = COALESCE($20, emails_monthly),
+             max_file_uploads_mb = COALESCE($21, max_file_uploads_mb),
+             enabled_modules = COALESCE($22::jsonb, enabled_modules),
+             custom_restrictions = COALESCE($23::jsonb, custom_restrictions),
+             grace_period_days = COALESCE($24, grace_period_days),
+             billing_cycle_days = COALESCE($25, billing_cycle_days),
+             is_public = COALESCE($26, is_public),
+             version = $27,
              updated_at = NOW()
-         WHERE id = $16
+         WHERE id = $28
          RETURNING *`,
         [
           name ?? null,
@@ -46256,6 +49566,18 @@ function setupSaasRoutes(app) {
           status ?? null,
           publishStatus ?? null,
           displayOrder !== void 0 ? Number(displayOrder) : null,
+          maxRecords !== void 0 ? Number(maxRecords) : null,
+          maxBranches !== void 0 ? Number(maxBranches) : null,
+          apiRequestsMonthly !== void 0 ? Number(apiRequestsMonthly) : null,
+          apiRateLimitPerMin !== void 0 ? Number(apiRateLimitPerMin) : null,
+          whatsappSmsMonthly !== void 0 ? Number(whatsappSmsMonthly) : null,
+          emailsMonthly !== void 0 ? Number(emailsMonthly) : null,
+          maxFileUploadsMb !== void 0 ? Number(maxFileUploadsMb) : null,
+          enabledModules !== void 0 ? JSON.stringify(enabledModules) : null,
+          customRestrictions !== void 0 ? JSON.stringify(customRestrictions) : null,
+          gracePeriodDays !== void 0 ? Number(gracePeriodDays) : null,
+          billingCycleDays !== void 0 ? Number(billingCycleDays) : null,
+          isPublic !== void 0 ? Boolean(isPublic) : null,
           nextVersion,
           id
         ]
@@ -46506,7 +49828,7 @@ function setupSaasRoutes(app) {
       if (client) client.release();
     }
   });
-  app.delete("/api/saas/plans/:id", async (req, res) => {
+  app.delete("/api/saas/plans/:id", requireSuperAdminUser, async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid plan ID" });
     let client;
@@ -46558,7 +49880,7 @@ function setupSaasRoutes(app) {
       if (client) client.release();
     }
   });
-  app.get("/api/saas/tenants/:id", async (req, res) => {
+  app.get("/api/saas/tenants/:id", requireTenantAccess("id"), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid tenant ID" });
     let client;
@@ -47359,48 +50681,43 @@ ${message || ""}`,
       if (client) client.release();
     }
   });
-  app.get("/api/saas/tenants/:id/usage", async (req, res) => {
+  app.get("/api/saas/tenants/:id/usage", requireTenantAccess("id"), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid tenant ID" });
     let client;
     try {
       client = await getDbClient();
-      const tRes = await client.query(`SELECT * FROM tenants WHERE id = $1`, [id]);
-      if (tRes.rows.length === 0) return res.status(404).json({ error: "Tenant not found" });
-      const tenant = formatTenantRow(tRes.rows[0]);
-      const planRes = await client.query(`SELECT * FROM plans WHERE UPPER(code) = UPPER($1) LIMIT 1`, [tenant.planCode]);
-      const plan = planRes.rows[0] ? formatPlanRow(planRes.rows[0]) : null;
-      const [membersRes, projectsRes, usageAgg, recentRes] = await Promise.all([
-        client.query(`SELECT COUNT(*)::int AS cnt FROM tenant_memberships WHERE tenant_id = $1 AND status = 'ACTIVE'`, [id]),
-        client.query(`SELECT COUNT(*)::int AS cnt FROM projects`),
-        client.query(
-          `SELECT COALESCE(SUM(quantity), 0)::int AS total_credits_used, COUNT(*)::int AS total_runs
-           FROM usage_events WHERE tenant_id = $1`,
-          [id]
-        ),
-        client.query(
-          `SELECT * FROM usage_events WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 20`,
-          [id]
-        )
-      ]);
-      const seatsUsed = Math.max(1, Number(membersRes.rows[0]?.cnt || 0));
-      const projectsCount = Number(projectsRes.rows[0]?.cnt || 0);
-      const storageUsedGb = Number((tenant.storageUsageBytes / (1024 * 1024 * 1024)).toFixed(2));
-      const aiCreditsUsed = Number(usageAgg.rows[0]?.total_credits_used || 0);
+      const snapshot = await getTenantEntitlementsAndUsage(id, client);
+      if (!snapshot) return res.status(404).json({ error: "Tenant not found" });
+      const recentRes = await client.query(
+        `SELECT * FROM usage_events WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 20`,
+        [id]
+      );
       return res.json({
         success: true,
         tenantId: id,
-        planCode: tenant.planCode,
-        seatsUsed,
-        maxUsers: plan?.maxUsers ?? 10,
-        activeProjects: projectsCount,
-        maxProjects: plan?.maxProjects ?? 25,
-        storageUsedGb,
-        maxStorageGb: plan?.maxStorageGb ?? 25,
-        aiCreditsUsed,
-        aiCreditsBalance: tenant.aiCreditsBalance,
-        aiCreditsMonthly: plan?.aiCreditsMonthly ?? 500,
-        totalRuns: Number(usageAgg.rows[0]?.total_runs || 0),
+        planCode: snapshot.planCode,
+        subscriptionStatus: snapshot.subscriptionStatus,
+        subscriptionExpiresAt: snapshot.subscriptionExpiresAt,
+        isReadOnly: snapshot.isReadOnly,
+        seatsUsed: snapshot.quotas.users.used,
+        maxUsers: snapshot.quotas.users.limit,
+        activeProjects: snapshot.quotas.records.used,
+        maxProjects: snapshot.quotas.records.limit,
+        recordsUsed: snapshot.quotas.records.used,
+        maxRecords: snapshot.quotas.records.limit,
+        branchesUsed: snapshot.quotas.branches.used,
+        maxBranches: snapshot.quotas.branches.limit,
+        storageUsedGb: snapshot.quotas.storageGb.used,
+        maxStorageGb: snapshot.quotas.storageGb.limit,
+        apiRequestsUsed: snapshot.quotas.apiRequests.used,
+        apiRequestsLimit: snapshot.quotas.apiRequests.limit,
+        emailsUsed: snapshot.quotas.emails.used,
+        emailsLimit: snapshot.quotas.emails.limit,
+        aiCreditsUsed: snapshot.quotas.aiCredits.used,
+        aiCreditsMonthly: snapshot.quotas.aiCredits.limit,
+        quotas: snapshot.quotas,
+        enabledModules: snapshot.enabledModules,
         recentEvents: recentRes.rows
       });
     } catch (err) {
@@ -47409,7 +50726,7 @@ ${message || ""}`,
       if (client) client.release();
     }
   });
-  app.delete("/api/saas/tenants/:id", async (req, res) => {
+  app.delete("/api/saas/tenants/:id", requireSuperAdminUser, async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid tenant ID" });
     let client;
@@ -47573,84 +50890,83 @@ TXID: ${txRef}`,
       if (client) client.release();
     }
   });
-  app.post("/api/saas/subscriptions/:id/confirm", async (req, res) => {
+  app.post("/api/saas/subscriptions/:id/confirm", requireSuperAdminUser, async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid subscription ID" });
     let client;
     try {
       client = await getDbClient();
-      const subRes = await client.query(`SELECT * FROM subscriptions WHERE id = $1`, [id]);
-      if (subRes.rows.length === 0) return res.status(404).json({ error: "Subscription record not found" });
+      await client.query("BEGIN");
+      const subRes = await client.query(`SELECT * FROM subscriptions WHERE id = $1 FOR UPDATE`, [id]);
+      if (subRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Subscription record not found" });
+      }
       const sub = subRes.rows[0];
-      const planRes = await client.query(`SELECT * FROM plans WHERE UPPER(code) = UPPER($1) LIMIT 1`, [sub.plan_code]);
-      const planCredits = Number(planRes.rows[0]?.ai_credits_monthly || (sub.plan_code === "ENTERPRISE" ? 5e3 : sub.plan_code === "PROFESSIONAL" ? 500 : 100));
-      const updatedSubRes = await client.query(
-        `UPDATE subscriptions
-         SET status = 'ACTIVE', confirmed_at = NOW(), confirmed_by = $1, updated_at = NOW()
-         WHERE id = $2
-         RETURNING *`,
-        [req.body?.confirmedBy || SMTP_CANONICAL_USER, id]
-      );
-      const updatedTenantRes = await client.query(
-        `UPDATE tenants
-         SET status = 'ACTIVE',
-             publish_status = 'PUBLISHED',
-             published_at = COALESCE(published_at, NOW()),
-             last_republished_at = NOW(),
-             plan_code = $1,
-             ai_credits_balance = GREATEST(ai_credits_balance, $2),
-             updated_at = NOW()
-         WHERE id = $3
-         RETURNING *`,
-        [sub.plan_code, planCredits, sub.tenant_id]
-      );
-      const tenant = updatedTenantRes.rows[0] ? formatTenantRow(updatedTenantRes.rows[0]) : null;
+      const confirmedBy = req.enterpriseUser?.email || req.body?.confirmedBy || SMTP_CANONICAL_USER;
+      const { tenant: restoredTenantRow, newExpiresAt } = await restoreTenantAfterVerifiedPayment(client, {
+        tenantId: Number(sub.tenant_id),
+        planCode: String(sub.plan_code),
+        billingCycle: String(sub.billing_cycle || "MONTHLY"),
+        confirmedBy,
+        subscriptionId: id,
+        amount: Number(sub.amount || 0),
+        currency: String(sub.currency || "XAF"),
+        paymentReference: sub.payment_reference || null
+      });
+      const updatedSubRes = await client.query(`SELECT * FROM subscriptions WHERE id = $1`, [id]);
+      const tenant = restoredTenantRow ? formatTenantRow(restoredTenantRow) : null;
       const updatedSub = formatSubscriptionRow(updatedSubRes.rows[0]);
       await recordPlatformAudit(client, {
         tenantId: sub.tenant_id,
-        userEmail: req.body?.confirmedBy || SMTP_CANONICAL_USER,
+        userEmail: confirmedBy,
         action: "PAYMENT_CONFIRMED_AND_ACTIVATED",
         resourceType: "SAAS_SUBSCRIPTION",
         resourceId: String(id),
         ipAddress: req.ip,
-        metadata: { planCode: sub.plan_code, txRef: sub.payment_reference, summary: `Confirmed payment & activated ${tenant?.name || `Tenant #${sub.tenant_id}`} on ${sub.plan_code}` }
+        metadata: { planCode: sub.plan_code, newExpiresAt: newExpiresAt.toISOString(), txRef: sub.payment_reference, summary: `Confirmed payment & restored ${tenant?.name || `Tenant #${sub.tenant_id}`} on ${sub.plan_code}` }
       });
+      await client.query("COMMIT");
       if (tenant?.email) {
         try {
-          const portalUrl = `${siteBaseUrl}/?tenant=${encodeURIComponent(tenant.slug)}`;
-          await sendEmail(
-            tenant.email,
-            `Official Activation Receipt: ${tenant.name} \u2014 ${sub.plan_code} Plan`,
-            `Your MADECC Cloud workspace ${tenant.name} is now ACTIVE on ${sub.plan_code}. Transaction Ref: ${sub.payment_reference}.`,
-            buildBrandedHtmlTemplate({
+          const portalUrl = `${siteBaseUrl}/tenant-portal?tab=billing`;
+          await sendLoggedEmail({
+            tenantId: tenant.id,
+            category: "SUBSCRIPTION_RECEIPT",
+            to: tenant.email,
+            subject: `Official Activation Receipt: ${tenant.name} \u2014 ${sub.plan_code} Plan`,
+            text: `Your workspace ${tenant.name} is now ACTIVE on ${sub.plan_code} until ${newExpiresAt.toISOString().slice(0, 10)}. Transaction Ref: ${sub.payment_reference}.`,
+            html: buildBrandedHtmlTemplate({
               title: "Subscription Confirmed & Workspace Activated",
               badge: `OFFICIAL RECEIPT \u2022 ${sub.plan_code}`,
               recipientName: tenant.name,
-              leadParagraph: `Your payment (${sub.payment_reference}) of ${Number(sub.amount).toLocaleString("fr-FR")} ${sub.currency} has been verified. Your construction portal is live.`,
+              leadParagraph: `Your payment (${sub.payment_reference || "VERIFIED"}) of ${Number(sub.amount).toLocaleString("fr-FR")} ${sub.currency} has been verified. Your workspace and API services are active until ${newExpiresAt.toISOString().slice(0, 10)}.`,
               sectionsHtml: `
                 <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:16px;margin:12px 0;">
-                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Workspace Domain:</strong> ${tenant.primaryDomain}</p>
+                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Workspace:</strong> ${tenant.name}</p>
                   <p style="margin:0 0 6px 0;font-size:13px;"><strong>Activated Tier:</strong> ${sub.plan_code} (${sub.billing_cycle})</p>
-                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>AI Credits Unlocked:</strong> ${tenant.aiCreditsBalance}</p>
+                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Valid Until:</strong> ${newExpiresAt.toISOString().slice(0, 10)}</p>
                   <p style="margin:0;font-size:13px;"><strong>Confirmed By:</strong> ${updatedSub.confirmedBy}</p>
                 </div>
               `,
-              actionButton: { label: "Launch Activated Workspace", url: portalUrl }
+              actionButton: { label: "Open Tenant Portal", url: portalUrl }
             })
-          );
+          });
         } catch (mailErr) {
           console.warn("[SAAS_CONFIRM_SMTP_WARN]", mailErr);
         }
       }
-      return res.json({ success: true, subscription: updatedSub, tenant });
+      return res.json({ success: true, subscription: updatedSub, tenant, newExpiresAt: newExpiresAt.toISOString() });
     } catch (err) {
+      if (client) await client.query("ROLLBACK").catch(() => {
+      });
       console.error("[CONFIRM_SUBSCRIPTION_ERROR]", err);
       return res.status(500).json({ error: err.message });
     } finally {
       if (client) client.release();
     }
   });
-  app.post("/api/saas/subscriptions/:id/reject", async (req, res) => {
+  app.post("/api/saas/subscriptions/:id/reject", requireSuperAdminUser, async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid subscription ID" });
     const reason = req.body?.reason || "Payment reference not verified in statement";
@@ -47768,7 +51084,7 @@ TXID: ${txRef}`,
       if (client) client.release();
     }
   });
-  app.put("/api/saas/payment-config", async (req, res) => {
+  app.put("/api/saas/payment-config", requireSuperAdminUser, async (req, res) => {
     let client;
     try {
       client = await getDbClient();
@@ -47855,7 +51171,7 @@ TXID: ${txRef}`,
       if (client) client.release();
     }
   });
-  app.get("/api/saas/audit-logs", async (req, res) => {
+  app.get("/api/saas/audit-logs", requireSuperAdminUser, async (req, res) => {
     const tenantId = req.query.tenantId ? Number(req.query.tenantId) : null;
     let client;
     try {
@@ -48541,7 +51857,7 @@ buildingLengthM, buildingWidthM, grossFloorAreaM2, perimeterM, wallLinearM, colu
 }
 
 // src/server/routes/documentRoutes.ts
-var import_crypto16 = __toESM(require("crypto"), 1);
+var import_crypto17 = __toESM(require("crypto"), 1);
 init_db();
 init_schema();
 var import_drizzle_orm28 = require("drizzle-orm");
@@ -50061,7 +53377,7 @@ function setupDocumentRoutes(app) {
       if (!contractNo || !clientName || !contractProject || !contractValue || !typedClientSignature) {
         return res.status(400).json({ error: "Missing required contract signing fields." });
       }
-      const generatedToken = verificationToken || `CNT-${import_crypto16.default.randomBytes(6).toString("hex").toUpperCase()}`;
+      const generatedToken = verificationToken || `CNT-${import_crypto17.default.randomBytes(6).toString("hex").toUpperCase()}`;
       const existing = await db.select().from(signedContracts).where((0, import_drizzle_orm28.eq)(signedContracts.contractNo, contractNo)).limit(1);
       let savedRecord;
       if (existing.length > 0) {
@@ -50277,7 +53593,7 @@ Review at: https://madeccgroup.online/?verify=${token}`;
     try {
       await ensureDocumentTablesExist();
       const id = parseInt(req.params.id);
-      const newToken = `CNT-VERIF-${import_crypto16.default.randomBytes(8).toString("hex").toUpperCase()}`;
+      const newToken = `CNT-VERIF-${import_crypto17.default.randomBytes(8).toString("hex").toUpperCase()}`;
       const updated = await db.update(signedContracts).set({ verificationToken: newToken }).where((0, import_drizzle_orm28.eq)(signedContracts.id, id)).returning();
       if (updated.length === 0) return res.status(404).json({ error: "Contract not found" });
       res.json(updated[0]);
@@ -50319,7 +53635,7 @@ Review at: https://madeccgroup.online/?verify=${token}`;
       if (!receiptNo || !clientName || !receiptProject || !receiptAmount || !receiptSignatory) {
         return res.status(400).json({ error: "Missing required receipt fields." });
       }
-      const verificationToken = `REC-${import_crypto16.default.randomBytes(6).toString("hex").toUpperCase()}`;
+      const verificationToken = `REC-${import_crypto17.default.randomBytes(6).toString("hex").toUpperCase()}`;
       const existing = await db.select().from(signedReceipts).where((0, import_drizzle_orm28.eq)(signedReceipts.receiptNo, receiptNo)).limit(1);
       let savedReceipt;
       if (existing.length > 0) {
@@ -50412,7 +53728,7 @@ Review at: https://madeccgroup.online/?verify=${token}`;
     try {
       await ensureDocumentTablesExist();
       const id = parseInt(req.params.id);
-      const newToken = `RCP-VERIF-${import_crypto16.default.randomBytes(8).toString("hex").toUpperCase()}`;
+      const newToken = `RCP-VERIF-${import_crypto17.default.randomBytes(8).toString("hex").toUpperCase()}`;
       const updated = await db.update(signedReceipts).set({ verificationToken: newToken, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm28.eq)(signedReceipts.id, id)).returning();
       if (updated.length === 0) return res.status(404).json({ error: "Receipt not found" });
       res.json(updated[0]);
@@ -51410,7 +54726,7 @@ All systems operating within normal parameters.`;
 
 // src/server/routes/salesRoutes.ts
 var import_express = __toESM(require("express"), 1);
-var import_crypto20 = __toESM(require("crypto"), 1);
+var import_crypto21 = __toESM(require("crypto"), 1);
 init_db();
 init_schema();
 var import_drizzle_orm30 = require("drizzle-orm");
@@ -51420,7 +54736,7 @@ init_ensureSiteSettings();
 init_storageService();
 
 // src/server/publicationUploadService.ts
-var import_crypto17 = __toESM(require("crypto"), 1);
+var import_crypto18 = __toESM(require("crypto"), 1);
 var import_fs9 = __toESM(require("fs"), 1);
 var import_path9 = __toESM(require("path"), 1);
 init_db();
@@ -51901,7 +55217,7 @@ async function initPublicationUpload(opts) {
       }
     };
   }
-  const fileId = `pubf_${import_crypto17.default.randomBytes(12).toString("hex")}`;
+  const fileId = `pubf_${import_crypto18.default.randomBytes(12).toString("hex")}`;
   const localFilename = chosenStrategy === "local_chunked" ? `${fileId}.bin` : null;
   const row = {
     fileId,
@@ -52409,12 +55725,12 @@ async function streamPublicationFileToResponse(req, res, record, disposition = "
 init_db();
 
 // src/server/routes/marketplaceRoutes.ts
-var import_crypto19 = __toESM(require("crypto"), 1);
+var import_crypto20 = __toESM(require("crypto"), 1);
 init_db();
 init_auth();
 
 // src/server/paymentAdapters.ts
-var import_crypto18 = __toESM(require("crypto"), 1);
+var import_crypto19 = __toESM(require("crypto"), 1);
 function hasEnv(name) {
   return Boolean((process.env[name] || "").trim());
 }
@@ -52521,7 +55837,7 @@ function timingSafeCompare(a, b) {
   const bufA = Buffer.from(a, "utf8");
   const bufB = Buffer.from(b, "utf8");
   if (bufA.length !== bufB.length) return false;
-  return import_crypto18.default.timingSafeEqual(bufA, bufB);
+  return import_crypto19.default.timingSafeEqual(bufA, bufB);
 }
 function verifyPaymentWebhookSignature(params) {
   const provider = params.provider.toUpperCase();
@@ -52554,7 +55870,7 @@ function verifyPaymentWebhookSignature(params) {
     if (!Number.isFinite(ageSec) || ageSec > 300) {
       return { valid: false, reason: "Stripe webhook timestamp outside 5-minute replay window." };
     }
-    const expected = import_crypto18.default.createHmac("sha256", secret).update(`${ts}.${params.rawBody}`).digest("hex");
+    const expected = import_crypto19.default.createHmac("sha256", secret).update(`${ts}.${params.rawBody}`).digest("hex");
     return timingSafeCompare(v1, expected) ? { valid: true, reason: "Verified Stripe HMAC-SHA256 signature." } : { valid: false, reason: "Invalid Stripe webhook signature." };
   }
   if (provider === "MTN_MOMO" || provider === "ORANGE_MONEY" || provider === "PAYPAL") {
@@ -52563,7 +55879,7 @@ function verifyPaymentWebhookSignature(params) {
     if (!secret) return { valid: false, reason: `${envName} is not configured.` };
     const sig = getHeader("x-webhook-signature").trim() || getHeader("x-madecc-signature").trim();
     if (!sig) return { valid: false, reason: "Missing x-webhook-signature header." };
-    const expected = import_crypto18.default.createHmac("sha256", secret).update(params.rawBody).digest("hex");
+    const expected = import_crypto19.default.createHmac("sha256", secret).update(params.rawBody).digest("hex");
     return timingSafeCompare(sig, expected) ? { valid: true, reason: `Verified ${provider} HMAC-SHA256 signature.` } : { valid: false, reason: `Invalid ${provider} webhook signature.` };
   }
   return { valid: false, reason: `Unsupported webhook provider "${provider}".` };
@@ -52571,7 +55887,7 @@ function verifyPaymentWebhookSignature(params) {
 function generateLicenseKey(prefix = "MADECC-LIC") {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const block2 = (len) => {
-    const bytes = import_crypto18.default.randomBytes(len);
+    const bytes = import_crypto19.default.randomBytes(len);
     let out = "";
     for (let i = 0; i < len; i++) {
       out += alphabet[bytes[i] % alphabet.length];
@@ -53351,7 +56667,7 @@ function setupMarketplaceRoutes(app) {
     });
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const eventId = String(
-      body.id || body.event_id || body.data?.id || import_crypto19.default.createHash("sha256").update(`${provider}:${rawBody}`).digest("hex").slice(0, 32)
+      body.id || body.event_id || body.data?.id || import_crypto20.default.createHash("sha256").update(`${provider}:${rawBody}`).digest("hex").slice(0, 32)
     );
     const eventType = String(body.type || body.event || "payment.update");
     const orderRef = String(
@@ -54293,9 +57609,9 @@ function setupSalesRoutes(app) {
       const calculatedTaxAmount = taxRatePercent > 0 ? Math.round(taxableBase * taxRatePercent / 100) : 0;
       const calculatedGrandTotal = Math.max(0, taxableBase + calculatedTaxAmount + calculatedDeliveryFee);
       const isFreeOrder = calculatedGrandTotal === 0;
-      const randomSuffix = import_crypto20.default.randomInt(1e3, 1e4);
+      const randomSuffix = import_crypto21.default.randomInt(1e3, 1e4);
       const orderReference = `KRR-ORD-${(/* @__PURE__ */ new Date()).getFullYear()}-${randomSuffix}`;
-      const accessToken = `krr_token_${import_crypto20.default.randomBytes(16).toString("hex")}`;
+      const accessToken = `krr_token_${import_crypto21.default.randomBytes(16).toString("hex")}`;
       const insertedOrder = await db.insert(salesOrders).values({
         orderReference,
         accessToken,
@@ -55488,23 +58804,23 @@ Please re-submit at: ${process.env.APP_URL || ""}/?tab=order-tracking&order=${or
 
 // src/server/routes/erpPlatformRoutes.ts
 var import_express2 = __toESM(require("express"), 1);
-var import_crypto21 = __toESM(require("crypto"), 1);
+var import_crypto22 = __toESM(require("crypto"), 1);
 init_db();
 init_auth();
 init_mailService();
-function escapeHtml7(value) {
+function escapeHtml8(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 function getClientSessionSecret() {
   const secret = process.env.SESSION_SECRET || process.env.CSRF_SECRET || process.env.ADMIN_ACCESS_KEY || process.env.DATABASE_URL;
   if (secret && secret.trim().length >= 8) {
-    return import_crypto21.default.createHash("sha256").update(`madecc-client-session:${secret}`).digest("hex");
+    return import_crypto22.default.createHash("sha256").update(`madecc-client-session:${secret}`).digest("hex");
   }
   return "madecc-dev-ephemeral-client-secret";
 }
 function hashClientPassword(plainPassword) {
-  const salt = import_crypto21.default.randomBytes(16).toString("hex");
-  const derived = import_crypto21.default.scryptSync(plainPassword, salt, 64).toString("hex");
+  const salt = import_crypto22.default.randomBytes(16).toString("hex");
+  const derived = import_crypto22.default.scryptSync(plainPassword, salt, 64).toString("hex");
   return `scrypt$${salt}$${derived}`;
 }
 function verifyClientPassword(candidate, storedHash) {
@@ -55516,23 +58832,23 @@ function verifyClientPassword(candidate, storedHash) {
     if (parts.length !== 3) return { valid: false, needsRehash: false };
     const [, salt, expectedHex] = parts;
     try {
-      const candidateBuf = import_crypto21.default.scryptSync(candidate, salt, 64);
+      const candidateBuf = import_crypto22.default.scryptSync(candidate, salt, 64);
       const expectedBuf = Buffer.from(expectedHex, "hex");
       if (candidateBuf.length !== expectedBuf.length) return { valid: false, needsRehash: false };
-      return { valid: import_crypto21.default.timingSafeEqual(candidateBuf, expectedBuf), needsRehash: false };
+      return { valid: import_crypto22.default.timingSafeEqual(candidateBuf, expectedBuf), needsRehash: false };
     } catch {
       return { valid: false, needsRehash: false };
     }
   }
-  const a = import_crypto21.default.createHash("sha256").update(candidate, "utf8").digest();
-  const b = import_crypto21.default.createHash("sha256").update(storedHash, "utf8").digest();
-  const valid = import_crypto21.default.timingSafeEqual(a, b);
+  const a = import_crypto22.default.createHash("sha256").update(candidate, "utf8").digest();
+  const b = import_crypto22.default.createHash("sha256").update(storedHash, "utf8").digest();
+  const valid = import_crypto22.default.timingSafeEqual(a, b);
   return { valid, needsRehash: valid };
 }
 function signClientSessionToken(clientId, ttlMs = 7 * 24 * 60 * 60 * 1e3) {
   const exp = Date.now() + ttlMs;
   const payload = `clt2.${clientId}.${exp}`;
-  const sig = import_crypto21.default.createHmac("sha256", getClientSessionSecret()).update(payload).digest("base64url");
+  const sig = import_crypto22.default.createHmac("sha256", getClientSessionSecret()).update(payload).digest("base64url");
   return `${payload}.${sig}`;
 }
 function verifyClientSessionToken(token) {
@@ -55546,11 +58862,11 @@ function verifyClientSessionToken(token) {
     return null;
   }
   const payload = `${parts[0]}.${parts[1]}.${parts[2]}`;
-  const expectedSig = import_crypto21.default.createHmac("sha256", getClientSessionSecret()).update(payload).digest("base64url");
+  const expectedSig = import_crypto22.default.createHmac("sha256", getClientSessionSecret()).update(payload).digest("base64url");
   try {
     const a = Buffer.from(sig, "utf8");
     const b = Buffer.from(expectedSig, "utf8");
-    if (a.length !== b.length || !import_crypto21.default.timingSafeEqual(a, b)) return null;
+    if (a.length !== b.length || !import_crypto22.default.timingSafeEqual(a, b)) return null;
     return clientId;
   } catch {
     return null;
@@ -55766,19 +59082,19 @@ function setupErpPlatformRoutes(app) {
         return res.status(404).json({ success: false, message: "No active client account found with that email or code." });
       }
       const rec = result.rows[0];
-      const tempPassword = `Madecc-${import_crypto21.default.randomBytes(4).toString("hex")}`;
+      const tempPassword = `Madecc-${import_crypto22.default.randomBytes(4).toString("hex")}`;
       const hashedTemp = hashClientPassword(tempPassword);
       await client.query("UPDATE clients SET password_hash = $1, updated_at = now() WHERE id = $2", [hashedTemp, rec.id]);
       const html = buildBrandedHtmlTemplate({
         title: "Client Portal Password Reset",
         badge: "SECURITY & PORTAL ACCESS",
-        recipientName: escapeHtml7(rec.full_name),
+        recipientName: escapeHtml8(rec.full_name),
         leadParagraph: "A password reset was requested for your MADECC GROUP Client Construction Portal account.",
         sectionsHtml: `
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-            <p style="margin:0 0 8px 0;font-size:13px;color:#475569;"><strong>Client Code:</strong> ${escapeHtml7(rec.client_code)}</p>
-            <p style="margin:0 0 8px 0;font-size:13px;color:#475569;"><strong>Login Email:</strong> ${escapeHtml7(rec.email)}</p>
-            <p style="margin:0;font-size:15px;color:#0f172a;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:3px 8px;border-radius:6px;color:#b45309;font-weight:700;">${escapeHtml7(tempPassword)}</code></p>
+            <p style="margin:0 0 8px 0;font-size:13px;color:#475569;"><strong>Client Code:</strong> ${escapeHtml8(rec.client_code)}</p>
+            <p style="margin:0 0 8px 0;font-size:13px;color:#475569;"><strong>Login Email:</strong> ${escapeHtml8(rec.email)}</p>
+            <p style="margin:0;font-size:15px;color:#0f172a;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:3px 8px;border-radius:6px;color:#b45309;font-weight:700;">${escapeHtml8(tempPassword)}</code></p>
           </div>
           <p style="font-size:13px;color:#64748b;">Please sign in and update your password inside the Profile tab for ongoing security.</p>
         `,
@@ -56096,7 +59412,7 @@ Sign in at: ${siteBaseUrl}/client-portal
     try {
       client = await getDbClient();
       const code = `CLT-${(/* @__PURE__ */ new Date()).getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
-      const plainPwd = defaultPassword ? String(defaultPassword).trim() : `Madecc-${import_crypto21.default.randomBytes(4).toString("hex")}`;
+      const plainPwd = defaultPassword ? String(defaultPassword).trim() : `Madecc-${import_crypto22.default.randomBytes(4).toString("hex")}`;
       const hashedPwd = hashClientPassword(plainPwd);
       const result = await client.query(
         `INSERT INTO clients (client_code, full_name, company_name, email, password_hash, phone, phone_secondary, address, city, notes, status)
@@ -56118,13 +59434,13 @@ Sign in at: ${siteBaseUrl}/client-portal
           const html = buildBrandedHtmlTemplate({
             title: "Your MADECC GROUP Client Portal Access Is Ready",
             badge: "CLIENT PORTAL INVITATION",
-            recipientName: escapeHtml7(createdClient.full_name),
+            recipientName: escapeHtml8(createdClient.full_name),
             leadParagraph: "Your dedicated Client Construction Monitoring Portal has been provisioned. Track real-time engineering updates, site photos/videos, milestones, and invoices securely.",
             sectionsHtml: `
               <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-                <p style="margin:0 0 8px 0;font-size:13px;"><strong>Client Reference Code:</strong> ${escapeHtml7(createdClient.client_code)}</p>
-                <p style="margin:0 0 8px 0;font-size:13px;"><strong>Login Email:</strong> ${escapeHtml7(createdClient.email)}</p>
-                <p style="margin:0;font-size:14px;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:2px 8px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml7(plainPwd)}</code></p>
+                <p style="margin:0 0 8px 0;font-size:13px;"><strong>Client Reference Code:</strong> ${escapeHtml8(createdClient.client_code)}</p>
+                <p style="margin:0 0 8px 0;font-size:13px;"><strong>Login Email:</strong> ${escapeHtml8(createdClient.email)}</p>
+                <p style="margin:0;font-size:14px;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:2px 8px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml8(plainPwd)}</code></p>
               </div>
             `,
             actionButton: { label: "Sign In to Client Portal", url: `${siteBaseUrl}/client-portal` }
@@ -56204,7 +59520,7 @@ Portal: ${siteBaseUrl}/client-portal`,
         return res.status(404).json({ success: false, message: "Client not found" });
       }
       const c = result.rows[0];
-      const tempPwd = `Madecc-${import_crypto21.default.randomBytes(4).toString("hex")}`;
+      const tempPwd = `Madecc-${import_crypto22.default.randomBytes(4).toString("hex")}`;
       await client.query("UPDATE clients SET password_hash = $1, updated_at = now() WHERE id = $2", [
         hashClientPassword(tempPwd),
         c.id
@@ -56212,13 +59528,13 @@ Portal: ${siteBaseUrl}/client-portal`,
       const html = buildBrandedHtmlTemplate({
         title: "Client Portal Login Credentials",
         badge: "ACCOUNT ACCESS CREDENTIALS",
-        recipientName: escapeHtml7(c.full_name),
+        recipientName: escapeHtml8(c.full_name),
         leadParagraph: "A fresh temporary password has been generated for your MADECC GROUP Construction Monitoring Client Portal account.",
         sectionsHtml: `
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-            <p style="margin:0 0 8px 0;font-size:13px;"><strong>Client Code:</strong> ${escapeHtml7(c.client_code)}</p>
-            <p style="margin:0 0 8px 0;font-size:13px;"><strong>Email:</strong> ${escapeHtml7(c.email)}</p>
-            <p style="margin:0;font-size:14px;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:2px 8px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml7(tempPwd)}</code></p>
+            <p style="margin:0 0 8px 0;font-size:13px;"><strong>Client Code:</strong> ${escapeHtml8(c.client_code)}</p>
+            <p style="margin:0 0 8px 0;font-size:13px;"><strong>Email:</strong> ${escapeHtml8(c.email)}</p>
+            <p style="margin:0;font-size:14px;"><strong>Temporary Password:</strong> <code style="background:#fef3c7;padding:2px 8px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml8(tempPwd)}</code></p>
           </div>
           <p style="font-size:12px;color:#64748b;">Please sign in and update your password from your Profile tab.</p>
         `,
@@ -56392,18 +59708,18 @@ Temporary Password: ${tempPwd}`,
           );
           for (const c of clientRows.rows) {
             const html = buildBrandedHtmlTemplate({
-              title: `Live Site Progress Update: ${escapeHtml7(projTitle)}`,
-              badge: `SITE REPORT \u2022 ${escapeHtml7(phase || "EXECUTION")}`,
-              recipientName: escapeHtml7(c.full_name),
-              leadParagraph: `New engineering progress has been published for <strong>${escapeHtml7(projTitle)}</strong>.`,
+              title: `Live Site Progress Update: ${escapeHtml8(projTitle)}`,
+              badge: `SITE REPORT \u2022 ${escapeHtml8(phase || "EXECUTION")}`,
+              recipientName: escapeHtml8(c.full_name),
+              leadParagraph: `New engineering progress has been published for <strong>${escapeHtml8(projTitle)}</strong>.`,
               sectionsHtml: `
                 <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-                  <p style="margin:0 0 8px 0;font-size:15px;font-weight:700;color:#0f172a;">${escapeHtml7(title)}</p>
-                  <p style="margin:0 0 12px 0;font-size:13px;color:#334155;line-height:1.6;">${escapeHtml7(summary)}</p>
+                  <p style="margin:0 0 8px 0;font-size:15px;font-weight:700;color:#0f172a;">${escapeHtml8(title)}</p>
+                  <p style="margin:0 0 12px 0;font-size:13px;color:#334155;line-height:1.6;">${escapeHtml8(summary)}</p>
                   <p style="margin:0 0 6px 0;font-size:12px;color:#475569;"><strong>Overall Completion:</strong> ${Number(completionPercentage ?? 0)}%</p>
-                  <p style="margin:0 0 6px 0;font-size:12px;color:#475569;"><strong>Schedule Status:</strong> ${escapeHtml7(scheduleVariance || statusBadge || "On Schedule")}</p>
-                  ${delayExplanation ? `<p style="margin:0 0 6px 0;font-size:12px;color:#b45309;"><strong>Site Delay Note:</strong> ${escapeHtml7(delayExplanation)}</p>` : ""}
-                  <p style="margin:0;font-size:12px;color:#475569;"><strong>Supervising Engineer:</strong> ${escapeHtml7(supervisorName || "Ing. Arnaud Fopa")}</p>
+                  <p style="margin:0 0 6px 0;font-size:12px;color:#475569;"><strong>Schedule Status:</strong> ${escapeHtml8(scheduleVariance || statusBadge || "On Schedule")}</p>
+                  ${delayExplanation ? `<p style="margin:0 0 6px 0;font-size:12px;color:#b45309;"><strong>Site Delay Note:</strong> ${escapeHtml8(delayExplanation)}</p>` : ""}
+                  <p style="margin:0;font-size:12px;color:#475569;"><strong>Supervising Engineer:</strong> ${escapeHtml8(supervisorName || "Ing. Arnaud Fopa")}</p>
                 </div>
               `,
               actionButton: { label: "View Live Site Progress in Client Portal", url: `${siteBaseUrl}/client-portal` }
@@ -56569,10 +59885,10 @@ View in Client Portal: ${siteBaseUrl}/client-portal`,
           for (const c of clientRows.rows) {
             const html = buildBrandedHtmlTemplate({
               title: `New Site ${detectedType === "VIDEO" ? "Video" : "Photo"} Uploaded`,
-              badge: escapeHtml7(phase || "PROGRESS GALLERY"),
-              recipientName: escapeHtml7(c.full_name),
-              leadParagraph: `A new ${detectedType.toLowerCase()} titled <strong>${escapeHtml7(title)}</strong> has been published to your Client Portal gallery.`,
-              sectionsHtml: `<p style="font-size:13px;color:#334155;">${escapeHtml7(description || "Uploaded directly from the construction site by the supervising team.")}</p>`,
+              badge: escapeHtml8(phase || "PROGRESS GALLERY"),
+              recipientName: escapeHtml8(c.full_name),
+              leadParagraph: `A new ${detectedType.toLowerCase()} titled <strong>${escapeHtml8(title)}</strong> has been published to your Client Portal gallery.`,
+              sectionsHtml: `<p style="font-size:13px;color:#334155;">${escapeHtml8(description || "Uploaded directly from the construction site by the supervising team.")}</p>`,
               actionButton: { label: "Open Photos & Videos Gallery", url: `${siteBaseUrl}/client-portal` }
             });
             await sendEmail(c.email, `New Site ${detectedType}: ${title}`, `${title}
@@ -56818,17 +60134,17 @@ ${mediaUrl}`, html);
           if (cRes.rows.length > 0 && cRes.rows[0].email) {
             const rec = cRes.rows[0];
             const html = buildBrandedHtmlTemplate({
-              title: `Official Project Invoice Issued: ${escapeHtml7(invoiceNum)}`,
+              title: `Official Project Invoice Issued: ${escapeHtml8(invoiceNum)}`,
               badge: "BILLING & ACCOUNTS RECEIVABLE",
-              recipientName: escapeHtml7(rec.full_name),
-              leadParagraph: `Invoice <strong>${escapeHtml7(invoiceNum)}</strong> has been issued to your MADECC GROUP Client Portal.`,
+              recipientName: escapeHtml8(rec.full_name),
+              leadParagraph: `Invoice <strong>${escapeHtml8(invoiceNum)}</strong> has been issued to your MADECC GROUP Client Portal.`,
               sectionsHtml: `
                 <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;">
-                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Invoice Number:</strong> ${escapeHtml7(invoiceNum)}</p>
+                  <p style="margin:0 0 6px 0;font-size:13px;"><strong>Invoice Number:</strong> ${escapeHtml8(invoiceNum)}</p>
                   <p style="margin:0 0 6px 0;font-size:13px;"><strong>Subtotal (HT):</strong> ${subtotal.toLocaleString()} XAF</p>
                   <p style="margin:0 0 6px 0;font-size:13px;"><strong>TVA (${taxRate}%):</strong> ${taxAmount.toLocaleString()} XAF</p>
                   <p style="margin:0 0 6px 0;font-size:15px;color:#b45309;"><strong>Total Due (TTC):</strong> ${totalAmount.toLocaleString()} XAF</p>
-                  <p style="margin:0;font-size:12px;color:#64748b;"><strong>Due Date:</strong> ${escapeHtml7(dueDate || "14 Days")}</p>
+                  <p style="margin:0;font-size:12px;color:#64748b;"><strong>Due Date:</strong> ${escapeHtml8(dueDate || "14 Days")}</p>
                 </div>
               `,
               actionButton: { label: "View & Pay Invoice in Client Portal", url: `${siteBaseUrl}/client-portal` }
@@ -56915,14 +60231,14 @@ ${mediaUrl}`, html);
           }
         }
         const adminHtml = buildBrandedHtmlTemplate({
-          title: `Payment Recorded on Invoice ${escapeHtml7(updatedInv.invoice_number)}`,
+          title: `Payment Recorded on Invoice ${escapeHtml8(updatedInv.invoice_number)}`,
           badge: "FINANCE & RECONCILIATION",
-          leadParagraph: `A payment of <strong>${paidAmt.toLocaleString()} XAF</strong> via <strong>${escapeHtml7(paymentMethod || "MTN_MOMO")}</strong> has been logged for invoice ${escapeHtml7(updatedInv.invoice_number)}.`,
+          leadParagraph: `A payment of <strong>${paidAmt.toLocaleString()} XAF</strong> via <strong>${escapeHtml8(paymentMethod || "MTN_MOMO")}</strong> has been logged for invoice ${escapeHtml8(updatedInv.invoice_number)}.`,
           sectionsHtml: `
             <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
-              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Client:</strong> ${escapeHtml7(clientName)} (${escapeHtml7(clientEmail || "N/A")})</p>
-              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Reference:</strong> ${escapeHtml7(paymentReference || "N/A")}</p>
-              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Status:</strong> ${escapeHtml7(updatedInv.status)}</p>
+              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Client:</strong> ${escapeHtml8(clientName)} (${escapeHtml8(clientEmail || "N/A")})</p>
+              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Reference:</strong> ${escapeHtml8(paymentReference || "N/A")}</p>
+              <p style="margin:0 0 6px 0;font-size:13px;"><strong>Status:</strong> ${escapeHtml8(updatedInv.status)}</p>
               <p style="margin:0;font-size:13px;"><strong>Remaining Balance:</strong> ${Number(updatedInv.balance_due_xaf).toLocaleString()} XAF</p>
             </div>
           `
@@ -56961,11 +60277,11 @@ Remaining balance: ${Number(updatedInv.balance_due_xaf).toLocaleString()} XAF.`,
     const safeActionUrl = typeof actionUrl === "string" && /^https?:\/\//i.test(actionUrl.trim()) ? actionUrl.trim() : void 0;
     try {
       const html = buildBrandedHtmlTemplate({
-        title: escapeHtml7(title || subject || "MADECC GROUP Construction Report"),
+        title: escapeHtml8(title || subject || "MADECC GROUP Construction Report"),
         badge: "SHARED CONSTRUCTION INTELLIGENCE",
-        leadParagraph: escapeHtml7(summary || `Shared by ${senderName || "MADECC GROUP Portal"}.`),
+        leadParagraph: escapeHtml8(summary || `Shared by ${senderName || "MADECC GROUP Portal"}.`),
         sectionsHtml: detailsHtml ? sanitizeRichHtml(String(detailsHtml)) : "",
-        actionButton: safeActionUrl ? { label: escapeHtml7(actionLabel || "Open Portal"), url: safeActionUrl } : void 0
+        actionButton: safeActionUrl ? { label: escapeHtml8(actionLabel || "Open Portal"), url: safeActionUrl } : void 0
       });
       await sendEmail(
         String(recipientEmail).trim(),
@@ -57689,20 +61005,20 @@ ${safeActionUrl || siteBaseUrl}`,
       let clientEmailStatus = "PENDING";
       const emailErrors = [];
       const adminHtml = buildBrandedHtmlTemplate({
-        title: `New Website Development Request \u2014 ${escapeHtml7(refNumber)}`,
+        title: `New Website Development Request \u2014 ${escapeHtml8(refNumber)}`,
         badge: "CLIENT PORTAL \u2022 WEB ENGINEERING",
         recipientName: "MADECC Engineering & Digital Desk",
-        leadParagraph: `Authenticated client <strong>${escapeHtml7(c.full_name)}</strong> (${escapeHtml7(c.client_code)}) submitted a new Website Development request via the Client Portal.`,
+        leadParagraph: `Authenticated client <strong>${escapeHtml8(c.full_name)}</strong> (${escapeHtml8(c.client_code)}) submitted a new Website Development request via the Client Portal.`,
         sectionsHtml: `
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;font-size:13px;line-height:1.7;">
-            <p style="margin:0 0 6px 0;"><strong>Reference:</strong> ${escapeHtml7(refNumber)}</p>
-            <p style="margin:0 0 6px 0;"><strong>Client:</strong> ${escapeHtml7(c.full_name)} (${escapeHtml7(c.company_name || "Private Client")}) \u2022 ${escapeHtml7(c.email)} \u2022 ${escapeHtml7(c.phone || "N/A")}</p>
-            <p style="margin:0 0 6px 0;"><strong>Project Title:</strong> ${escapeHtml7(cleanProjectName)}</p>
-            <p style="margin:0 0 6px 0;"><strong>Platform Type:</strong> ${escapeHtml7(cleanProjectType)}</p>
-            <p style="margin:0 0 6px 0;"><strong>Services Requested:</strong> ${escapeHtml7(servicesJoined)}</p>
-            <p style="margin:0 0 6px 0;"><strong>Domain / Hosting / Payments:</strong> ${escapeHtml7(domainPreference || "TBD")} / ${escapeHtml7(hostingPreference || "Managed Cloud")} / ${escapeHtml7(paymentIntegration || "Standard")}</p>
-            <p style="margin:0 0 6px 0;"><strong>Budget / Urgency:</strong> ${escapeHtml7(budgetRangeText || "TBD")} (${escapeHtml7(cleanBudgetCurrency)}) \u2022 ${escapeHtml7(cleanUrgency)}</p>
-            <p style="margin:8px 0 0 0;color:#334155;"><strong>Technical Brief:</strong><br/>${escapeHtml7(cleanDescription)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Reference:</strong> ${escapeHtml8(refNumber)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Client:</strong> ${escapeHtml8(c.full_name)} (${escapeHtml8(c.company_name || "Private Client")}) \u2022 ${escapeHtml8(c.email)} \u2022 ${escapeHtml8(c.phone || "N/A")}</p>
+            <p style="margin:0 0 6px 0;"><strong>Project Title:</strong> ${escapeHtml8(cleanProjectName)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Platform Type:</strong> ${escapeHtml8(cleanProjectType)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Services Requested:</strong> ${escapeHtml8(servicesJoined)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Domain / Hosting / Payments:</strong> ${escapeHtml8(domainPreference || "TBD")} / ${escapeHtml8(hostingPreference || "Managed Cloud")} / ${escapeHtml8(paymentIntegration || "Standard")}</p>
+            <p style="margin:0 0 6px 0;"><strong>Budget / Urgency:</strong> ${escapeHtml8(budgetRangeText || "TBD")} (${escapeHtml8(cleanBudgetCurrency)}) \u2022 ${escapeHtml8(cleanUrgency)}</p>
+            <p style="margin:8px 0 0 0;color:#334155;"><strong>Technical Brief:</strong><br/>${escapeHtml8(cleanDescription)}</p>
           </div>
         `,
         actionButton: { label: "Review in Admin Dashboard", url: `${siteBaseUrl}/admin` }
@@ -57720,15 +61036,15 @@ ${safeActionUrl || siteBaseUrl}`,
         emailErrors.push(`Admin SMTP: ${mailErr?.message || mailErr}`);
       }
       const clientHtml = buildBrandedHtmlTemplate({
-        title: `Website Development Request Logged \u2014 ${escapeHtml7(refNumber)}`,
+        title: `Website Development Request Logged \u2014 ${escapeHtml8(refNumber)}`,
         badge: "MADECC DIGITAL ENGINEERING",
-        recipientName: escapeHtml7(c.full_name),
-        leadParagraph: `Your website development specification <strong>"${escapeHtml7(cleanProjectName)}"</strong> has been recorded in your MADECC Client Portal and routed to our engineering team.`,
+        recipientName: escapeHtml8(c.full_name),
+        leadParagraph: `Your website development specification <strong>"${escapeHtml8(cleanProjectName)}"</strong> has been recorded in your MADECC Client Portal and routed to our engineering team.`,
         sectionsHtml: `
           <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:16px 0;font-size:13px;line-height:1.7;">
-            <p style="margin:0 0 6px 0;"><strong>Reference Number:</strong> <code style="background:#fef3c7;padding:2px 6px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml7(refNumber)}</code></p>
-            <p style="margin:0 0 6px 0;"><strong>Services Selected:</strong> ${escapeHtml7(servicesJoined)}</p>
-            <p style="margin:0 0 6px 0;"><strong>Platform Category:</strong> ${escapeHtml7(cleanProjectType)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Reference Number:</strong> <code style="background:#fef3c7;padding:2px 6px;border-radius:4px;color:#b45309;font-weight:700;">${escapeHtml8(refNumber)}</code></p>
+            <p style="margin:0 0 6px 0;"><strong>Services Selected:</strong> ${escapeHtml8(servicesJoined)}</p>
+            <p style="margin:0 0 6px 0;"><strong>Platform Category:</strong> ${escapeHtml8(cleanProjectType)}</p>
             <p style="margin:0;"><strong>Estimated Response Window:</strong> Within 24\u201348 business hours</p>
           </div>
         `,
@@ -57785,7 +61101,7 @@ We received your Website Development request "${cleanProjectName}" (${refNumber}
 }
 
 // src/server/routes/proDocStudioRoutes.ts
-var import_crypto22 = __toESM(require("crypto"), 1);
+var import_crypto23 = __toESM(require("crypto"), 1);
 var import_fs10 = __toESM(require("fs"), 1);
 var import_path10 = __toESM(require("path"), 1);
 var import_multer2 = __toESM(require("multer"), 1);
@@ -57808,7 +61124,7 @@ var memoryUpload = (0, import_multer2.default)({
   }
 });
 function hashToken(rawToken) {
-  return import_crypto22.default.createHash("sha256").update(rawToken).digest("hex");
+  return import_crypto23.default.createHash("sha256").update(rawToken).digest("hex");
 }
 function formatDocumentRow(r) {
   return {
@@ -59092,7 +62408,7 @@ function setupProDocStudioRoutes(app) {
       if (doc.is_confidential && accessType === "EDIT" && req.dbUser?.role !== "admin") {
         return res.status(403).json({ error: "Only Executive Administrators may issue EDIT sharing links on confidential documents." });
       }
-      const rawToken = import_crypto22.default.randomBytes(32).toString("base64url");
+      const rawToken = import_crypto23.default.randomBytes(32).toString("base64url");
       const tokenHash = hashToken(rawToken);
       const tokenPrefix = rawToken.slice(0, 8);
       const expiresAt = b.neverExpires ? null : new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1e3);
@@ -59359,7 +62675,7 @@ ${doc.is_confidential ? "CONFIDENTIAL: Do not forward this private link to unaut
 }
 
 // src/server/routes/corporateRoutes.ts
-var import_crypto23 = __toESM(require("crypto"), 1);
+var import_crypto24 = __toESM(require("crypto"), 1);
 var import_fs11 = __toESM(require("fs"), 1);
 var import_drizzle_orm31 = require("drizzle-orm");
 init_db();
@@ -59379,7 +62695,7 @@ function withCorporateSelfHeal(operation) {
 function computeSha256FromFile(filePath) {
   try {
     const buffer = import_fs11.default.readFileSync(filePath);
-    return import_crypto23.default.createHash("sha256").update(buffer).digest("hex");
+    return import_crypto24.default.createHash("sha256").update(buffer).digest("hex");
   } catch {
     return null;
   }
@@ -59774,7 +63090,7 @@ MADECC Group`,
       if (!hasActiveDatabase()) return sendPublishError(res, "Database unavailable", 503);
       const rawToken = String(req.params.token || "").trim();
       if (!rawToken) return res.status(400).json({ error: "Share token required" });
-      const tokenHash = import_crypto23.default.createHash("sha256").update(rawToken).digest("hex");
+      const tokenHash = import_crypto24.default.createHash("sha256").update(rawToken).digest("hex");
       const outcome = await withCorporateSelfHeal(async () => {
         const found = await db.select().from(corporateShares).where((0, import_drizzle_orm31.eq)(corporateShares.shareTokenHash, tokenHash)).limit(1);
         const share = found[0];
@@ -61365,8 +64681,8 @@ MADECC Group`,
         if (!entityType || !entityId || !title) {
           return res.status(400).json({ error: "entityType, entityId, and title are required" });
         }
-        const rawToken = `MADECC_CORP_${import_crypto23.default.randomBytes(18).toString("hex")}`;
-        const shareTokenHash = import_crypto23.default.createHash("sha256").update(rawToken).digest("hex");
+        const rawToken = `MADECC_CORP_${import_crypto24.default.randomBytes(18).toString("hex")}`;
+        const shareTokenHash = import_crypto24.default.createHash("sha256").update(rawToken).digest("hex");
         const tokenPrefix = rawToken.slice(0, 18);
         const expiresAt = expiresInDays ? new Date(Date.now() + Number(expiresInDays) * 864e5) : null;
         const [created] = await withCorporateSelfHeal(
@@ -64387,7 +67703,7 @@ function applyFieldMappings(record, mappings) {
 
 // src/server/integrations/bridgeGenerators.ts
 init_cryptoHelper();
-function escapeHtml8(raw) {
+function escapeHtml9(raw) {
   return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 function sanitizeHrefUrl(raw, fallback = "#") {
@@ -64419,7 +67735,7 @@ function sanitizeImageUrl(raw) {
   }
   return "";
 }
-function sanitizeHexColor(raw, fallback = "#F59E0B") {
+function sanitizeHexColor2(raw, fallback = "#F59E0B") {
   const val = String(raw ?? "").trim();
   if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val)) return val;
   return fallback;
@@ -65129,18 +68445,18 @@ function getBlockInlineStyle(block2) {
   if (!s) return "";
   const parts = [];
   if (s.backgroundColor) {
-    const bg = sanitizeHexColor(s.backgroundColor, "");
+    const bg = sanitizeHexColor2(s.backgroundColor, "");
     if (bg) parts.push(`background:${bg}`);
   }
   if (s.textColor) {
-    const fg = sanitizeHexColor(s.textColor, "");
+    const fg = sanitizeHexColor2(s.textColor, "");
     if (fg) parts.push(`color:${fg}`);
   }
   if (s.paddingY === "compact") parts.push("padding-top:32px;padding-bottom:32px");
   else if (s.paddingY === "spacious") parts.push("padding-top:96px;padding-bottom:96px");
   if (s.fontScale === "sm") parts.push("font-size:0.92rem");
   else if (s.fontScale === "lg") parts.push("font-size:1.1rem");
-  return parts.length > 0 ? ` style="${escapeHtml8(parts.join(";"))}"` : "";
+  return parts.length > 0 ? ` style="${escapeHtml9(parts.join(";"))}"` : "";
 }
 function getBlockClasses(block2, base = "mdcc-section") {
   const classes = [base];
@@ -65154,15 +68470,15 @@ function renderBlockHtml(block2) {
   const alignClass = block2.alignment === "center" ? " is-centered" : "";
   const sectionClass = getBlockClasses(block2);
   const inlineStyle = getBlockInlineStyle(block2);
-  const eyebrow = block2.eyebrow ? `<p class="mdcc-eyebrow">${escapeHtml8(block2.eyebrow)}</p>` : "";
-  const heading = escapeHtml8(block2.heading || "");
-  const subheading = block2.subheading ? `<p class="mdcc-lead">${escapeHtml8(block2.subheading)}</p>` : "";
-  const body = block2.body ? block2.body.split(/\n{2,}/).map((p2) => p2.trim()).filter(Boolean).map((p2) => `<p class="mdcc-body">${escapeHtml8(p2).replace(/\n/g, "<br />")}</p>`).join("") : "";
-  const ctaPrimary = block2.ctaLabel ? `<a class="mdcc-btn mdcc-btn-primary" href="${escapeHtml8(sanitizeHrefUrl(block2.ctaUrl, "#contact"))}">${escapeHtml8(block2.ctaLabel)}</a>` : "";
-  const ctaSecondary = block2.secondaryCtaLabel ? `<a class="mdcc-btn mdcc-btn-ghost" href="${escapeHtml8(sanitizeHrefUrl(block2.secondaryCtaUrl, "#"))}">${escapeHtml8(block2.secondaryCtaLabel)}</a>` : "";
+  const eyebrow = block2.eyebrow ? `<p class="mdcc-eyebrow">${escapeHtml9(block2.eyebrow)}</p>` : "";
+  const heading = escapeHtml9(block2.heading || "");
+  const subheading = block2.subheading ? `<p class="mdcc-lead">${escapeHtml9(block2.subheading)}</p>` : "";
+  const body = block2.body ? block2.body.split(/\n{2,}/).map((p2) => p2.trim()).filter(Boolean).map((p2) => `<p class="mdcc-body">${escapeHtml9(p2).replace(/\n/g, "<br />")}</p>`).join("") : "";
+  const ctaPrimary = block2.ctaLabel ? `<a class="mdcc-btn mdcc-btn-primary" href="${escapeHtml9(sanitizeHrefUrl(block2.ctaUrl, "#contact"))}">${escapeHtml9(block2.ctaLabel)}</a>` : "";
+  const ctaSecondary = block2.secondaryCtaLabel ? `<a class="mdcc-btn mdcc-btn-ghost" href="${escapeHtml9(sanitizeHrefUrl(block2.secondaryCtaUrl, "#"))}">${escapeHtml9(block2.secondaryCtaLabel)}</a>` : "";
   const actions = ctaPrimary || ctaSecondary ? `<div class="mdcc-actions">${ctaPrimary}${ctaSecondary}</div>` : "";
   const safeImg = sanitizeImageUrl(block2.imageUrl);
-  const imgTag = safeImg ? `<figure class="mdcc-media"><img src="${escapeHtml8(safeImg)}" alt="${escapeHtml8(block2.imageAlt || block2.heading || "")}" loading="lazy" /></figure>` : "";
+  const imgTag = safeImg ? `<figure class="mdcc-media"><img src="${escapeHtml9(safeImg)}" alt="${escapeHtml9(block2.imageAlt || block2.heading || "")}" loading="lazy" /></figure>` : "";
   const items = Array.isArray(block2.items) ? block2.items : [];
   const customCols = block2.style?.desktopColumns;
   const gridColsClass = customCols === 1 ? "mdcc-grid-1" : customCols === 2 ? "mdcc-grid-2" : customCols === 4 ? "mdcc-grid-4" : "mdcc-grid-3";
@@ -65186,9 +68502,9 @@ function renderBlockHtml(block2) {
     <div class="mdcc-grid ${customCols ? gridColsClass : "mdcc-grid-4"}">
       ${items.map(
         (it) => `<div class="mdcc-stat">
-        <div class="mdcc-stat-val">${escapeHtml8(it.value || it.title)}</div>
-        <div class="mdcc-stat-label">${escapeHtml8(it.title)}</div>
-        ${it.description ? `<p class="mdcc-muted">${escapeHtml8(it.description)}</p>` : ""}
+        <div class="mdcc-stat-val">${escapeHtml9(it.value || it.title)}</div>
+        <div class="mdcc-stat-label">${escapeHtml9(it.title)}</div>
+        ${it.description ? `<p class="mdcc-muted">${escapeHtml9(it.description)}</p>` : ""}
       </div>`
       ).join("")}
     </div>
@@ -65203,8 +68519,8 @@ function renderBlockHtml(block2) {
     <div class="mdcc-grid ${gridColsClass}">
       ${items.map(
         (it) => `<article class="mdcc-card">
-        <h3 class="mdcc-h3">${escapeHtml8(it.title)}</h3>
-        <p class="mdcc-muted">${escapeHtml8(it.description)}</p>
+        <h3 class="mdcc-h3">${escapeHtml9(it.title)}</h3>
+        <p class="mdcc-muted">${escapeHtml9(it.description)}</p>
       </article>`
       ).join("")}
     </div>
@@ -65232,9 +68548,9 @@ function renderBlockHtml(block2) {
     <div class="mdcc-grid ${gridColsClass}">
       ${items.map(
         (it) => `<article class="mdcc-card${it.highlight ? " is-featured" : ""}">
-        <h3 class="mdcc-h3">${escapeHtml8(it.title)}</h3>
-        <div class="mdcc-price">${escapeHtml8(it.value || "")}</div>
-        <p class="mdcc-muted">${escapeHtml8(it.description)}</p>
+        <h3 class="mdcc-h3">${escapeHtml9(it.title)}</h3>
+        <div class="mdcc-price">${escapeHtml9(it.value || "")}</div>
+        <p class="mdcc-muted">${escapeHtml9(it.description)}</p>
       </article>`
       ).join("")}
     </div>
@@ -65249,8 +68565,8 @@ function renderBlockHtml(block2) {
     <div class="mdcc-faq">
       ${items.map(
         (it) => `<details class="mdcc-faq-item">
-        <summary>${escapeHtml8(it.title)}</summary>
-        <p class="mdcc-muted">${escapeHtml8(it.description)}</p>
+        <summary>${escapeHtml9(it.title)}</summary>
+        <p class="mdcc-muted">${escapeHtml9(it.description)}</p>
       </details>`
       ).join("")}
     </div>
@@ -65276,8 +68592,8 @@ function renderBlockHtml(block2) {
     <div class="mdcc-grid mdcc-grid-2">
       ${items.map(
         (it) => `<div class="mdcc-card">
-        <div class="mdcc-stat-label">${escapeHtml8(it.title)}</div>
-        <div class="mdcc-body">${escapeHtml8(it.value || it.description)}</div>
+        <div class="mdcc-stat-label">${escapeHtml9(it.title)}</div>
+        <div class="mdcc-body">${escapeHtml9(it.value || it.description)}</div>
       </div>`
       ).join("")}
     </div>
@@ -65299,29 +68615,29 @@ function renderBlockHtml(block2) {
 }
 function renderWordPressGutenbergBlocks(blocks) {
   return (blocks || []).map((block2) => {
-    const h2 = escapeHtml8(block2.heading || "");
+    const h2 = escapeHtml9(block2.heading || "");
     const sub = block2.subheading ? `
 <!-- wp:paragraph -->
-<p>${escapeHtml8(block2.subheading)}</p>
+<p>${escapeHtml9(block2.subheading)}</p>
 <!-- /wp:paragraph -->` : "";
     const body = block2.body ? `
 <!-- wp:paragraph -->
-<p>${escapeHtml8(block2.body).replace(/\n/g, "<br />")}</p>
+<p>${escapeHtml9(block2.body).replace(/\n/g, "<br />")}</p>
 <!-- /wp:paragraph -->` : "";
     const safeImg = sanitizeImageUrl(block2.imageUrl);
     const img = safeImg ? `
 <!-- wp:image -->
-<figure class="wp-block-image"><img src="${escapeHtml8(safeImg)}" alt="${escapeHtml8(block2.imageAlt || block2.heading || "")}"/></figure>
+<figure class="wp-block-image"><img src="${escapeHtml9(safeImg)}" alt="${escapeHtml9(block2.imageAlt || block2.heading || "")}"/></figure>
 <!-- /wp:image -->` : "";
     const buttons = [];
     if (block2.ctaLabel) {
       buttons.push(`<!-- wp:button -->
-<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="${escapeHtml8(sanitizeHrefUrl(block2.ctaUrl, "#"))}">${escapeHtml8(block2.ctaLabel)}</a></div>
+<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="${escapeHtml9(sanitizeHrefUrl(block2.ctaUrl, "#"))}">${escapeHtml9(block2.ctaLabel)}</a></div>
 <!-- /wp:button -->`);
     }
     if (block2.secondaryCtaLabel) {
       buttons.push(`<!-- wp:button {"className":"is-style-outline"} -->
-<div class="wp-block-button is-style-outline"><a class="wp-block-button__link wp-element-button" href="${escapeHtml8(sanitizeHrefUrl(block2.secondaryCtaUrl, "#"))}">${escapeHtml8(block2.secondaryCtaLabel)}</a></div>
+<div class="wp-block-button is-style-outline"><a class="wp-block-button__link wp-element-button" href="${escapeHtml9(sanitizeHrefUrl(block2.secondaryCtaUrl, "#"))}">${escapeHtml9(block2.secondaryCtaLabel)}</a></div>
 <!-- /wp:button -->`);
     }
     const btn = buttons.length > 0 ? `
@@ -65331,7 +68647,7 @@ function renderWordPressGutenbergBlocks(blocks) {
     const itemsHtml = Array.isArray(block2.items) && block2.items.length > 0 ? `
 <!-- wp:columns -->
 <div class="wp-block-columns">${block2.items.map(
-      (it) => `<!-- wp:column --><div class="wp-block-column"><!-- wp:heading {"level":3} --><h3>${escapeHtml8(it.title)}${it.value ? ` \u2014 ${escapeHtml8(it.value)}` : ""}</h3><!-- /wp:heading --><!-- wp:paragraph --><p>${escapeHtml8(it.description)}</p><!-- /wp:paragraph --></div><!-- /wp:column -->`
+      (it) => `<!-- wp:column --><div class="wp-block-column"><!-- wp:heading {"level":3} --><h3>${escapeHtml9(it.title)}${it.value ? ` \u2014 ${escapeHtml9(it.value)}` : ""}</h3><!-- /wp:heading --><!-- wp:paragraph --><p>${escapeHtml9(it.description)}</p><!-- /wp:paragraph --></div><!-- /wp:column -->`
     ).join("")}</div>
 <!-- /wp:columns -->` : "";
     const level = block2.type === "hero" ? 1 : 2;
@@ -65346,26 +68662,26 @@ function renderWordPressGutenbergBlocks(blocks) {
 function exportBuilderSiteArtifact(site, format) {
   const safeSlug = String(site.slug || "madecc-page").toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "madecc-page";
   const isDark = site.themeTokens?.surfaceMode === "dark";
-  const accent = sanitizeHexColor(site.themeTokens?.accentColor, "#F59E0B");
-  const brandName = escapeHtml8(site.themeTokens?.brandName || site.name || "MADECC GROUP");
-  const metaTitle = escapeHtml8(site.seo?.metaTitle || site.name || "MADECC GROUP");
-  const metaDesc = escapeHtml8(site.seo?.metaDescription || site.description || "");
+  const accent = sanitizeHexColor2(site.themeTokens?.accentColor, "#F59E0B");
+  const brandName = escapeHtml9(site.themeTokens?.brandName || site.name || "MADECC GROUP");
+  const metaTitle = escapeHtml9(site.seo?.metaTitle || site.name || "MADECC GROUP");
+  const metaDesc = escapeHtml9(site.seo?.metaDescription || site.description || "");
   const lang = /^[a-z]{2}(-[A-Za-z]{2})?$/.test(String(site.seo?.language || "")) ? String(site.seo?.language) : "en";
   const radiusPx = site.themeTokens?.radius === "sharp" ? "4px" : site.themeTokens?.radius === "soft" ? "16px" : "10px";
   const canonicalUrl = site.seo?.canonicalUrl ? sanitizeHrefUrl(site.seo.canonicalUrl, "") : "";
   const canonicalTag = canonicalUrl && /^https?:\/\//i.test(canonicalUrl) ? `
-  <link rel="canonical" href="${escapeHtml8(canonicalUrl)}" />` : "";
+  <link rel="canonical" href="${escapeHtml9(canonicalUrl)}" />` : "";
   const navItems = Array.isArray(site.navigationMenu) ? site.navigationMenu.slice(0, 12) : [];
-  const navHtml = navItems.length > 0 ? `<nav class="mdcc-nav" aria-label="Primary">${navItems.map((n) => `<a href="${escapeHtml8(sanitizeHrefUrl(n.href, "#"))}"${n.openInNewTab ? ' target="_blank" rel="noopener noreferrer"' : ""}>${escapeHtml8(n.label)}</a>`).join("")}</nav>` : "";
-  const headerCtaHtml = site.headerConfig?.ctaLabel ? `<a class="mdcc-btn mdcc-btn-primary mdcc-btn-sm" href="${escapeHtml8(sanitizeHrefUrl(site.headerConfig.ctaUrl, "#contact"))}">${escapeHtml8(site.headerConfig.ctaLabel)}</a>` : "";
+  const navHtml = navItems.length > 0 ? `<nav class="mdcc-nav" aria-label="Primary">${navItems.map((n) => `<a href="${escapeHtml9(sanitizeHrefUrl(n.href, "#"))}"${n.openInNewTab ? ' target="_blank" rel="noopener noreferrer"' : ""}>${escapeHtml9(n.label)}</a>`).join("")}</nav>` : "";
+  const headerCtaHtml = site.headerConfig?.ctaLabel ? `<a class="mdcc-btn mdcc-btn-primary mdcc-btn-sm" href="${escapeHtml9(sanitizeHrefUrl(site.headerConfig.ctaUrl, "#contact"))}">${escapeHtml9(site.headerConfig.ctaLabel)}</a>` : "";
   const stickyHeaderClass = site.headerConfig?.sticky ? " mdcc-header-sticky" : "";
-  const footerTagline = site.footerConfig?.tagline ? `<p class="mdcc-muted">${escapeHtml8(site.footerConfig.tagline)}</p>` : "";
-  const footerCopyright = site.footerConfig?.copyrightText ? escapeHtml8(site.footerConfig.copyrightText) : `&copy; ${(/* @__PURE__ */ new Date()).getFullYear()} ${brandName}. Published via MADECC Visual Site Builder.`;
-  const footerContactBits = [site.footerConfig?.contactEmail, site.footerConfig?.contactPhone, site.footerConfig?.address].filter(Boolean).map((x) => `<span>${escapeHtml8(x)}</span>`).join(" &middot; ");
+  const footerTagline = site.footerConfig?.tagline ? `<p class="mdcc-muted">${escapeHtml9(site.footerConfig.tagline)}</p>` : "";
+  const footerCopyright = site.footerConfig?.copyrightText ? escapeHtml9(site.footerConfig.copyrightText) : `&copy; ${(/* @__PURE__ */ new Date()).getFullYear()} ${brandName}. Published via MADECC Visual Site Builder.`;
+  const footerContactBits = [site.footerConfig?.contactEmail, site.footerConfig?.contactPhone, site.footerConfig?.address].filter(Boolean).map((x) => `<span>${escapeHtml9(x)}</span>`).join(" &middot; ");
   const blocks = Array.isArray(site.blocks) ? site.blocks : [];
   const bodyHtml = blocks.map(renderBlockHtml).join("\n");
   const fullHtml = `<!DOCTYPE html>
-<html lang="${escapeHtml8(lang)}">
+<html lang="${escapeHtml9(lang)}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -67414,7 +70730,7 @@ var import_drizzle_orm33 = require("drizzle-orm");
 init_auth();
 
 // src/server/netlifyDeployService.ts
-var import_crypto24 = __toESM(require("crypto"), 1);
+var import_crypto25 = __toESM(require("crypto"), 1);
 init_db();
 var NETLIFY_API_BASE = "https://api.netlify.com/api/v1";
 function getNetlifyAuthToken() {
@@ -67821,7 +71137,7 @@ async function deployStaticBundleToNetlify(params) {
     const cleanPath = ("/" + rawPath.replace(/^\/+/, "")).replace(/\.\./g, "");
     if (!cleanPath || cleanPath === "/" || typeof content !== "string") continue;
     const buf = Buffer.from(content, "utf8");
-    const sha1 = import_crypto24.default.createHash("sha1").update(buf).digest("hex");
+    const sha1 = import_crypto25.default.createHash("sha1").update(buf).digest("hex");
     normalizedFiles[cleanPath] = { content: buf, sha1 };
     digestMap[cleanPath] = sha1;
   }
@@ -68820,7 +72136,7 @@ function setupPublishingHubRoutes(app) {
 
 // src/server/routes/apiPlatformRoutes.ts
 var import_express3 = __toESM(require("express"), 1);
-var import_crypto25 = __toESM(require("crypto"), 1);
+var import_crypto26 = __toESM(require("crypto"), 1);
 init_db();
 init_schema();
 var import_drizzle_orm34 = require("drizzle-orm");
@@ -68843,7 +72159,22 @@ router.use(async (_req, _res, next) => {
   next();
 });
 function hashSecret(secret) {
-  return import_crypto25.default.createHash("sha256").update(secret).digest("hex");
+  return import_crypto26.default.createHash("sha256").update(secret).digest("hex");
+}
+var apiKeyRateBuckets = /* @__PURE__ */ new Map();
+function checkApiKeyRateLimit(keyId, limitPerMin) {
+  const safeLimit = Math.max(1, limitPerMin || 60);
+  const now = Date.now();
+  const bucket = apiKeyRateBuckets.get(keyId);
+  if (!bucket || bucket.resetAt <= now) {
+    apiKeyRateBuckets.set(keyId, { count: 1, resetAt: now + 6e4 });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (bucket.count >= safeLimit) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1e3)) };
+  }
+  bucket.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
 }
 async function authenticateApiKey(req, res, next) {
   const startTime = Date.now();
@@ -68871,49 +72202,87 @@ async function authenticateApiKey(req, res, next) {
     if (keyRecord.expiresAt && new Date(keyRecord.expiresAt) < /* @__PURE__ */ new Date()) {
       return res.status(403).json({ error: "Forbidden: API key has expired. Please renew your paid subscription." });
     }
-    const [entitlement] = await db.select().from(apiEntitlements).where((0, import_drizzle_orm34.and)((0, import_drizzle_orm34.eq)(apiEntitlements.customerId, keyRecord.customerId), (0, import_drizzle_orm34.eq)(apiEntitlements.status, "ACTIVE"))).limit(1);
-    if (!entitlement) {
-      return res.status(402).json({
-        error: "Payment Required: No active paid API entitlement found for this account. Complete subscription payment first."
+    const rateRes = checkApiKeyRateLimit(keyRecord.keyId, keyRecord.rateLimitPerMinute || 60);
+    if (!rateRes.allowed) {
+      res.setHeader("Retry-After", String(rateRes.retryAfterSec));
+      return res.status(429).json({
+        error: `Rate limit exceeded: maximum ${keyRecord.rateLimitPerMinute || 60} requests per minute.`,
+        retryAfterSeconds: rateRes.retryAfterSec
       });
     }
-    const [confirmedPayment] = await db.select().from(apiPaymentTransactions).where(
-      (0, import_drizzle_orm34.and)(
-        (0, import_drizzle_orm34.eq)(apiPaymentTransactions.customerEmail, keyRecord.customerEmail),
-        (0, import_drizzle_orm34.eq)(apiPaymentTransactions.status, "APPROVED"),
-        (0, import_drizzle_orm34.gt)(apiPaymentTransactions.amount, 0)
-      )
-    ).limit(1);
-    const [confirmedPaidReq] = confirmedPayment ? [confirmedPayment] : await db.select().from(apiAccessRequests).where(
-      (0, import_drizzle_orm34.and)(
-        (0, import_drizzle_orm34.eq)(apiAccessRequests.customerEmail, keyRecord.customerEmail),
-        (0, import_drizzle_orm34.eq)(apiAccessRequests.status, "APPROVED"),
-        (0, import_drizzle_orm34.gt)(apiAccessRequests.amount, 0)
-      )
-    ).limit(1);
-    if (!confirmedPayment && !confirmedPaidReq) {
-      return res.status(402).json({
-        error: "Payment Required: Unpaid or pending API key cannot access production/sandbox endpoints or SDK downloads until Admin verifies payment."
-      });
-    }
-    if (!entitlement.isUnlimited && entitlement.monthlyQuota > 0) {
-      if (entitlement.quotaUsedThisMonth >= entitlement.monthlyQuota) {
-        return res.status(429).json({
-          error: "Rate Limit Exceeded: Monthly request quota depleted. Upgrade your paid plan at https://madeccgroup.online/developers",
-          quota: entitlement.monthlyQuota,
-          used: entitlement.quotaUsedThisMonth
+    if (keyRecord.tenantId) {
+      const snap = await getTenantEntitlementsAndUsage(Number(keyRecord.tenantId));
+      if (!snap) {
+        return res.status(403).json({ error: "Forbidden: Associated tenant workspace not found." });
+      }
+      if (!snap.isFlagship && snap.isSuspendedOrExpired) {
+        return res.status(402).json({
+          error: `Payment Required: Tenant subscription is ${snap.subscriptionStatus.replace(/_/g, " ")}. Renew in Billing to restore API access.`
         });
       }
+      if (!snap.isFlagship && !snap.enabledModules.includes("api")) {
+        return res.status(403).json({
+          error: `Forbidden: API access is not included in your current ${snap.planName} plan.`
+        });
+      }
+      if (!snap.isFlagship && snap.quotas.apiRequests.exhausted) {
+        return res.status(429).json({
+          error: `Monthly API quota depleted (${snap.quotas.apiRequests.used}/${snap.quotas.apiRequests.limit}). Upgrade your subscription to continue.`,
+          quota: snap.quotas.apiRequests.limit,
+          used: snap.quotas.apiRequests.used
+        });
+      }
+    }
+    let entitlement = null;
+    if (keyRecord.customerId) {
+      const [entRow] = await db.select().from(apiEntitlements).where((0, import_drizzle_orm34.and)((0, import_drizzle_orm34.eq)(apiEntitlements.customerId, keyRecord.customerId), (0, import_drizzle_orm34.eq)(apiEntitlements.status, "ACTIVE"))).limit(1);
+      entitlement = entRow || null;
+      if (!entitlement) {
+        return res.status(402).json({
+          error: "Payment Required: No active paid API entitlement found for this account. Complete subscription payment first."
+        });
+      }
+      const [confirmedPayment] = await db.select().from(apiPaymentTransactions).where(
+        (0, import_drizzle_orm34.and)(
+          (0, import_drizzle_orm34.eq)(apiPaymentTransactions.customerEmail, keyRecord.customerEmail),
+          (0, import_drizzle_orm34.eq)(apiPaymentTransactions.status, "APPROVED"),
+          (0, import_drizzle_orm34.gt)(apiPaymentTransactions.amount, 0)
+        )
+      ).limit(1);
+      const [confirmedPaidReq] = confirmedPayment ? [confirmedPayment] : await db.select().from(apiAccessRequests).where(
+        (0, import_drizzle_orm34.and)(
+          (0, import_drizzle_orm34.eq)(apiAccessRequests.customerEmail, keyRecord.customerEmail),
+          (0, import_drizzle_orm34.eq)(apiAccessRequests.status, "APPROVED"),
+          (0, import_drizzle_orm34.gt)(apiAccessRequests.amount, 0)
+        )
+      ).limit(1);
+      if (!confirmedPayment && !confirmedPaidReq) {
+        return res.status(402).json({
+          error: "Payment Required: Unpaid or pending API key cannot access production/sandbox endpoints or SDK downloads until Admin verifies payment."
+        });
+      }
+      if (!entitlement.isUnlimited && entitlement.monthlyQuota > 0) {
+        if (entitlement.quotaUsedThisMonth >= entitlement.monthlyQuota) {
+          return res.status(429).json({
+            error: "Rate Limit Exceeded: Monthly request quota depleted. Upgrade your paid plan at https://madeccgroup.online/developers",
+            quota: entitlement.monthlyQuota,
+            used: entitlement.quotaUsedThisMonth
+          });
+        }
+      }
+    } else if (!keyRecord.tenantId) {
+      return res.status(402).json({ error: "Payment Required: API key is not linked to a paid plan or active tenant." });
     }
     req.apiKeyRecord = keyRecord;
     req.apiEntitlement = entitlement;
     res.on("finish", async () => {
       const latency = Date.now() - startTime;
       const ip = req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown";
-      const ipHash = import_crypto25.default.createHash("md5").update(ip).digest("hex").substring(0, 10);
+      const ipHash = import_crypto26.default.createHash("md5").update(ip).digest("hex").substring(0, 10);
       try {
         await db.insert(apiRequestsLog).values({
           keyId: keyRecord.keyId,
+          tenantId: keyRecord.tenantId ?? null,
           customerEmail: keyRecord.customerEmail,
           endpoint: req.baseUrl + req.path,
           method: req.method,
@@ -68924,10 +72293,12 @@ async function authenticateApiKey(req, res, next) {
           requestSize: Number(req.headers["content-length"] || 0),
           responseSize: 0
         });
-        await db.update(apiEntitlements).set({
-          quotaUsedThisMonth: import_drizzle_orm34.sql`${apiEntitlements.quotaUsedThisMonth} + 1`,
-          updatedAt: /* @__PURE__ */ new Date()
-        }).where((0, import_drizzle_orm34.eq)(apiEntitlements.id, entitlement.id));
+        if (entitlement) {
+          await db.update(apiEntitlements).set({
+            quotaUsedThisMonth: import_drizzle_orm34.sql`${apiEntitlements.quotaUsedThisMonth} + 1`,
+            updatedAt: /* @__PURE__ */ new Date()
+          }).where((0, import_drizzle_orm34.eq)(apiEntitlements.id, entitlement.id));
+        }
         await db.update(apiKeys).set({
           lastUsedAt: /* @__PURE__ */ new Date(),
           lastUsedIp: ipHash
@@ -69274,8 +72645,8 @@ router.post("/developer/keys/generate", async (req, res) => {
     if (!confirmedPayment) {
       return res.status(402).json({ error: "Payment Required: Your API subscription payment has not yet been confirmed by an administrator." });
     }
-    const keyId = `mk_live_${import_crypto25.default.randomBytes(16).toString("hex")}`;
-    const secret = `sec_live_${import_crypto25.default.randomBytes(24).toString("hex")}`;
+    const keyId = `mk_live_${import_crypto26.default.randomBytes(16).toString("hex")}`;
+    const secret = `sec_live_${import_crypto26.default.randomBytes(24).toString("hex")}`;
     const secretHash = hashSecret(secret);
     const secretPrefix = secret.substring(0, 14) + "...";
     const [newKey] = await db.insert(apiKeys).values({
@@ -69803,8 +73174,8 @@ router.post("/admin/requests/:id/review", requireAuth, requireAdmin, async (req,
       }
       const activeKeys = await db.select().from(apiKeys).where((0, import_drizzle_orm34.and)((0, import_drizzle_orm34.eq)(apiKeys.customerId, requestRecord.customerId), (0, import_drizzle_orm34.eq)(apiKeys.status, "ACTIVE")));
       if (activeKeys.length === 0) {
-        const keyId = `mk_live_${import_crypto25.default.randomBytes(16).toString("hex")}`;
-        const secret = `sec_live_${import_crypto25.default.randomBytes(24).toString("hex")}`;
+        const keyId = `mk_live_${import_crypto26.default.randomBytes(16).toString("hex")}`;
+        const secret = `sec_live_${import_crypto26.default.randomBytes(24).toString("hex")}`;
         const secretHash = hashSecret(secret);
         const secretPrefix = secret.substring(0, 14) + "...";
         await db.insert(apiKeys).values({
@@ -70059,6 +73430,7 @@ async function getApp() {
     "/register",
     "/client",
     "/portal",
+    "/tenant-portal",
     "/verify"
   ];
   app.use((req, res, next) => {
@@ -70068,7 +73440,7 @@ async function getApp() {
     }
     next();
   });
-  app.use(["/api/admin", "/api/auth", "/api/enterprise-auth", "/api/enterprise-admin", "/api/portal", "/api/cms/media", "/api/cloudinary-signature", "/api/upload", "/api/public/upload"], (_req, res, next) => {
+  app.use(["/api/admin", "/api/auth", "/api/enterprise-auth", "/api/enterprise-admin", "/api/portal", "/api/tenant-portal", "/api/cms/media", "/api/cloudinary-signature", "/api/upload", "/api/public/upload"], (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store, private");
     next();
   });
@@ -70223,7 +73595,7 @@ async function getApp() {
     if (safeMethods.includes(req.method)) {
       return next();
     }
-    if (req.path === "/csrf-token" || req.path === "/security/beacon" || req.path.startsWith("/auth") || req.path.startsWith("/enterprise-auth") || req.path.startsWith("/enterprise-admin") || req.path.startsWith("/portal/") || req.path.startsWith("/sales") || req.path.startsWith("/optimizer") || req.path.startsWith("/cms") || req.path.startsWith("/projects") || req.path.startsWith("/admin") || req.path.startsWith("/categories") || req.path.startsWith("/blogs") || req.path.startsWith("/banners") || req.path.startsWith("/gallery") || req.path.startsWith("/team") || req.path.startsWith("/documents") || req.path.startsWith("/reviews") || req.path.startsWith("/subscribers") || req.path.startsWith("/appointments") || req.path.startsWith("/contacts") || req.path.startsWith("/quotes") || req.path.startsWith("/v1") || req.path.startsWith("/webhooks") || req.path.startsWith("/social") || req.path.startsWith("/marketing/posts") || req.path.startsWith("/saas") || req.path.startsWith("/compliance") || req.path.startsWith("/data-deletion") || req.path.startsWith("/contracts") || req.path.startsWith("/receipts") || req.path === "/client/login" || req.path === "/client/logout" || req.path === "/client/forgot-password" || req.path === "/erp/estimates/calculate" || req.path.startsWith("/budget-calculator") || req.path.startsWith("/doc-studio") || req.path.startsWith("/corporate") || req.path.startsWith("/public/corporate") || req.path.startsWith("/health") || req.path.startsWith("/upload") || req.path.startsWith("/public/upload") || req.headers["x-api-key"]) {
+    if (req.path === "/csrf-token" || req.path === "/security/beacon" || req.path.startsWith("/auth") || req.path.startsWith("/enterprise-auth") || req.path.startsWith("/enterprise-admin") || req.path.startsWith("/portal/") || req.path.startsWith("/tenant-portal") || req.path.startsWith("/public/site") || req.path.startsWith("/sales") || req.path.startsWith("/optimizer") || req.path.startsWith("/cms") || req.path.startsWith("/projects") || req.path.startsWith("/admin") || req.path.startsWith("/categories") || req.path.startsWith("/blogs") || req.path.startsWith("/banners") || req.path.startsWith("/gallery") || req.path.startsWith("/team") || req.path.startsWith("/documents") || req.path.startsWith("/reviews") || req.path.startsWith("/subscribers") || req.path.startsWith("/appointments") || req.path.startsWith("/contacts") || req.path.startsWith("/quotes") || req.path.startsWith("/v1") || req.path.startsWith("/webhooks") || req.path.startsWith("/social") || req.path.startsWith("/marketing/posts") || req.path.startsWith("/saas") || req.path.startsWith("/compliance") || req.path.startsWith("/data-deletion") || req.path.startsWith("/contracts") || req.path.startsWith("/receipts") || req.path === "/client/login" || req.path === "/client/logout" || req.path === "/client/forgot-password" || req.path === "/erp/estimates/calculate" || req.path.startsWith("/budget-calculator") || req.path.startsWith("/doc-studio") || req.path.startsWith("/corporate") || req.path.startsWith("/public/corporate") || req.path.startsWith("/health") || req.path.startsWith("/upload") || req.path.startsWith("/public/upload") || req.headers["x-api-key"]) {
       return next();
     }
     const authHeader = req.headers["authorization"];
@@ -70337,6 +73709,7 @@ async function getApp() {
   setupLessonRoutes(app);
   setupSocialRoutes(app);
   setupSaasRoutes(app);
+  setupTenantPortalRoutes(app);
   setupDocumentRoutes(app);
   setupOptimizerRoutes(app);
   setupSalesRoutes(app);
@@ -70385,6 +73758,12 @@ async function getApp() {
     }
     next(err);
   });
+  if (!process.env.VERCEL && !process.env.NETLIFY && process.env.DATABASE_URL) {
+    const sweepTimer = setInterval(() => {
+      runLifecycleSweep().catch((err) => console.warn("[SAAS_SWEEP_BG_WARN]", err?.message || err));
+    }, 30 * 60 * 1e3);
+    if (typeof sweepTimer.unref === "function") sweepTimer.unref();
+  }
   return app;
 }
 

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { formatErrorText } from '../lib/formatApiError.ts';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -233,8 +234,8 @@ export default function AdminUniversalIntegrationsHub({
   }, [initialSection]);
 
   const [notice, setNotice] = useState<{ kind: 'success' | 'error' | 'info'; message: string } | null>(null);
-  const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
-    setNotice({ kind, message });
+  const notify = useCallback((kind: 'success' | 'error' | 'info', message: unknown) => {
+    setNotice({ kind, message: formatErrorText(message, kind === 'error' ? 'Operation failed.' : '') });
   }, []);
 
   // Core state
@@ -990,7 +991,7 @@ export default function AdminUniversalIntegrationsHub({
                             </div>
                             {row.lastError && row.status !== 'connected' && (
                               <div className="text-[11px] text-amber-300/90 mt-1 max-w-sm line-clamp-2">
-                                {row.lastError}
+                                {formatErrorText(row.lastError, '')}
                               </div>
                             )}
                           </td>
@@ -1529,7 +1530,7 @@ export default function AdminUniversalIntegrationsHub({
                           <div className="space-y-1.5">
                             <div className="font-semibold text-slate-200">Live X.509 SSL Certificate</div>
                             {sslData?.error ? (
-                              <div className="text-rose-300">{sslData.error}</div>
+                              <div className="text-rose-300">{formatErrorText(sslData.error, 'SSL verification error.')}</div>
                             ) : (
                               <div className="font-mono text-[11px] text-slate-300 space-y-1">
                                 <div>Subject: {sslData?.subject || '—'}</div>

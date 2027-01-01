@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { extractApiError, formatErrorText } from '../lib/formatApiError.ts';
 import {
   Wrench,
   Mail,
@@ -101,11 +102,13 @@ export const AdminMaintenanceAndHandoverHub: React.FC = () => {
         localStorage.setItem('madecc_maintenance_state', JSON.stringify(data.maintenance));
         window.dispatchEvent(new Event('madecc-maintenance-updated'));
         setDispatchFeedback(
-          data.message ||
+          formatErrorText(
+            data.message,
             `Maintenance Notice ${targetEnabledState ? 'ACTIVATED' : 'COMPLETED'} & SMTP dispatched via ${ADMIN_SMTP_USER_EMAIL}!`
+          )
         );
       } else {
-        setDispatchFeedback(data.error || 'Could not update maintenance status.');
+        setDispatchFeedback(extractApiError(data, 'Could not update maintenance status.'));
       }
     } catch (err: any) {
       setDispatchFeedback(

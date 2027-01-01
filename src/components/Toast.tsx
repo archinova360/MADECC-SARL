@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback } from 'react';
 import { CheckCircle, AlertCircle, Info, AlertTriangle, X } from 'lucide-react';
+import { formatErrorText } from '../lib/formatApiError.ts';
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
@@ -27,9 +28,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const showToast = useCallback((message: string, type: ToastType = 'success') => {
+    const safeMessage = formatErrorText(message, type === 'error' ? 'An error occurred.' : '');
     const id = Math.random().toString(36).substring(2, 9);
     setTimeout(() => {
-      setToasts((prev) => [...prev, { id, message, type }]);
+      setToasts((prev) => [...prev, { id, message: safeMessage, type }]);
     }, 0);
 
     setTimeout(() => {

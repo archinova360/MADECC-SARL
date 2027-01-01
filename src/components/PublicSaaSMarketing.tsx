@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { extractApiError } from '../lib/formatApiError.ts';
 import {
   Building2,
   ArrowRight,
@@ -482,7 +483,7 @@ export const PublicSaaSMarketing: React.FC<PublicSaaSMarketingProps> = ({
 
       const data = await res.json();
       if (!res.ok) {
-        setTakeoffError(data.error || `Takeoff failed (HTTP ${res.status})`);
+        setTakeoffError(extractApiError(data, `Takeoff failed (HTTP ${res.status})`));
         return;
       }
       setTakeoffResult(data);
@@ -548,7 +549,7 @@ export const PublicSaaSMarketing: React.FC<PublicSaaSMarketingProps> = ({
       });
       const data = await res.json();
       if (!res.ok) {
-        setEcError(data.error || `Calculation failed (HTTP ${res.status})`);
+        setEcError(extractApiError(data, `Calculation failed (HTTP ${res.status})`));
         return;
       }
       setEcResult(data);

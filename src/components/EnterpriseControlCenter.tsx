@@ -17,6 +17,7 @@ import {
   Ban,
   Settings,
 } from 'lucide-react';
+import { extractApiError, formatErrorText } from '../lib/formatApiError.ts';
 
 interface EnterpriseControlCenterProps {
   onNavigate: (tab: string) => void;
@@ -104,10 +105,11 @@ export default function EnterpriseControlCenter({
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [pwError, setPwError] = useState('');
 
-  const notify = (type: 'success' | 'error', message: string) => {
-    setFeedback({ type, message });
+  const notify = (type: 'success' | 'error', message: unknown) => {
+    const safeMessage = formatErrorText(message, type === 'error' ? 'Operation failed.' : 'Done.');
+    setFeedback({ type, message: safeMessage });
     setTimeout(() => {
-      setFeedback((cur) => (cur?.message === message ? null : cur));
+      setFeedback((cur) => (cur?.message === safeMessage ? null : cur));
     }, 6500);
   };
 
@@ -118,7 +120,7 @@ export default function EnterpriseControlCenter({
     if (!meRes.ok || !meRes.data?.success) {
       setAuthError({
         status: meRes.status,
-        message: meRes.data?.error || 'Please sign in as an authorized administrator to open the Enterprise Control Center.',
+        message: extractApiError(meRes.data, 'Please sign in as an authorized administrator to open the Enterprise Control Center.'),
       });
       setLoading(false);
       return;
@@ -184,7 +186,7 @@ export default function EnterpriseControlCenter({
     });
     setBusy(false);
     if (!res.ok || !res.data?.success) {
-      setPwError(res.data?.error || 'Could not update your password. Please try again.');
+      setPwError(extractApiError(res.data, 'Could not update your password. Please try again.'));
       return;
     }
     setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { getCsrfHeaders } from '../lib/csrf.ts';
+import { extractApiError } from '../lib/formatApiError.ts';
 import { 
   HardHat, 
   Mail, 
@@ -94,7 +95,7 @@ export default function Footer({ setCurrentTab }: FooterProps) {
         setCaptcha('');
       } else {
         setStatus('error');
-        setMsg(data.error || 'Failed to subscribe.');
+        setMsg(extractApiError(data, 'Failed to subscribe.'));
       }
     } catch (err) {
       console.error(err);

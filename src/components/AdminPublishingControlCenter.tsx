@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { formatErrorText } from '../lib/formatApiError.ts';
 import {
   Rocket,
   RefreshCw,
@@ -668,7 +669,7 @@ export const AdminPublishingControlCenter: React.FC<{
                         {item.scheduledFor && ` · Scheduled for: ${formatTs(item.scheduledFor)}`}
                       </div>
                       {item.lastError && (
-                        <div className="text-[11px] text-rose-300 mt-1">Last error: {item.lastError}</div>
+                        <div className="text-[11px] text-rose-300 mt-1">Last error: {formatErrorText(item.lastError, '')}</div>
                       )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">

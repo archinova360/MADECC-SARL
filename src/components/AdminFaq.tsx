@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { extractApiError } from '../lib/formatApiError.ts';
 import { 
   HelpCircle, 
   Plus, 
@@ -126,7 +127,7 @@ export const AdminFaq: React.FC = () => {
         notifyCmsContentUpdated('faqs');
         loadData();
       } else {
-        setMsg({ text: data.error || 'Save failed', type: 'error' });
+        setMsg({ text: extractApiError(data, 'Save failed'), type: 'error' });
       }
     } catch (err: any) {
       setMsg({ text: err.message || 'Save failed', type: 'error' });

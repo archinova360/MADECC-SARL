@@ -301,6 +301,47 @@ export interface SendMailOptions {
   cc?: string | string[];
   bcc?: string | string[];
   attachments?: any[];
+  skipDeliveryLog?: boolean;
+}
+
+async function recordMailLog(entry: {
+  category: string;
+  recipient: string;
+  subject: string;
+  result: MailDispatchResult;
+  text: string;
+  html: string;
+}): Promise<void> {
+  if (!process.env.DATABASE_URL) return;
+  try {
+    const { pool, getOrInitPool } = await import('../db/index.ts');
+    const activePool = pool || getOrInitPool();
+    if (!activePool) return;
+    const status = entry.result.ok
+      ? 'SENT'
+      : entry.result.configured
+        ? 'RETRY_QUEUED'
+        : 'FAILED';
+    await activePool.query(
+      `INSERT INTO email_delivery_logs (
+         category, recipient, subject, status, provider_source,
+         message_id, attempts, error_message, payload_text, payload_html, last_attempt_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,$9,NOW())`,
+      [
+        entry.category,
+        String(entry.recipient || '').slice(0, 320),
+        String(entry.subject || '').slice(0, 300),
+        status,
+        entry.result.source || 'unconfigured',
+        entry.result.messageId || null,
+        entry.result.error ? String(entry.result.error).slice(0, 1000) : null,
+        entry.result.ok ? null : String(entry.text || '').slice(0, 4000),
+        entry.result.ok ? null : String(entry.html || '').slice(0, 12000),
+      ]
+    );
+  } catch {
+    // Non-blocking audit log
+  }
 }
 
 export async function sendNotificationEmail(
@@ -315,13 +356,15 @@ export async function sendNotificationEmail(
 
   if (!transporter) {
     console.warn(`[SMTP_NOT_CONFIGURED] Notification email not dispatched to ${recipientStr} — Subject: ${subject}`);
-    return {
+    const uncfgRes: MailDispatchResult = {
       ok: false,
       configured: false,
       source: config.source,
       code: 'SMTP_NOT_CONFIGURED',
       error: 'Email delivery is not configured yet. Configure SMTP settings in Admin → Website Settings → Email & SMTP, or set SMTP_HOST/SMTP_USER/SMTP_PASS in your hosting environment.',
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: 'FORM_ADMIN_NOTIFICATION', recipient: recipientStr, subject, result: uncfgRes, text, html }).catch(() => {});
+    return uncfgRes;
   }
 
   try {
@@ -339,21 +382,25 @@ export async function sendNotificationEmail(
 
     const info = await transporter.sendMail(mailOpts);
     console.log(`[SMTP] Notification email sent to ${recipientStr} via ${config.source}:`, info.messageId);
-    return {
+    const okRes: MailDispatchResult = {
       ok: true,
       configured: true,
       source: config.source,
       messageId: info.messageId,
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: 'FORM_ADMIN_NOTIFICATION', recipient: recipientStr, subject, result: okRes, text, html }).catch(() => {});
+    return okRes;
   } catch (err: any) {
     console.error(`[SMTP_ERROR] Failed to send notification email to ${recipientStr}:`, err?.message || err);
-    return {
+    const failRes: MailDispatchResult = {
       ok: false,
       configured: true,
       source: config.source,
       code: err?.code || 'SMTP_SEND_FAILED',
       error: err?.message || 'Failed to send email notification.',
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: 'FORM_ADMIN_NOTIFICATION', recipient: recipientStr, subject, result: failRes, text, html }).catch(() => {});
+    return failRes;
   }
 }
 
@@ -368,13 +415,15 @@ export async function sendEmail(
 
   if (!transporter) {
     console.warn(`[SMTP_NOT_CONFIGURED] Client email not dispatched to ${recipient} — Subject: ${subject}`);
-    return {
+    const uncfgRes: MailDispatchResult = {
       ok: false,
       configured: false,
       source: config.source,
       code: 'SMTP_NOT_CONFIGURED',
       error: 'Email delivery is not configured yet. Configure SMTP settings in Admin → Website Settings → Email & SMTP, or set SMTP_HOST/SMTP_USER/SMTP_PASS in your hosting environment.',
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: 'SYSTEM_EMAIL', recipient, subject, result: uncfgRes, text, html }).catch(() => {});
+    return uncfgRes;
   }
 
   try {
@@ -392,21 +441,25 @@ export async function sendEmail(
 
     const info = await transporter.sendMail(mailOpts);
     console.log(`[SMTP] Client email sent to ${recipient} via ${config.source}:`, info.messageId);
-    return {
+    const okRes: MailDispatchResult = {
       ok: true,
       configured: true,
       source: config.source,
       messageId: info.messageId,
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: 'SYSTEM_EMAIL', recipient, subject, result: okRes, text, html }).catch(() => {});
+    return okRes;
   } catch (err: any) {
     console.error(`[SMTP_ERROR] Failed to send client email to ${recipient}:`, err?.message || err);
-    return {
+    const failRes: MailDispatchResult = {
       ok: false,
       configured: true,
       source: config.source,
       code: err?.code || 'SMTP_SEND_FAILED',
       error: err?.message || 'Failed to send email.',
     };
+    if (!options?.skipDeliveryLog) recordMailLog({ category: 'SYSTEM_EMAIL', recipient, subject, result: failRes, text, html }).catch(() => {});
+    return failRes;
   }
 }
 

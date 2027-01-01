@@ -9,6 +9,7 @@ import {
 import { Tenant, SaaSPlan, PlanCode, DirectPaymentConfig, SaaSWorkspaceVersion } from '../types.ts';
 import { TenantService, INITIAL_PILOT_TENANTS, uploadSaasAssetFile } from '../services/tenantService.ts';
 import { SubscriptionService, DEFAULT_PLANS, DIRECT_PAYMENT_CONFIG } from '../services/subscriptionService.ts';
+import SuperAdminSaasGovernance from './SuperAdminSaasGovernance.tsx';
 
 interface PaymentSubmission {
   id: number;
@@ -68,7 +69,7 @@ export const SuperAdmin: React.FC<SuperAdminProps> = ({
   onTriggerThankYou,
   embedded = false
 }) => {
-  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'TENANTS' | 'PAYMENTS' | 'PLANS' | 'PAYMENT_CONFIG' | 'AI_USAGE' | 'AUDIT'>('OVERVIEW');
+  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'TENANTS' | 'PAYMENTS' | 'PLANS' | 'PAYMENT_CONFIG' | 'AI_USAGE' | 'AUDIT' | 'GOVERNANCE'>('OVERVIEW');
   const [tenantsList, setTenantsList] = useState<Tenant[]>(INITIAL_PILOT_TENANTS);
   const [searchQuery, setSearchQuery] = useState('');
   const [publishFilter, setPublishFilter] = useState<'ALL' | 'PUBLISHED' | 'UNPUBLISHED' | 'DRAFT'>('ALL');
@@ -657,7 +658,8 @@ export const SuperAdmin: React.FC<SuperAdminProps> = ({
           { id: 'PLANS', label: `Plans & Pricing (${plans.length})`, icon: Sliders },
           { id: 'PAYMENT_CONFIG', label: 'Payout Accounts', icon: DollarSign },
           { id: 'AI_USAGE', label: `AI & Storage Metering (${usageEvents.length})`, icon: Zap },
-          { id: 'AUDIT', label: `Audit Logs (${auditLogs.length})`, icon: FileText }
+          { id: 'AUDIT', label: `Audit Logs (${auditLogs.length})`, icon: FileText },
+          { id: 'GOVERNANCE', label: 'Lifecycle, SMTP & API', icon: Shield }
         ].map((tab) => {
           const Icon = tab.icon;
           const isAct = activeTab === tab.id;
@@ -1393,6 +1395,10 @@ export const SuperAdmin: React.FC<SuperAdminProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === 'GOVERNANCE' && (
+          <SuperAdminSaasGovernance />
         )}
       </main>
 

@@ -2119,6 +2119,7 @@ export const apiPaymentTransactions = pgTable('api_payment_transactions', {
 export const apiEntitlements = pgTable('api_entitlements', {
   id: serial('id').primaryKey(),
   customerId: integer('customer_id').references(() => apiCustomers.id, { onDelete: 'cascade' }),
+  tenantId: integer('tenant_id'),
   customerEmail: text('customer_email').notNull(),
   planCode: text('plan_code').notNull(),
   permissions: json('permissions').notNull(), // Array of granted permission scopes
@@ -2140,6 +2141,7 @@ export const apiEntitlements = pgTable('api_entitlements', {
 export const apiKeys = pgTable('api_keys', {
   id: serial('id').primaryKey(),
   customerId: integer('customer_id').references(() => apiCustomers.id, { onDelete: 'cascade' }),
+  tenantId: integer('tenant_id'),
   customerEmail: text('customer_email').notNull(),
   name: text('name').notNull(), // e.g. 'Production Core Server Key'
   keyId: text('key_id').notNull().unique(), // e.g. 'mk_live_9f83a8b2c1d4...'
@@ -2163,6 +2165,7 @@ export const apiKeys = pgTable('api_keys', {
 export const apiRequestsLog = pgTable('api_requests_log', {
   id: serial('id').primaryKey(),
   keyId: text('key_id'),
+  tenantId: integer('tenant_id'),
   customerEmail: text('customer_email'),
   endpoint: text('endpoint').notNull(), // e.g. '/api/v1/boq/calculate'
   method: text('method').notNull(), // 'GET', 'POST'

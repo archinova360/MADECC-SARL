@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { getCsrfHeaders } from '../lib/csrf.ts';
+import { extractApiError } from '../lib/formatApiError.ts';
 import { 
   FileText, 
   Send, 
@@ -383,7 +384,7 @@ export const RequestQuote: React.FC<RequestQuoteProps> = ({ onNavigateToTab, pre
 
       if (!res.ok) {
         setIsVerified(false);
-        setVerificationError(data.error || 'Incorrect answer. Please try again.');
+        setVerificationError(extractApiError(data, 'Incorrect answer. Please try again.'));
         if (data.expired || data.consumed || data.maxAttemptsExceeded) {
           setTimeout(() => fetchChallenge(), 1500);
         }
@@ -423,8 +424,8 @@ export const RequestQuote: React.FC<RequestQuoteProps> = ({ onNavigateToTab, pre
           });
           const verifyData = await verifyRes.json();
           if (!verifyRes.ok) {
-            setError(verifyData.error || 'Incorrect answer. Please try again.');
-            setVerificationError(verifyData.error || 'Incorrect answer. Please try again.');
+            setError(extractApiError(verifyData, 'Incorrect answer. Please try again.'));
+            setVerificationError(extractApiError(verifyData, 'Incorrect answer. Please try again.'));
             setIsVerified(false);
             if (verifyData.expired || verifyData.consumed || verifyData.maxAttemptsExceeded) {
               fetchChallenge();

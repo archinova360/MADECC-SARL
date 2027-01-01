@@ -100,7 +100,7 @@ function cookieOpts(req: express.Request, maxAge?: number): express.CookieOption
   } as express.CookieOptions;
 }
 
-function extractSessionToken(req: express.Request): string | null {
+export function extractSessionToken(req: express.Request): string | null {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const raw = authHeader.slice(7).trim();
@@ -110,7 +110,7 @@ function extractSessionToken(req: express.Request): string | null {
   return typeof cookieTok === 'string' && cookieTok.trim() ? cookieTok.trim() : null;
 }
 
-interface AuthenticatedEnterpriseUser {
+export interface AuthenticatedEnterpriseUser {
   id: number;
   uid: string;
   email: string;
@@ -121,7 +121,7 @@ interface AuthenticatedEnterpriseUser {
   access: Awaited<ReturnType<typeof resolveUserRolesAndPermissions>>;
 }
 
-async function resolveAuthenticatedEnterpriseUser(req: express.Request): Promise<AuthenticatedEnterpriseUser | null> {
+export async function resolveAuthenticatedEnterpriseUser(req: express.Request): Promise<AuthenticatedEnterpriseUser | null> {
   const token = extractSessionToken(req);
   if (!token) return null;
   const session = await validateDatabaseSession(token);

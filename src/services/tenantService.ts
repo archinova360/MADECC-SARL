@@ -1,6 +1,7 @@
 import { Tenant, SaaSWorkspaceVersion } from '../types.ts';
 import { TenantContentService } from './tenantContentService.ts';
 import { uploadMediaAssetDirect } from '../lib/directMediaUpload.ts';
+import { extractApiError } from '../lib/formatApiError.ts';
 
 export const MADECC_FLAGSHIP_TENANT: Tenant = TenantContentService.getProfile(1).tenant;
 export const INITIAL_PILOT_TENANTS: Tenant[] = TenantContentService.getAllTenants();
@@ -117,7 +118,7 @@ export class TenantService {
       this.upsertCachedTenant(created);
       return created;
     }
-    throw new Error(created.error || 'Failed to create tenant workspace');
+    throw new Error(extractApiError(created, 'Failed to create tenant workspace'));
   }
 
   static async updateTenant(
@@ -134,7 +135,7 @@ export class TenantService {
       this.upsertCachedTenant(updated);
       return updated;
     }
-    throw new Error(updated.error || 'Failed to save workspace');
+    throw new Error(extractApiError(updated, 'Failed to save workspace'));
   }
 
   static async publishTenant(id: number, payload?: { changelog?: string; notifyTenant?: boolean }): Promise<Tenant> {

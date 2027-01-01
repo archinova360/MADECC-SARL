@@ -299,12 +299,12 @@ export const ScheduleConsultation: React.FC<ScheduleConsultationProps> = ({ onNa
                   Required
                 </span>
               </div>
-              <p className="text-xs text-slate-600">
-                To protect against spam submissions, please solve the equation:<br />
+              <p className="text-sm text-slate-700">
+                Quick check to prevent spam:<br />
                 <span className="font-mono font-bold text-slate-900 bg-slate-200 px-2 py-0.5 rounded inline-block my-1">
-                  15x + 5x - 10 = 90
+                  What is 2 + 3?
                 </span><br />
-                Find the value of x.
+                Enter the answer below.
               </p>
               <input
                 type="text"

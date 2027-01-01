@@ -1202,8 +1202,8 @@ export default function Home({ setCurrentTab, setSelectedProjectId, currentTenan
                       <span className="font-bold text-slate-300 uppercase tracking-wide text-[11px]">
                         Anti-Bot Verification
                       </span>
-                      <span className="font-mono text-amber-500 font-bold text-[10px]">
-                        Solve: 15x + 5x - 10 = 90
+                      <span className="font-mono text-amber-400 font-bold text-xs">
+                        What is 2 + 3?
                       </span>
                     </div>
                     <input

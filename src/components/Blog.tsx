@@ -19,13 +19,12 @@ import {
 } from 'lucide-react';
 import { BlogPost } from '../types.ts';
 import { getOptimizedImageUrl } from '../lib/utils.ts';
-import AdSenseSlot from './AdSenseSlot.tsx';
 import { useCmsPage } from '../lib/useCmsPage.ts';
 import { useCmsSyncListener } from '../lib/cmsSync.ts';
 import { useSiteSettings } from '../lib/SiteSettingsContext.tsx';
 import { CmsCustomSections } from './cms/CmsCustomSections.tsx';
 
-// Comprehensive, authoritative engineering publications to ensure high editorial value for Google AdSense
+// Technical engineering publications authored for site visitors and builders
 const EDITORIAL_ARTICLES: BlogPost[] = [
   {
     id: 901,
@@ -246,26 +245,27 @@ export default function Blog() {
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">
             {cmsHero?.title || 'Cameroon Civil Engineering & Construction Insights'}
           </h1>
-          <p className="text-slate-400 text-sm max-w-3xl leading-relaxed">
-            {cmsHero?.subtitle || 'Peer-reviewed technical guidelines, building permit procedures, geotechnical soil analysis, structural Eurocode calculation notes, and real-world construction cost management in Central Africa.'}
+          <p className="text-slate-300 text-base max-w-3xl leading-relaxed">
+            {cmsHero?.subtitle || 'Practical technical guidelines, building permit procedures, geotechnical soil analysis, structural Eurocode calculation notes, and real-world construction cost management in Central Africa.'}
           </p>
 
           {/* Search and Category Filter */}
-          <div className="pt-4 flex flex-col sm:flex-row items-center gap-4 max-w-3xl">
+          <div className="pt-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-4 max-w-4xl">
             <div className="relative w-full sm:w-80">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Search engineering publications..."
+                placeholder="Search engineering articles..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-800 focus:border-amber-500 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder-slate-500 outline-none transition-all"
+                aria-label="Search engineering articles"
+                className="w-full min-h-[44px] bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl pl-10 pr-14 py-2.5 text-sm text-white placeholder-slate-400 outline-none transition-all"
                 id="blog-search-input"
               />
               {searchQuery && (
                 <button 
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] px-2 text-slate-300 hover:text-white text-xs font-semibold cursor-pointer"
                 >
                   Clear
                 </button>
@@ -273,15 +273,15 @@ export default function Blog() {
             </div>
 
             {categories.length > 1 && (
-              <div className="flex flex-wrap gap-1.5 w-full sm:w-auto">
+              <div className="flex flex-wrap gap-2 w-full sm:w-auto">
                 {categories.map((cat) => (
                   <button
                     key={cat}
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
                       selectedCategory === cat
                         ? 'bg-amber-500 text-slate-950 shadow-sm'
-                        : 'bg-slate-900/80 text-slate-400 border border-slate-800 hover:border-slate-700 hover:text-white'
+                        : 'bg-slate-900 text-slate-200 border border-slate-700 hover:border-amber-500/60 hover:text-white'
                     }`}
                   >
                     {cat}
@@ -296,10 +296,6 @@ export default function Blog() {
 
       {/* Main Blog Container */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
-        
-        {/* Top Responsive AdSense Container */}
-        <AdSenseSlot slotId="3492810574" format="horizontal" className="mb-10" />
-
         {filteredPosts.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
             {filteredPosts.map((post) => (
@@ -330,47 +326,44 @@ export default function Blog() {
                 </div>
 
                 <div className="p-6 flex flex-col justify-between flex-grow space-y-4">
-                  <div className="space-y-2.5">
-                    <div className="flex items-center gap-3 text-[11px] text-slate-500 font-mono">
-                      <span className="flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5 text-amber-500" /> {formatDate(post.publishedAt)}
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 font-mono">
+                      <span className="flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-amber-400" /> {formatDate(post.publishedAt)}
                       </span>
-                      <span>•</span>
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-slate-400" /> 6 min read
+                      <span aria-hidden="true">•</span>
+                      <span className="flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-slate-300" /> 6 min read
                       </span>
                     </div>
 
-                    <h2 className="font-extrabold text-base text-white leading-snug line-clamp-2 group-hover:text-amber-400 transition-colors">
+                    <h2 className="font-extrabold text-lg text-white leading-snug line-clamp-2 group-hover:text-amber-400 transition-colors">
                       {post.title}
                     </h2>
-                    <p className="text-xs text-slate-400 leading-relaxed line-clamp-3">
+                    <p className="text-sm text-slate-300 leading-relaxed line-clamp-3">
                       {post.summary}
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between">
-                    <span className="text-amber-400 font-bold text-xs inline-flex items-center gap-1 group-hover:text-amber-300 transition-colors">
-                      Read Full Dossier <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-1" />
+                  <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between">
+                    <span className="text-amber-400 font-bold text-sm inline-flex items-center gap-1.5 group-hover:text-amber-300 transition-colors">
+                      Read Full Guide <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
                     </span>
-                    <span className="text-[10px] text-slate-500 font-mono">ONIGC Guideline</span>
+                    <span className="text-xs text-slate-300 font-mono">Technical Guide</span>
                   </div>
                 </div>
               </article>
             ))}
           </div>
         ) : (
-          <div className="text-center py-20 bg-[#0E0E10]/90 border border-slate-850 rounded-xl max-w-lg mx-auto space-y-3">
-            <BookOpen className="w-10 h-10 text-slate-600 mx-auto" />
-            <p className="font-bold text-white text-sm">No Publications Found</p>
-            <p className="text-xs text-slate-400">
+          <div className="text-center py-20 bg-[#0E0E10]/90 border border-slate-800 rounded-xl max-w-lg mx-auto space-y-3 px-6">
+            <BookOpen className="w-10 h-10 text-slate-400 mx-auto" />
+            <p className="font-bold text-white text-base">No Publications Found</p>
+            <p className="text-sm text-slate-300 leading-relaxed">
               {searchQuery ? `No technical articles matching "${searchQuery}". Try a different keyword.` : 'Engineering publications will be posted here.'}
             </p>
           </div>
         )}
-
-        {/* Bottom Responsive AdSense Container */}
-        <AdSenseSlot slotId="8492019482" format="auto" className="mt-12" />
 
       </div>
 
@@ -386,7 +379,7 @@ export default function Blog() {
             {/* Close button */}
             <button
               onClick={() => setActivePost(null)}
-              className="absolute right-4 top-4 bg-amber-500 hover:bg-amber-400 text-slate-950 p-2 rounded-full transition-colors z-10 shadow-lg cursor-pointer"
+              className="absolute right-4 top-4 min-w-[44px] min-h-[44px] flex items-center justify-center bg-amber-500 hover:bg-amber-400 text-slate-950 p-2 rounded-full transition-colors z-10 shadow-lg cursor-pointer"
               id="close-blog-modal"
               aria-label="Close article modal"
             >
@@ -394,7 +387,7 @@ export default function Blog() {
             </button>
 
             {/* Banner image */}
-            <div className="h-64 sm:h-72 bg-slate-950 relative">
+            <div className="h-56 sm:h-72 bg-slate-950 relative">
               <img
                 src={getOptimizedImageUrl(activePost.image, 1200, 85)}
                 alt={activePost.imageAlt || activePost.title}
@@ -407,7 +400,7 @@ export default function Blog() {
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#0E0E10] via-slate-950/40 to-transparent" />
               <div className="absolute bottom-6 left-6 right-6 text-white space-y-2">
-                <span className="inline-block bg-amber-500 text-slate-950 text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded">
+                <span className="inline-block bg-amber-500 text-slate-950 text-xs font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded">
                   {activePost.category}
                 </span>
                 <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight leading-tight">{activePost.title}</h2>
@@ -416,45 +409,42 @@ export default function Blog() {
 
             {/* Reading Details */}
             <div className="p-6 sm:p-8 space-y-6">
-              <div className="flex flex-wrap items-center justify-between border-b border-slate-800 pb-4 text-xs text-slate-400 font-mono gap-3">
-                <div className="flex items-center gap-4">
-                  <span className="flex items-center gap-1.5 text-slate-300">
-                    <Calendar className="w-4 h-4 text-amber-500" /> {formatDate(activePost.publishedAt)}
+              <div className="flex flex-wrap items-center justify-between border-b border-slate-800 pb-4 text-sm text-slate-300 font-mono gap-3">
+                <div className="flex flex-wrap items-center gap-4">
+                  <span className="flex items-center gap-1.5 text-slate-200">
+                    <Calendar className="w-4 h-4 text-amber-400" /> {formatDate(activePost.publishedAt)}
                   </span>
-                  <span className="flex items-center gap-1.5 text-slate-300">
-                    <UserIcon className="w-4 h-4 text-amber-500" /> MADECC Engineering Directorate
+                  <span className="flex items-center gap-1.5 text-slate-200">
+                    <UserIcon className="w-4 h-4 text-amber-400" /> MADECC Engineering Team
                   </span>
                 </div>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 rounded text-[11px] font-bold">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Peer-Reviewed
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 rounded text-xs font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Technical Reference
                 </span>
               </div>
 
-              {/* Mid-Article Compliant Ad Placement */}
-              <AdSenseSlot slotId="5928174029" format="rectangle" className="my-6" />
-
               {/* Body Content */}
-              <div className="text-slate-300 text-sm leading-relaxed space-y-4 whitespace-pre-wrap font-sans">
+              <div className="text-slate-200 text-base leading-relaxed space-y-4 whitespace-pre-wrap font-sans">
                 {activePost.content}
               </div>
 
               {/* Author & Compliance Sign-off */}
-              <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-xs text-slate-400 space-y-2">
+              <div className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 text-sm text-slate-300 space-y-2">
                 <div className="flex items-center gap-2 text-white font-bold">
-                  <Building2 className="w-4 h-4 text-amber-500" />
-                  <span>MADECC GROUP Technical Publications Directorate</span>
+                  <Building2 className="w-4 h-4 text-amber-400" />
+                  <span>MADECC GROUP Technical Publications</span>
                 </div>
-                <p className="text-[11px] leading-normal">
-                  Published in compliance with ONIGC standards, Cameroon Building Codes, and Eurocode structural provisions. For bespoke structural calculations, geotechnical testing, or project consultations, contact our technical desk.
+                <p className="text-sm leading-relaxed">
+                  Prepared for general engineering awareness aligned with Cameroon Building Codes and Eurocode reference standards. For project-specific structural calculations, geotechnical soil tests, or stamped drawings, contact our office.
                 </p>
               </div>
 
               {/* Bottom bar */}
-              <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row justify-between items-center gap-3 text-xs text-slate-500">
+              <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row justify-between items-center gap-3 text-sm text-slate-300">
                 <span>© {new Date().getFullYear()} MADECC GROUP Cameroon. All rights reserved.</span>
                 <button
                   onClick={() => setActivePost(null)}
-                  className="w-full sm:w-auto bg-amber-500 hover:bg-amber-400 text-slate-950 px-5 py-2 rounded-lg font-bold transition-all cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] bg-amber-500 hover:bg-amber-400 text-slate-950 px-6 py-2.5 rounded-xl font-bold transition-all cursor-pointer"
                 >
                   Close Article
                 </button>

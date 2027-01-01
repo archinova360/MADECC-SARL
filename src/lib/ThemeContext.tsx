@@ -2,17 +2,35 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { getAuthToken } from './firebase.ts';
 
 export type Theme = 'light' | 'dark';
+export type TextSize = 'normal' | 'large' | 'xlarge';
+
+const TEXT_SIZE_STORAGE_KEY = 'madecc_text_size';
+
+function readStoredTextSize(): TextSize {
+  if (typeof window === 'undefined') return 'normal';
+  try {
+    const raw = window.localStorage.getItem(TEXT_SIZE_STORAGE_KEY);
+    if (raw === 'large' || raw === 'xlarge' || raw === 'normal') return raw;
+  } catch {
+    // Ignore storage access errors on restricted origins
+  }
+  return 'normal';
+}
 
 interface ThemeContextType {
   theme: Theme;
   toggleTheme: () => void;
   setTheme: (theme: Theme) => void;
+  textSize: TextSize;
+  setTextSize: (size: TextSize) => void;
+  cycleTextSize: () => void;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children, dbUser }: { children: React.ReactNode; dbUser: any }) {
   const [theme, setThemeState] = useState<Theme>('dark');
+  const [textSize, setTextSizeState] = useState<TextSize>(readStoredTextSize);
 
   // Load theme when dbUser loads/changes
   useEffect(() => {
@@ -32,6 +50,21 @@ export function ThemeProvider({ children, dbUser }: { children: React.ReactNode;
     // Smooth transitions for background and text
     root.style.colorScheme = theme;
   }, [theme]);
+
+  // Apply accessible text size preference to root element
+  useEffect(() => {
+    const root = window.document.documentElement;
+    if (textSize === 'normal') {
+      root.removeAttribute('data-text-size');
+    } else {
+      root.setAttribute('data-text-size', textSize);
+    }
+    try {
+      window.localStorage.setItem(TEXT_SIZE_STORAGE_KEY, textSize);
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [textSize]);
 
   const setTheme = async (newTheme: Theme) => {
     setThemeState(newTheme);
@@ -61,8 +94,18 @@ export function ThemeProvider({ children, dbUser }: { children: React.ReactNode;
     setTheme(theme === 'light' ? 'dark' : 'light');
   };
 
+  const setTextSize = (size: TextSize) => {
+    setTextSizeState(size);
+  };
+
+  const cycleTextSize = () => {
+    setTextSizeState((prev) =>
+      prev === 'normal' ? 'large' : prev === 'large' ? 'xlarge' : 'normal'
+    );
+  };
+
   return (
-    <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>
+    <ThemeContext.Provider value={{ theme, toggleTheme, setTheme, textSize, setTextSize, cycleTextSize }}>
       {children}
     </ThemeContext.Provider>
   );

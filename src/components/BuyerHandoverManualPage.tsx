@@ -161,21 +161,21 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
 
   const infrastructureItems = [
     {
-      title: 'Neon PostgreSQL + Drizzle ORM',
-      env: 'DATABASE_URL',
-      detail: 'Swap PostgreSQL connection string and run Drizzle schema push so all tables (users, projects, cms_*, receipts, contracts, audit_logs) initialize cleanly.',
-      icon: Database
-    },
-    {
-      title: 'Cloudinary & Supabase Storage (10 GB Direct TUS)',
-      env: 'CLOUDINARY_* & SUPABASE_*',
-      detail: 'Rotate cloud credentials in server environment so signed chunked uploads and 10 GB resumable TUS transfers route to the buyer media buckets.',
+      title: 'Vercel ESM, Netlify v2 & Express',
+      env: 'api/index.js • netlify/functions/api.ts',
+      detail: 'Production serverless handlers with no-store headers on HTML, manifest, version.json, and /api/* so deployments serve immediately (legacy api/index.cjs removed).',
       icon: Server
     },
     {
-      title: 'SMTP Mail, Firebase Auth & Play Store TWA',
-      env: 'SMTP_* & VITE_FIREBASE_*',
-      detail: 'Configure Gmail App Password or brand SMTP, connect buyer Firebase Auth project, and update Digital Asset Links under 11. Platform > Play Store & cPanel.',
+      title: 'Neon PostgreSQL + Argon2id Auth',
+      env: 'DATABASE_URL • SUPER_ADMIN_TEMP_PASSWORD',
+      detail: 'Swap PostgreSQL connection string; ensureEnterpriseAuthTables.ts auto-heals missing columns safely and supports one-time allowlist-gated Super Admin claiming.',
+      icon: Database
+    },
+    {
+      title: '10 GB Storage, SMTP & Freshness',
+      env: 'CLOUDINARY_* • SUPABASE_* • SMTP_*',
+      detail: 'Rotate media storage and mail credentials, update public/ads.txt, verify /version.json & /api/version match, and keep public pages free of blank ad placeholders.',
       icon: Mail
     }
   ];
@@ -183,9 +183,9 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
   const checklistSteps = [
     'Sign in to #admin > 08. Website CMS > Global Site Branding & Settings and update Company Name, Logo, Brand Colors, RCCM/NIU, and Phones.',
     'Edit src/utils/paymentDomain.ts to switch MTN MoMo, Orange Money, Bank IBAN, Official Domain, and ADMIN_SMTP_USER_EMAIL.',
-    'Update .env secrets for DATABASE_URL (Neon), SMTP_USER/PASS, CLOUDINARY_*, SUPABASE_*, and JWT_SECRET on your host.',
-    'Confirm a test 999 / 2,199 XAF transaction inside 06. Finance > Payment Confirmations and test a 10 GB media upload in 08. Website CMS > Media Library.',
-    'Point your domain DNS (A/CNAME + SSL HTTPS) and configure Play Store TWA / cPanel files in 11. Platform > Play Store & cPanel Hosting.'
+    'Update host secrets for DATABASE_URL (Neon), SUPER_ADMIN_TEMP_PASSWORD, SMTP_*, CLOUDINARY_*, SUPABASE_*, and JWT_SECRET.',
+    'Complete one-time Super Admin claim and verify GET /api/enterprise-auth/status, /version.json, and /api/version match the latest build.',
+    'Update public/ads.txt & publisher ID (zero blank ad placeholders), confirm A / A+ / A++ text sizing, and re-upload WordPress ZIPs if used.'
   ];
 
   return (
@@ -228,9 +228,9 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
         <div className={`rounded-3xl border p-6 sm:p-8 ${cardSurface}`}>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-7 space-y-3">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono font-bold uppercase tracking-wider">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono font-bold uppercase tracking-wider">
                 <span className="px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                  2026 Enterprise Release • 4-Page A4 PDF
+                  Version 4.1 • 4-Page A4 PDF
                 </span>
                 <span className="px-2.5 py-1 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30">
                   {BUYER_HANDOVER_MANUAL_RECEIPT_NO}
@@ -239,10 +239,12 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                   className={`px-2.5 py-1 rounded inline-flex items-center gap-1 border ${
                     isUnlocked
                       ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                      : 'bg-slate-800/80 text-slate-300 border-slate-700'
+                      : isLight
+                        ? 'bg-slate-100 text-slate-800 border-slate-300'
+                        : 'bg-slate-800 text-slate-200 border-slate-700'
                   }`}
                 >
-                  {isUnlocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                  {isUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                   {isUnlocked ? 'Payment Verified — Unlocked' : `${MANUAL_DOWNLOAD_FEE_XAF} XAF Required Before Download`}
                 </span>
               </div>
@@ -251,10 +253,11 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                 Buyer Brand Handover Manual (PDF) —{' '}
                 <span className="text-emerald-400 font-mono tabular-nums">{MANUAL_DOWNLOAD_FEE_XAF} XAF</span>
               </h1>
-              <p className={`text-sm leading-relaxed ${mutedText}`}>
-                Turnkey brand transfer dossier for new platform owners: no-code rebranding across the 11 Admin Dashboard categories,
-                <code className="px-1.5 py-0.5 rounded bg-slate-800/60 text-amber-400 font-mono text-xs mx-1">paymentDomain.ts</code>
-                settlement transfer, Neon PostgreSQL + Drizzle + Cloudinary + Supabase 10 GB cutover, and a personalized Ownership Transfer Certificate.
+              <p className={`text-base leading-relaxed ${mutedText}`}>
+                Updated v4.1 brand transfer dossier: no-code rebranding across all 11 Admin categories,
+                <code className="px-1.5 py-0.5 rounded bg-slate-800/60 text-amber-400 font-mono text-sm mx-1">paymentDomain.ts</code>
+                settlement transfer, Vercel ESM / Netlify v2 / Express deployment freshness, Neon PostgreSQL Argon2id auth,
+                AdSense readiness without placeholder ad boxes, and a personalized Ownership Transfer Certificate.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -262,10 +265,10 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                   type="button"
                   disabled={!isUnlocked}
                   onClick={triggerDownload}
-                  className={`px-6 py-3 rounded-xl font-black text-xs sm:text-sm inline-flex items-center gap-2 transition-all ${
+                  className={`min-h-[48px] px-6 py-3 rounded-xl font-black text-sm inline-flex items-center gap-2 transition-all ${
                     isUnlocked
                       ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 cursor-pointer'
-                      : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed opacity-70'
+                      : 'bg-slate-800 text-slate-300 border border-slate-700 cursor-not-allowed opacity-80'
                   }`}
                   id="buyer-handover-download-btn"
                 >
@@ -280,7 +283,7 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                   <button
                     type="button"
                     onClick={openPaymentGate}
-                    className="px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center gap-2 shadow-lg shadow-emerald-500/20 transition-all cursor-pointer"
+                    className="min-h-[48px] px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm inline-flex items-center gap-2 shadow-lg shadow-emerald-500/20 transition-all cursor-pointer"
                     id="buyer-handover-pay-btn"
                   >
                     <CreditCard className="w-4 h-4" />
@@ -308,7 +311,7 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                   onChange={(e) => setBuyerName(e.target.value)}
                   placeholder="Buyer Full Name (e.g. Jean-Paul Mbah)"
                   aria-label="Buyer Full Name"
-                  className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:outline-none focus:border-emerald-500 ${cardSurface}`}
+                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:border-emerald-500 ${cardSurface}`}
                 />
                 <input
                   type="text"
@@ -316,7 +319,7 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                   onChange={(e) => setBuyerCompany(e.target.value)}
                   placeholder="New Brand / Company Name"
                   aria-label="New Brand or Company Name"
-                  className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:outline-none focus:border-emerald-500 ${cardSurface}`}
+                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:border-emerald-500 ${cardSurface}`}
                 />
                 <input
                   type="text"
@@ -324,7 +327,7 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                   onChange={(e) => setBuyerDomain(e.target.value)}
                   placeholder="Target Domain (e.g. https://acme-build.cm)"
                   aria-label="Target Production Domain"
-                  className={`w-full px-3.5 py-2 rounded-xl border text-xs font-mono focus:outline-none focus:border-emerald-500 ${cardSurface}`}
+                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm font-mono focus:outline-none focus:border-emerald-500 ${cardSurface}`}
                 />
               </div>
             </div>
@@ -404,20 +407,20 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[540px] text-left text-sm">
                 <thead>
-                  <tr className="border-b border-slate-800/60 text-slate-400 font-mono">
-                    <th className="py-2.5 pr-4">Constant / Key</th>
-                    <th className="py-2.5 pr-4">Current Value</th>
-                    <th className="py-2.5">Buyer Transfer Action</th>
+                  <tr className={`border-b font-mono text-xs ${isLight ? 'border-slate-300 text-slate-700' : 'border-slate-700 text-slate-300'}`}>
+                    <th className="py-3 pr-4">Constant / Key</th>
+                    <th className="py-3 pr-4">Current Value</th>
+                    <th className="py-3">Buyer Transfer Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/40">
                   {paymentConstants.map((row) => (
                     <tr key={row.key}>
-                      <td className="py-3 pr-4 font-mono font-bold text-amber-500">{row.key}</td>
-                      <td className="py-3 pr-4 font-mono">{row.current}</td>
-                      <td className={`py-3 ${mutedText}`}>{row.action}</td>
+                      <td className="py-3.5 pr-4 font-mono font-bold text-amber-500">{row.key}</td>
+                      <td className="py-3.5 pr-4 font-mono">{row.current}</td>
+                      <td className={`py-3.5 ${mutedText}`}>{row.action}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -444,14 +447,14 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                 const IconComp = infra.icon;
                 return (
                   <div key={infra.title} className={`p-5 rounded-2xl border space-y-2.5 ${subSurface}`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <IconComp className="w-5 h-5 text-sky-400" />
-                      <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <IconComp className="w-5 h-5 text-sky-400 shrink-0" />
+                      <span className="font-mono text-xs px-2 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20 break-all">
                         {infra.env}
                       </span>
                     </div>
-                    <h3 className="text-sm font-extrabold">{infra.title}</h3>
-                    <p className={`text-xs leading-relaxed ${mutedText}`}>{infra.detail}</p>
+                    <h3 className="text-base font-extrabold">{infra.title}</h3>
+                    <p className={`text-sm leading-relaxed ${mutedText}`}>{infra.detail}</p>
                   </div>
                 );
               })}
@@ -495,7 +498,7 @@ export const BuyerHandoverManualPage: React.FC<BuyerHandoverManualPageProps> = (
                     >
                       {isChecked && <Check className="w-3.5 h-3.5" />}
                     </div>
-                    <div className="text-xs leading-relaxed">
+                    <div className="text-sm leading-relaxed">
                       <span className="font-mono font-bold text-emerald-400 mr-2 tabular-nums">Step 0{idx + 1}:</span>
                       <span>{step}</span>
                     </div>

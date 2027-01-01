@@ -290,9 +290,9 @@ export default function Contact() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-400">
-                    To safeguard our portal against automated spam, please solve the equation:<br />
-                    <span className="text-white font-mono font-bold bg-slate-900 px-2.5 py-1 rounded inline-block my-1.5">15x + 5x - 10 = 90</span><br />
-                    Find the value of x.
+                    Quick check to prevent spam:<br />
+                    <span className="text-white font-mono font-bold bg-slate-900 px-2.5 py-1 rounded inline-block my-1.5">What is 2 + 3?</span><br />
+                    Enter the answer below.
                   </p>
                   <div>
                     <input

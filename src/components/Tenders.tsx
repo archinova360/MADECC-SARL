@@ -265,7 +265,7 @@ export const Tenders: React.FC<Props> = ({ onNavigateToTab }) => {
 
     if (eoiCaptcha.trim() !== '5') {
       setEoiCaptchaError(true);
-      setEoiError('Incorrect anti-bot verification answer. Please solve 15x + 5x - 10 = 90 (x = 5).');
+      setEoiError('Incorrect verification answer. Please answer: What is 2 + 3?');
       return;
     }
 
@@ -813,8 +813,8 @@ export const Tenders: React.FC<Props> = ({ onNavigateToTab }) => {
                     <span className="font-bold text-slate-300 font-mono uppercase text-[10px]">
                       Anti-Bot Human Verification *
                     </span>
-                    <span className="font-mono text-amber-400 text-[10px] bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                      15x + 5x - 10 = 90
+                    <span className="font-mono text-amber-400 text-xs bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                      What is 2 + 3?
                     </span>
                   </div>
                   <input

@@ -401,10 +401,10 @@ export const ProjectBudgetCalculator: React.FC<ProjectBudgetCalculatorProps> = (
       return;
     }
 
-    // Anti-Bot verification: 15x + 5x - 10 = 90 -> 20x = 100 -> x = 5
+    // Simple human verification: What is 2 + 3? -> 5
     if (leadCaptcha.trim() !== '5') {
       setLeadCaptchaError(true);
-      notify('Verification error: please solve the anti-bot math question (x = 5).', 'error');
+      notify('Verification error: please answer What is 2 + 3?.', 'error');
       return;
     }
 
@@ -1446,8 +1446,8 @@ I would like to discuss this project and request a formal BOQ.`;
                         <span className="font-bold text-slate-700 uppercase text-[11px]">
                           Anti-Bot Verification
                         </span>
-                        <span className="font-mono text-amber-700 font-bold text-[11px] bg-amber-100 px-2 py-0.5 rounded">
-                          Solve: 15x + 5x - 10 = 90
+                        <span className="font-mono text-amber-800 font-bold text-xs bg-amber-100 px-2 py-0.5 rounded">
+                          What is 2 + 3?
                         </span>
                       </div>
                       <input

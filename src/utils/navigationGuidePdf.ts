@@ -33,11 +33,16 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
   const deepBlue: [number, number, number] = [30, 58, 138];
   const amberGold: [number, number, number] = [217, 119, 6];
   const lightBg: [number, number, number] = [248, 250, 252];
-  const borderGray: [number, number, number] = [226, 232, 240];
-  const emeraldGreen: [number, number, number] = [16, 185, 129];
+  const borderGray: [number, number, number] = [203, 213, 225];
+  const emeraldGreen: [number, number, number] = [5, 150, 105];
 
   const mtnNumbers = (OFFICIAL_PAYMENT_CONFIG?.mtnMomoNumbers || ['671063511', '683316486']).join(' / ');
   const omNumbers = (OFFICIAL_PAYMENT_CONFIG?.orangeMoneyNumbers || ['689115595', '640194505']).join(' / ');
+  const issuedDate = new Date().toLocaleDateString('en-GB', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
+  });
 
   const drawHeaderFooter = (pageDoc: jsPDF, pageNum: number) => {
     pageDoc.setFillColor(...deepBlue);
@@ -48,26 +53,26 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
 
     pageDoc.setDrawColor(...borderGray);
     pageDoc.setLineWidth(0.4);
-    pageDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
+    pageDoc.line(margin, pageHeight - 13, pageWidth - margin, pageHeight - 13);
 
     pageDoc.setFont('helvetica', 'normal');
-    pageDoc.setFontSize(8);
-    pageDoc.setTextColor(100, 116, 139);
+    pageDoc.setFontSize(8.2);
+    pageDoc.setTextColor(71, 85, 105);
     pageDoc.text(
-      `MADECC GROUP S.A.R.L - Navigation Manual (A4 PDF) | ${MANUAL_DOWNLOAD_FEE_XAF} XAF Edition`,
+      `MADECC GROUP — Navigation Manual (A4 PDF) v4.1 | ${MANUAL_DOWNLOAD_FEE_XAF} XAF Edition`,
       margin,
-      pageHeight - 7
+      pageHeight - 7.5
     );
     pageDoc.text(
       `Support: ${ADMIN_SMTP_USER_EMAIL} | Page ${pageNum} of ${totalPages}`,
       pageWidth - margin,
-      pageHeight - 7,
+      pageHeight - 7.5,
       { align: 'right' }
     );
   };
 
   // =========================================================================
-  // PAGE 1: COVER OVERVIEW & COMPLETE PUBLIC WEBSITE DIRECTORY (18 PORTALS)
+  // PAGE 1: COVER OVERVIEW, ACCESSIBILITY & PUBLIC DIRECTORY
   // =========================================================================
   drawHeaderFooter(doc, 1);
 
@@ -75,33 +80,29 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
   doc.roundedRect(margin, 12, contentWidth, 38, 3, 3, 'F');
 
   doc.setFillColor(...amberGold);
-  doc.rect(margin + 2, 14, 2, 34, 'F');
+  doc.rect(margin + 2, 14, 2.2, 34, 'F');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16.5);
+  doc.setFontSize(16);
   doc.setTextColor(255, 255, 255);
-  doc.text('MADECC GROUP S.A.R.L - NAVIGATION MANUAL (A4 PDF)', margin + 8, 22);
+  doc.text('MADECC GROUP — NAVIGATION MANUAL (A4 PDF)', margin + 8, 22);
 
-  doc.setFontSize(10.5);
-  doc.setTextColor(245, 158, 11);
-  doc.text('COMPLETE PLATFORM DIRECTORY, 11-CATEGORY ADMIN ARCHITECTURE & WORKFLOWS', margin + 8, 29);
+  doc.setFontSize(9.8);
+  doc.setTextColor(251, 191, 36);
+  doc.text('VERSION 4.1 | SIMPLIFIED PUBLIC NAVIGATION, ACCESSIBILITY & ADMIN GUIDE', margin + 8, 29);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
-  doc.setTextColor(203, 213, 225);
+  doc.setFontSize(8.5);
+  doc.setTextColor(226, 232, 240);
   doc.text(
-    `Domain: ${TARGET_OFFICIAL_DOMAIN} | Manuals: ${MANUAL_DOWNLOAD_FEE_XAF} XAF | Certified Receipts: ${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF`,
+    `Domain: ${TARGET_OFFICIAL_DOMAIN} | Manual Fee: ${MANUAL_DOWNLOAD_FEE_XAF} XAF | Certified Receipts: ${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF`,
     margin + 8,
     36
   );
   doc.text(
-    `Version 4.0 | ISO 9001 & OHADA Reference | Issued: ${new Date().toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    })}${options.generatedBy ? ` | Prepared by: ${options.generatedBy}` : ''}`,
+    `Ref: ${NAVIGATION_MANUAL_RECEIPT_NO} | Issued: ${issuedDate}${options.generatedBy ? ` | Prepared by: ${options.generatedBy}` : ''}`,
     margin + 8,
-    42
+    42.5
   );
 
   let y = 55;
@@ -109,25 +110,25 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(...darkNavy);
-  doc.text('1. Platform Overview & Dual-Tier Document Access', margin, y);
+  doc.text('1. Reader-Friendly Design, AdSense Readiness & Accessibility (New in v4.1)', margin, y);
   y += 4.5;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(51, 65, 85);
+  doc.setFontSize(8.6);
+  doc.setTextColor(30, 41, 59);
   const introText =
-    `Welcome to the official MADECC GROUP S.A.R.L digital ecosystem (${TARGET_OFFICIAL_DOMAIN}). This v4.0 A4 Navigation ` +
-    'Manual documents all 18 public visitor portals, the reorganized 11-category Enterprise Administrative Dashboard, ' +
-    'our direct 10 GB chunked media upload pipeline (Cloudinary + Supabase TUS), and our dual-tier Mobile Money / Orange Money ' +
-    `verification flow (${MANUAL_DOWNLOAD_FEE_XAF} XAF for Platform Manuals; ${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF for Certified Receipts, BOQs & Contracts — paid verification mandatory before download).`;
+    `Welcome to the official MADECC GROUP website (${TARGET_OFFICIAL_DOMAIN}). Version 4.1 simplifies navigation for all devices ` +
+    'and older visitors: base typography starts at 16px with a built-in Text Size switcher (A = 16px, A+ = 18px, A++ = 20px) in both ' +
+    'the top header and mobile drawer, tap targets meet 44–50px height, and duplicate mobile links have been removed. All public pages ' +
+    'are completely free of blank advertisement placeholder boxes while preserving publisher verification (/ads.txt, meta tag, and policy links).';
   const splitIntro = doc.splitTextToSize(introText, contentWidth);
   doc.text(splitIntro, margin, y);
-  y += splitIntro.length * 4.2 + 3;
+  y += splitIntro.length * 4.3 + 3.5;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(...darkNavy);
-  doc.text('2. Public Website Directory (18 Interactive Portals)', margin, y);
+  doc.text('2. Public Website Directory & Policy Routes', margin, y);
   y += 3;
 
   autoTable(doc, {
@@ -141,57 +142,58 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
       fontSize: 8.2
     },
     bodyStyles: {
-      fontSize: 7.4,
-      cellPadding: 1.8,
-      textColor: [30, 41, 59]
+      fontSize: 7.7,
+      cellPadding: 1.9,
+      textColor: [15, 23, 42]
     },
     columnStyles: {
-      0: { cellWidth: 36, fontStyle: 'bold' },
+      0: { cellWidth: 39, fontStyle: 'bold' },
       1: { cellWidth: 38 },
       2: { cellWidth: 'auto' },
-      3: { cellWidth: 25 }
+      3: { cellWidth: 23 }
     },
-    head: [['Portal Name', 'Route / Tab Key', 'Primary Functions for Visitors & Clients', 'Access']],
+    head: [['Portal / Page', 'Route / Tab Key', 'What Visitors Can Do', 'Access']],
     body: [
-      ['Home & Quick Estimator', '#home', 'Corporate overview, 10 business divisions showcase, and instant m² cost preview', 'Public'],
-      ['Engineering Services', '#services', '10 civil engineering, infrastructure, pharma, agro-industry & real estate divisions', 'Public'],
-      ['Website Development', '#website-development', 'Corporate sites, client portals, MTN/Orange MoMo stores & technical SEO services', 'Public'],
-      ['Projects Portfolio', '#projects', 'Filter active/completed Cameroon projects with 2D blueprints, budgets & specs', 'Public'],
-      ['Budget Calculator', '#budget-calculator', '5-Step Quick Wizard & Full Engineering cost breakdown across 10 regions', 'Public'],
-      ['Cost Guide 2026', '#construction-cost-guide', 'Live regional unit prices for cement, rebar, sand, gravel & skilled labour', 'Public'],
-      ['Request a Quote', '#request-a-quote', 'Submit architectural plans & scope for a custom fixed-price BOQ proposal', 'Public'],
-      ['Schedule Consultation', '#schedule-consultation', 'Book in-office (Yaoundé HQ) or remote meetings with Senior Civil Engineers', 'Public'],
-      ['KRR Bookstore & Store', '#store', 'Order technical textbooks, Eurocode manuals & guides via MoMo/OM in XAF', 'Public'],
-      ['Order Tracking', '#order-tracking', 'Track bookstore transactions, payment review & unlock digital PDF downloads', 'Public'],
-      ['Tenders & Bidding', '#tenders', 'Browse active procurement tenders, download RFPs & upload contractor bids', 'Public'],
-      ['Client Portal', '#client-portal', 'Authenticated client login to monitor milestones, progress media & invoices', 'Client Login'],
-      ['Verify Document', '#verify', 'Scan QR codes or validate receipt (RCP-...) and contract (CNT-...) tokens', 'Public'],
-      ['Developer APIs', '#developers', 'REST API catalog, subscription keys, webhooks & live endpoint sandbox', 'Public / API'],
-      ['Cloud SaaS Platform', '#saas-cloud', 'Multi-tenant construction ERP workspaces for partner engineering firms', 'Public / SaaS'],
-      ['Walkthrough & Site Map', '#walkthrough-guide / #sitemap', 'Interactive 6-phase visitor tour, FAQ hub, and full XML/HTML sitemap index', 'Public'],
-      ['Navigation Manual Page', '#navigation-manual', 'Interactive A4 navigation guide chapter browser & 999 XAF PDF unlock', '999 XAF Paid'],
-      ['Buyer Handover Manual', '#buyer-handover-manual', 'Interactive white-label brand transfer & 999 XAF Ownership Certificate PDF', '999 XAF Paid']
+      ['Home & Overview', '#home', 'Company overview, services summary, and quick navigation links', 'Public'],
+      ['Engineering Services', '#services', 'Construction, structural design, civil works & related services', 'Public'],
+      ['Projects Portfolio', '#projects', 'Browse completed and active project details and specifications', 'Public'],
+      ['Budget Calculator', '#budget-calculator', 'Quick estimate wizard and detailed cost breakdowns by region', 'Public'],
+      ['Cost Guide 2026', '#construction-cost-guide', 'Reference prices for cement, rebar, aggregates & skilled labour', 'Public'],
+      ['Request a Quote', '#request-a-quote', 'Submit project details and plans for a tailored estimate', 'Public'],
+      ['Schedule Consultation', '#schedule-consultation', 'Book an office (Yaoundé HQ) or online engineering consultation', 'Public'],
+      ['KRR Bookstore & Store', '#store', 'Browse and order textbooks, BOQ guides & digital manuals in XAF', 'Public'],
+      ['Order Tracking', '#order-tracking', 'Check Mobile Money order status and access unlocked downloads', 'Public'],
+      ['Tenders & Bidding', '#tenders', 'View open procurement notices and submit contractor proposals', 'Public'],
+      ['Website Development', '#website-development', 'Corporate sites, client portals, MoMo stores & technical SEO', 'Public'],
+      ['Client Portal', '#client-portal', 'Client login to track project progress, photos, milestones & invoices', 'Client Login'],
+      ['Verify Document', '#verify', 'Validate receipt numbers (RCP-...) and contract tokens (CNT-...)', 'Public'],
+      ['Engineering Insights', '#blog', 'Practical construction & regulatory articles (no blank ad boxes)', 'Public'],
+      ['Developer APIs & SaaS', '#developers / #saas-cloud', 'REST API documentation, keys & multi-tenant workspace portal', 'Public / Key'],
+      ['Walkthrough & Site Map', '#walkthrough-guide / #sitemap', 'Step-by-step tour, FAQ help hub, and full page index', 'Public'],
+      ['Policies & Privacy', '#privacy / #terms / #cookies', 'Privacy Policy, Terms, Cookie Policy, Disclaimer & Data Deletion', 'Public'],
+      ['Navigation Manual', '#navigation-manual', 'This interactive A4 manual and downloadable PDF edition', `${MANUAL_DOWNLOAD_FEE_XAF} XAF`],
+      ['Buyer Handover Manual', '#buyer-handover-manual', 'Brand transfer, hosting cutover & certificate PDF edition', `${MANUAL_DOWNLOAD_FEE_XAF} XAF`]
     ]
   });
 
   // =========================================================================
-  // PAGE 2: REARRANGED ADMINISTRATIVE DASHBOARD ARCHITECTURE (11 CATEGORIES)
+  // PAGE 2: ADMINISTRATIVE DASHBOARD (11 CATEGORIES) & SUPER ADMIN ACCESS
   // =========================================================================
   doc.addPage();
   drawHeaderFooter(doc, 2);
 
   y = 14;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12.5);
+  doc.setFontSize(12.2);
   doc.setTextColor(...darkNavy);
-  doc.text('3. Administrative Dashboard Navigation Architecture (11 Functional Categories)', margin, y);
+  doc.text('3. Administrative Dashboard Architecture (11 Functional Categories)', margin, y);
   y += 4.5;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
-  doc.setTextColor(71, 85, 105);
+  doc.setFontSize(8.4);
+  doc.setTextColor(51, 65, 85);
   doc.text(
-    'Every Admin module is organized into 11 non-overlapping functional groups with live sidebar search, Expand/Collapse All, and Cmd/Ctrl+K quick jump.',
+    'Every Admin module is grouped into 11 non-overlapping categories with sidebar search filtering and keyboard quick jump (Cmd/Ctrl+K).',
     margin,
     y
   );
@@ -205,80 +207,58 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
       fillColor: darkNavy,
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8
+      fontSize: 8.2
     },
     bodyStyles: {
-      fontSize: 7.4,
-      cellPadding: 1.9,
+      fontSize: 7.6,
+      cellPadding: 2,
       textColor: [15, 23, 42]
     },
     columnStyles: {
-      0: { cellWidth: 48, fontStyle: 'bold' },
+      0: { cellWidth: 49, fontStyle: 'bold' },
       1: { cellWidth: 'auto' },
-      2: { cellWidth: 34 }
+      2: { cellWidth: 33 }
     },
-    head: [['Navigation Category', 'Included Modules & Tabs', 'Primary Responsibility']],
+    head: [['Category', 'Included Modules & Tools', 'Main Focus']],
     body: [
-      [
-        '01. Overview & Intelligence',
-        'Command Center Overview, Executive Analytics & KPIs, AI Construction Intelligence',
-        'Executive KPIs & AI'
-      ],
-      [
-        '02. Corporate & Governance',
-        'Business Profile & Legal Registration, Business Divisions (10), Real Estate Hub, Pharma Compliance, Investors (Ghana/CM), Governance & Audit Trail',
-        'Corporate Legal & Divisions'
-      ],
-      [
-        '03. Construction ERP & Operations',
-        'Manage Projects Portfolio, Client Directory, Client Portal Access, Site Progress Tracking, Progress Photos & Videos, Milestones, Materials Inventory, Equipment Fleet, Subcontractors, Workforce & Roster, ERP Reports',
-        'Field & Client Delivery'
-      ],
-      [
-        '04. Engineering & Quantity Surveying',
-        'Enterprise QS & BOQ Studio, Quantity Take-Off (CAD Studio), Structural Loads & Weights, Labour & Crew Calculator, ERP Cost Estimator, ERP BOQ Manager',
-        'Technical Computation'
-      ],
-      [
-        '05. Commerce, CRM & Engagement',
-        'KRR Bookstore Orders & Verification, Quote Requests & Leads, Consultations Queue, Client Inquiries, Tenders CMS, Suppliers CMS',
-        'Commercial Pipeline'
-      ],
-      [
-        '06. Finance, Billing & Payments',
-        'Payment Confirmations (999 / 2,199 XAF Queue), Client Project Invoices, Official Receipt Generator, Receipt & Contract Ledger, ERP Financial Statements',
-        'Revenue & Payment OK'
-      ],
-      [
-        '07. Documents, Legal & Manuals',
-        'Pro Document Studio, Commercial Proposal Manager, OHADA Contract Generator, Company Policy Documents, Manuals & Handover Guides (A4 PDF), CV Builder, Application Letters',
-        'Legal & Manuals Hub'
-      ],
-      [
-        '08. Website CMS & Publishing',
-        'Website Overview, Page Builder & Hero Studio, Section Editor, Publishing & Staging Queue, Human Content Review, Revision History, Media Library (10 GB), Video Library, Hero Sliders, Gallery, Services CMS, Sustainability CMS, FAQ CMS, Blogs, Reviews, Legal Pages, Technical SEO, Sitemap, Announcements, Live Website Optimizer, Global Branding Settings',
-        'Full No-Code CMS'
-      ],
-      [
-        '09. Marketing & Social Media',
-        'SEO & Social Media Publisher (Role-isolated for social_media_reviewer testers)',
-        'OAuth Social Growth'
-      ],
-      [
-        '10. People, HR & Education',
-        'Staff Access & Role Permissions, Leadership & Team Directory, MINESEC Lesson Prep Studio, Syllabus Manager, Extended Lesson Architect',
-        'HR & Pedagogical'
-      ],
-      [
-        '11. Platform, Security & Infrastructure',
-        'SaaS Control Plane & Tenants, API Platform & MoMo Verification, Developer API Portal CMS, Maintenance Mode & Brand Handover, Play Store (TWA) & cPanel Hosting, Maintenance Scheduler, Security & Threat Monitoring, Database Audit Logs, Publishing Logs, DB & API Docs',
-        'Cloud, Infra & Security'
-      ]
+      ['01. Overview & Intelligence', 'Command Center Overview, Analytics & KPIs, Construction Intelligence', 'Daily Overview'],
+      ['02. Corporate & Governance', 'Business Profile & Legal Info, Divisions, Real Estate Hub, Compliance, Audit Trail', 'Governance'],
+      ['03. Construction ERP & Ops', 'Projects, Client Directory, Client Portal Access, Site Progress, Media, Milestones, Materials, Fleet, Subcontractors, Workforce', 'Site Delivery'],
+      ['04. Engineering & QS', 'QS & BOQ Studio, Quantity Take-Off (CAD), Structural Loads, Labour Calculator, ERP Estimator, BOQ Manager', 'Technical Estimates'],
+      ['05. Commerce, CRM & Leads', 'KRR Bookstore Orders, Quote Requests, Consultations, Client Inquiries, Tenders CMS, Suppliers CMS', 'Sales & Leads'],
+      ['06. Finance & Payments', 'Payment Confirmations (999 / 2,199 XAF Queue), Invoices, Receipt Generator, Receipt & Contract Ledger', 'Billing & OK Queue'],
+      ['07. Documents & Manuals', 'Document Studio, Proposals, OHADA Contracts, Policies, Manuals Hub (999 XAF PDFs), CV & Letters', 'Official Documents'],
+      ['08. Website CMS & SEO', 'Page Builder, Section Editor, Staging/Review, Revisions, Media & Video Libraries, Services/FAQ/Blog CMS, Legal Pages, SEO, Site Branding', 'No-Code CMS'],
+      ['09. Marketing & Social', 'SEO & Social Media Publisher (role-isolated for social_media_reviewer accounts)', 'Social Publishing'],
+      ['10. People, HR & Education', 'Staff Access & Roles, Team Directory, MINESEC Lesson Prep, Syllabus Manager', 'Team & Training'],
+      ['11. Platform & Security', 'SaaS Control Plane, API Platform, Developer Portal CMS, Maintenance & Handover, TWA/cPanel, Security & Audit Logs', 'Cloud & Security']
     ]
   });
 
+  y = (doc as any).lastAutoTable.finalY + 7;
+
+  doc.setFillColor(...lightBg);
+  doc.setDrawColor(...deepBlue);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(margin, y, contentWidth, 31, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(...deepBlue);
+  doc.text('4. Secure Super Admin Claim & Neon PostgreSQL Authentication', margin + 4, y + 6.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(30, 41, 59);
+  const authText =
+    'Administrative accounts are stored directly in Neon Serverless PostgreSQL (tables: users, user_credentials, user_roles, platform_ownership) ' +
+    'with Argon2id password hashing. First-time ownership uses the one-time allowlist-gated Claim Super Admin Portal via either the server-side ' +
+    'SUPER_ADMIN_TEMP_PASSWORD or an email verification code (OTP). Automatic schema self-healing runs safely on boot and during claim retries ' +
+    'to keep legacy and current PostgreSQL schemas aligned without losing existing data.';
+  doc.text(doc.splitTextToSize(authText, contentWidth - 8), margin + 4, y + 12.5);
+
   // =========================================================================
-  // PAGE 3: TECHNICAL STUDIOS, 10 GB MEDIA UPLOAD & PAYMENT UNLOCK FLOW
+  // PAGE 3: PAYMENT UNLOCK FLOW, FRESHNESS CHECKS & MEDIA PIPELINE
   // =========================================================================
   doc.addPage();
   drawHeaderFooter(doc, 3);
@@ -287,8 +267,52 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(...darkNavy);
-  doc.text('4. Specialized Computing Studios & 10 GB Direct Media Architecture', margin, y);
+  doc.text('5. Payment & PDF Download Unlock Workflow (999 XAF & 2,199 XAF)', margin, y);
   y += 4.5;
+
+  const paymentSteps = [
+    {
+      title: `Step 1 — Choose Manual (${MANUAL_DOWNLOAD_FEE_XAF} XAF) or Certified Document (${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF)`,
+      body: `Platform Manuals (${NAVIGATION_MANUAL_RECEIPT_NO} and ${BUYER_HANDOVER_MANUAL_RECEIPT_NO}) require ${MANUAL_DOWNLOAD_FEE_XAF} XAF. Certified Receipts, BOQs, Cost Guides, and Contracts require ${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF before download unlocks.`
+    },
+    {
+      title: 'Step 2 — Transfer via MTN Mobile Money or Orange Money',
+      body: `Send the exact amount to MTN MoMo (${mtnNumbers}) or Orange Money (${omNumbers}), then submit your sender number and transaction reference inside the payment modal.`
+    },
+    {
+      title: 'Step 3 — Administrator Verification & SMTP Dispatch',
+      body: `Your request enters PENDING_ADMIN_CONFIRMATION. The administrator checks funds inside Admin > 06. Finance & Payments > Payment Confirmations and clicks Confirm & Press OK, triggering email confirmation via ${ADMIN_SMTP_USER_EMAIL}.`
+    },
+    {
+      title: 'Step 4 — Instant Download Unlock & Public Verification',
+      body: 'Once Neon PostgreSQL confirms ADMIN_CONFIRMED with a positive payment amount, the PDF download button unlocks immediately. Receipts can be verified anytime on #verify.'
+    }
+  ];
+
+  paymentSteps.forEach((step) => {
+    doc.setFillColor(...lightBg);
+    doc.setDrawColor(...borderGray);
+    doc.roundedRect(margin, y, contentWidth, 20, 1.5, 1.5, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(...deepBlue);
+    doc.text(step.title, margin + 3.5, y + 5.5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.9);
+    doc.setTextColor(30, 41, 59);
+    doc.text(doc.splitTextToSize(step.body, contentWidth - 7), margin + 3.5, y + 10.5);
+
+    y += 22.5;
+  });
+
+  y += 4;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(...darkNavy);
+  doc.text('6. Live Build Freshness, PWA Updates & Direct Media Uploads', margin, y);
+  y += 4;
 
   autoTable(doc, {
     startY: y,
@@ -298,124 +322,66 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
       fillColor: deepBlue,
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8
+      fontSize: 8.2
     },
     bodyStyles: {
-      fontSize: 7.4,
-      cellPadding: 1.9,
-      textColor: [30, 41, 59]
+      fontSize: 7.7,
+      cellPadding: 2,
+      textColor: [15, 23, 42]
     },
     columnStyles: {
-      0: { cellWidth: 44, fontStyle: 'bold' },
-      1: { cellWidth: 'auto' },
-      2: { cellWidth: 42 }
+      0: { cellWidth: 48, fontStyle: 'bold' },
+      1: { cellWidth: 'auto' }
     },
-    head: [['Engineering / Platform Studio', 'Core Capabilities', 'Export / Storage Target']],
+    head: [['Platform Capability', 'How It Works in Production']],
     body: [
-      ['Enterprise QS & BOQ Studio', 'Nested WBS, multi-currency (XAF/USD/EUR), TVA calculations & unit libraries', 'A4 PDF, XLSX, CSV, JSON'],
-      ['Structural & Labour Calculators', 'Eurocode 2 beam/slab/column sizing plus CEMAC workforce & daily crew costing', 'Calc Sheet PDF & Excel'],
-      ['CAD Quantity Take-Off & AI Vision', '2D blueprint scale calibration (1:50/1:100) + AI drawing quantity extraction', 'SVG, PNG, PDF & BOQ Sync'],
-      ['OHADA Contracts, Proposals & Receipts', 'Signed OHADA agreements, tender proposals & QR-verified fiscal receipts', 'DOCX & QR-Signed A4 PDF'],
-      ['Pro Document & MINESEC Studios', 'Rich collaborative document editor + Cameroon curriculum & lesson architect', 'DOCX, PDF & Curriculum Packs'],
-      ['10 GB Direct Media Pipeline', 'Chunked Cloudinary signed upload + Supabase Storage TUS resumable upload (bypasses proxy HTTP 413 limits up to 10 GB)', 'Cloudinary CDN & Supabase']
+      ['Always-Fresh Deployments', 'Every build writes dist/version.json and exposes GET /api/version. HTML pages, manifest, and API routes return no-store/no-cache headers across Vercel, Netlify, and Express.'],
+      ['PWA Auto-Update', 'Service worker uses NetworkOnly for /api/* and /version.json, NetworkFirst for HTML navigations, clears stale caches on activate, and reloads automatically when a new build ID is published.'],
+      ['WordPress Theme & Plugin', 'WordPress packages append filemtime() asset versions and send no-cache REST headers so connected WordPress pages stay in sync with the latest release.'],
+      ['Large File Uploads (Up to 10 GB)', 'Signed direct Cloudinary chunked uploads and Supabase Storage TUS resumable transfers bypass serverless request size limits.'],
+      ['Accessible Text Sizing', 'Visitors can switch between Normal (16px), Large (18px), and Larger (20px) text using A / A+ / A++ in the header or mobile menu; preference saves locally in the browser.'],
+      ['Clean Public Reading Layout', 'All public pages contain zero blank advertisement placeholder boxes. Only legitimate publisher verification metadata, /ads.txt, and privacy disclosures remain active.']
     ]
   });
 
-  y = (doc as any).lastAutoTable.finalY + 7;
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.setTextColor(...darkNavy);
-  doc.text('5. Client Payment & Download Unlock Workflow (999 XAF & 2,199 XAF)', margin, y);
-  y += 4.5;
-
-  const paymentSteps = [
-    {
-      title: `Step 1 — Select Manual (${MANUAL_DOWNLOAD_FEE_XAF} XAF) or Certified Receipt / BOQ (${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF)`,
-      body: `Every user pays ${MANUAL_DOWNLOAD_FEE_XAF} XAF for the Navigation Manual (${NAVIGATION_MANUAL_RECEIPT_NO}) or Buyer Handover Manual (${BUYER_HANDOVER_MANUAL_RECEIPT_NO}), or ${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF for Certified Receipts, BOQs, Cost Guides, and Contracts before download unlocks.`
-    },
-    {
-      title: 'Step 2 — Transfer via MTN Mobile Money or Orange Money',
-      body: `Transfer the fee via MTN MoMo (${mtnNumbers}) or Orange Money (${omNumbers}), then enter your sender phone number and transaction reference inside the Payment Gate Modal.`
-    },
-    {
-      title: 'Step 3 — Admin Verification ("Confirm & Press OK" in 06. Finance > Payment Confirmations)',
-      body: `Status enters PENDING_ADMIN_CONFIRMATION. The Administrator verifies funds in Admin > 06. Finance, Billing & Payments > Payment Confirmations and clicks "Confirm & Press OK", dispatching an automated SMTP confirmation to ${ADMIN_SMTP_USER_EMAIL}.`
-    },
-    {
-      title: 'Step 4 — Instant PDF, Word (DOCX) & Excel (XLSX) Unlock',
-      body: 'Once confirmed, download buttons unlock immediately and receipts can be cryptographically verified anytime on #verify.'
-    }
-  ];
-
-  paymentSteps.forEach((step) => {
-    doc.setFillColor(...lightBg);
-    doc.setDrawColor(...borderGray);
-    doc.roundedRect(margin, y, contentWidth, 18.5, 1.5, 1.5, 'FD');
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.1);
-    doc.setTextColor(...deepBlue);
-    doc.text(step.title, margin + 3, y + 4.5);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(51, 65, 85);
-    doc.text(doc.splitTextToSize(step.body, contentWidth - 6), margin + 3, y + 8.8);
-
-    y += 20.5;
-  });
-
   // =========================================================================
-  // PAGE 4: META APP REVIEW PROTOCOL & SECURITY / OFFICIAL CONTACT MATRIX
+  // PAGE 4: MOBILE & DESKTOP CHECKLIST, SECURITY & OFFICIAL CONTACTS
   // =========================================================================
   doc.addPage();
   drawHeaderFooter(doc, 4);
 
   y = 14;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12.5);
+  doc.setFontSize(12);
   doc.setTextColor(...deepBlue);
-  doc.text('6. Meta App Review Testing Protocol & Role Isolation', margin, y);
-  y += 4.5;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
-  doc.setTextColor(71, 85, 105);
-  doc.text(
-    'Reviewer logins using the "social_media_reviewer" role are strictly isolated to 09. Marketing & Social Media > SEO & Social Media Publisher.',
-    margin,
-    y
-  );
-  y += 3.5;
+  doc.text('7. Quick Navigation Guide for Mobile, Tablet & Desktop Visitors', margin, y);
+  y += 4;
 
   autoTable(doc, {
     startY: y,
     margin: { left: margin, right: margin },
     theme: 'grid',
     headStyles: {
-      fillColor: [37, 99, 235],
+      fillColor: darkNavy,
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8
+      fontSize: 8.2
     },
     bodyStyles: {
-      fontSize: 7.4,
+      fontSize: 7.8,
       cellPadding: 2,
-      textColor: [30, 41, 59]
+      textColor: [15, 23, 42]
     },
     columnStyles: {
-      0: { cellWidth: 34, fontStyle: 'bold' },
-      1: { cellWidth: 44 },
-      2: { cellWidth: 'auto' }
+      0: { cellWidth: 42, fontStyle: 'bold' },
+      1: { cellWidth: 'auto' }
     },
-    head: [['Review Phase', 'Scope / Permission Under Test', 'Verification Steps & Expected Result']],
+    head: [['Device / Screen Size', 'Where to Find Menus, Manuals, Text Size & Policies']],
     body: [
-      ['1. Isolated Login', 'social_media_reviewer JWT', 'Sign in via Login > Email Login. Dashboard hides all Finance/CMS/ERP tabs and opens Social Media Studio directly.'],
-      ['2. Facebook Pages API', 'pages_show_list, pages_read_engagement, pages_manage_posts', 'Inspect connected "Madecc Group" Page (ID: 1055380190992758) and trigger a test Page post dispatch.'],
-      ['3. Instagram Graph API', 'instagram_basic, instagram_content_publish', 'Verify "@madeccgroupofficials" Business Account container creation and publishing workflow.'],
-      ['4. WhatsApp Business', 'whatsapp_business_messaging, management', 'Validate WhatsApp Cloud alerts (+237 671 063 511) and webhook status tracking.'],
-      ['5. Audit Compliance', 'PostgreSQL audit_logs', 'Confirm publish events, tokens, and session checks record timestamps and status codes in Neon PostgreSQL.']
+      ['Phones (320px–639px)', 'Tap the top-right A+ button to enlarge text, Moon/Sun for Dark or Light mode, or the Menu button (48px target) for Main Menu, Tools, PDF Manuals, Policies & Language (EN/FR).'],
+      ['Tablets (640px–1279px)', 'Uses the spacious slide-out navigation drawer so top bar labels never wrap or crowd. Every button and policy link provides at least 44px touch height.'],
+      ['Desktops (1280px+)', 'Direct top links for core pages plus scrollable Tools and Company dropdown menus, Client Portal button, A/A+/A++ text size toggle, Theme toggle, and EN/FR switch.'],
+      ['Footer on All Devices', 'Clear Quick Links including both 999 XAF PDF manuals, full phone/email contacts, simplified newsletter verification (2 + 3), and direct Privacy, Cookie, Terms, Disclaimer, FAQ & Data Deletion links.']
     ]
   });
 
@@ -423,28 +389,29 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
 
   // Security Notice Box
   doc.setFillColor(254, 243, 199);
-  doc.setDrawColor(245, 158, 11);
+  doc.setDrawColor(217, 119, 6);
   doc.setLineWidth(0.5);
-  doc.roundedRect(margin, y, contentWidth, 24, 2, 2, 'FD');
+  doc.roundedRect(margin, y, contentWidth, 23, 2, 2, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.setTextColor(180, 83, 9);
-  doc.text('SECURITY NOTICE: CREDENTIAL PRIVACY & ANTI-HACKING PROTOCOL', margin + 4, y + 5.5);
+  doc.setFontSize(9.2);
+  doc.setTextColor(146, 64, 14);
+  doc.text('SECURITY & PRIVACY NOTICE', margin + 4, y + 6);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.6);
+  doc.setFontSize(8);
   doc.setTextColor(120, 53, 15);
   const secText =
-    `Production passwords and API secrets are never published in client bundles or downloadable manuals. Authorized reviewers and staff request temporary access via ${ADMIN_SMTP_USER_EMAIL} or WhatsApp (+237 671 063 511 / +237 640 194 505).`;
-  doc.text(doc.splitTextToSize(secText, contentWidth - 8), margin + 4, y + 11);
+    'Passwords, API keys, database URLs, and temporary admin passwords are never included in frontend code or downloadable PDFs. ' +
+    `Authorized reviewers and staff request access securely via ${ADMIN_SMTP_USER_EMAIL} or the official phone desk below.`;
+  doc.text(doc.splitTextToSize(secText, contentWidth - 8), margin + 4, y + 11.5);
 
-  y += 30;
+  y += 29;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(...darkNavy);
-  doc.text('7. Official Support, Payment & Corporate Contact Matrix', margin, y);
+  doc.text('8. Official Support, Payment & Corporate Contacts', margin, y);
   y += 4;
 
   autoTable(doc, {
@@ -452,42 +419,41 @@ export function generateWebsiteNavigationGuidePdf(options: NavigationGuideOption
     margin: { left: margin, right: margin },
     theme: 'plain',
     bodyStyles: {
-      fontSize: 7.8,
-      cellPadding: 1.8,
-      textColor: [30, 41, 59]
+      fontSize: 8.2,
+      cellPadding: 2,
+      textColor: [15, 23, 42]
     },
     columnStyles: {
-      0: { cellWidth: 48, fontStyle: 'bold', textColor: deepBlue },
+      0: { cellWidth: 52, fontStyle: 'bold', textColor: deepBlue },
       1: { cellWidth: 'auto' }
     },
     body: [
-      ['Executive Administrator:', 'Eric Kreboya — Managing Director & Lead Civil Engineer'],
-      ['Official Email & SMTP Dispatch:', `${ADMIN_SMTP_USER_EMAIL} (Automated Payment OK & Maintenance Alerts)`],
+      ['Official Email & SMTP Desk:', ADMIN_SMTP_USER_EMAIL],
       ['MTN Mobile Money (MoMo):', `${mtnNumbers} (Manuals: ${MANUAL_DOWNLOAD_FEE_XAF} XAF | Receipts: ${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF)`],
-      ['Orange Money (OM):', `${omNumbers} (Unlocks immediately after Admin Confirm & Press OK)`],
-      ['WhatsApp & Hotlines:', '+237 671 063 511 / +237 683 316 486 / +237 640 194 505'],
-      ['Official Domain & Headquarters:', `${TARGET_OFFICIAL_DOMAIN} | Mbankolo / Omnisports, Yaoundé, Cameroon`]
+      ['Orange Money (OM):', `${omNumbers} (Unlocks after Admin confirmation)`],
+      ['Phone & WhatsApp Desk:', '+237 671 063 511 / +237 683 316 486 / +237 640 194 505'],
+      ['Website & Office Location:', `${TARGET_OFFICIAL_DOMAIN} | Mbankolo, Yaoundé, Cameroon`]
     ]
   });
 
-  y = (doc as any).lastAutoTable.finalY + 6;
+  y = (doc as any).lastAutoTable.finalY + 8;
 
   doc.setFillColor(...lightBg);
   doc.setDrawColor(...emeraldGreen);
   doc.roundedRect(margin, y, contentWidth, 16, 2, 2, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.6);
   doc.setTextColor(...emeraldGreen);
-  doc.text('DOCUMENT VERIFICATION STAMP: APPROVED PLATFORM NAVIGATION MANUAL (VERSION 4.0)', margin + 4, y + 5.5);
+  doc.text(`EDITION SUMMARY: NAVIGATION MANUAL (A4 PDF) — VERSION 4.1 | ${issuedDate}`, margin + 4, y + 6);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.3);
+  doc.setFontSize(7.8);
   doc.setTextColor(51, 65, 85);
   doc.text(
-    'MADECC GROUP S.A.R.L © 2026. All Rights Reserved. ISO 9001 & OHADA Compliant Operational Documentation.',
+    `© ${new Date().getFullYear()} MADECC GROUP. All rights reserved. Issued via verified platform download gate (${NAVIGATION_MANUAL_RECEIPT_NO}).`,
     margin + 4,
-    y + 11
+    y + 11.5
   );
 
   return doc;

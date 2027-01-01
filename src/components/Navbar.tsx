@@ -71,7 +71,7 @@ export default function Navbar({
   onOpenOnboarding = () => {},
   onOpenSuperAdmin = () => {}
 }: NavbarProps) {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, textSize, setTextSize, cycleTextSize } = useTheme();
   const { language, setLanguage, t } = useLanguage();
   const { settings, openFollowModal } = useSiteSettings();
   const { isSlugHidden } = useCmsPagesRegistry();
@@ -222,7 +222,7 @@ export default function Navbar({
         <div className={`flex items-center justify-between ${navHeightClass}`}>
           
           {/* Logo & Tenant Brand */}
-          <div className="flex items-center gap-3 sm:gap-4 min-w-0 max-w-[calc(100%-110px)] xl:max-w-none">
+          <div className="flex items-center gap-3 sm:gap-4 min-w-0 max-w-[calc(100%-158px)] xl:max-w-none">
             <button 
               type="button"
               className="flex items-center gap-2.5 sm:gap-3 cursor-pointer min-w-0 text-left" 
@@ -230,7 +230,7 @@ export default function Navbar({
               id="nav-logo"
               aria-label={`Go to ${resolvedBrandName} home page`}
             >
-              <div className={`h-11 w-11 sm:h-12 sm:w-12 rounded-xl flex items-center justify-center overflow-hidden border shadow-inner shrink-0 ${
+              <div className={`h-10 w-10 sm:h-12 sm:w-12 rounded-xl flex items-center justify-center overflow-hidden border shadow-inner shrink-0 ${
                 theme === 'light' ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800/80'
               }`}>
                 <img 
@@ -254,10 +254,10 @@ export default function Navbar({
                 }`}>
                   {resolvedBrandName.toUpperCase()}
                 </span>
-                <span className={`text-[9px] sm:text-[10px] font-mono tracking-widest block -mt-1 truncate ${
-                  theme === 'light' ? 'text-slate-700' : 'text-slate-400'
+                <span className={`text-[11px] sm:text-xs font-mono tracking-wide block -mt-0.5 truncate ${
+                  theme === 'light' ? 'text-slate-600' : 'text-slate-300'
                 }`}>
-                  {isFlagship ? 'CONSTRUCTION & ENG' : `${currentTenant.planCode} WORKSPACE`}
+                  {isFlagship ? 'Construction & Engineering' : `${currentTenant.planCode} Workspace`}
                 </span>
               </div>
             </button>
@@ -316,31 +316,31 @@ export default function Navbar({
                 <button
                   id="nav-tools-menu"
                   onClick={() => setToolsDropdownOpen(!toolsDropdownOpen)}
-                  className={`relative min-h-[44px] px-3 py-2 rounded-md font-sans text-sm font-medium transition-colors flex items-center gap-1 cursor-pointer select-none whitespace-nowrap ${
+                  className={`relative min-h-[44px] px-3 py-2 rounded-md font-sans text-[15px] font-medium transition-colors flex items-center gap-1 cursor-pointer select-none whitespace-nowrap ${
                     isToolsActive 
                       ? theme === 'light'
                         ? 'bg-amber-500/15 text-amber-800 font-bold border border-amber-500/30'
                         : 'bg-slate-800/80 text-amber-400 font-bold border border-amber-500/20'
                       : theme === 'light'
                         ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
-                        : 'text-slate-300 hover:text-white'
+                        : 'text-slate-200 hover:text-white'
                   }`}
                   aria-expanded={toolsDropdownOpen}
                   aria-haspopup="true"
                 >
                   <span className="relative z-10 flex items-center gap-1">
                     <span>Tools</span>
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${toolsDropdownOpen ? 'rotate-180 text-amber-400' : 'text-slate-400'}`} />
+                    <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${toolsDropdownOpen ? 'rotate-180 text-amber-500' : theme === 'light' ? 'text-slate-500' : 'text-slate-300'}`} />
                   </span>
                 </button>
 
                 {toolsDropdownOpen && (
                     <div
                       id="nav-tools-dropdown"
-                      className={`absolute top-full left-0 mt-1 w-64 rounded-xl shadow-2xl border p-2 z-50 transition-opacity duration-150 ${
+                      className={`absolute top-full left-0 mt-1 w-80 max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-xl shadow-2xl border p-2 z-50 space-y-0.5 ${
                         theme === 'light'
-                          ? 'bg-white border-slate-200 text-slate-800 shadow-slate-200/50'
-                          : 'bg-slate-900 border-slate-800 text-slate-100 shadow-black/80'
+                          ? 'bg-white border-slate-200 text-slate-900 shadow-slate-300/50'
+                          : 'bg-slate-900 border-slate-700 text-slate-100 shadow-black/80'
                       }`}
                     >
                       {!isSlugHidden('store') && (
@@ -349,21 +349,18 @@ export default function Navbar({
                           setCurrentTab('store');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'store' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <ShoppingBag className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans flex items-center gap-1.5">
-                            <span>KRR Bookstore & Sales</span>
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 bg-amber-500/20 text-amber-300 rounded font-bold">XAF</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Engineering textbooks, BOQs & manuals with MTN/Orange MoMo</div>
+                          <div className="text-sm font-bold font-sans">KRR Bookstore &amp; Sales</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Textbooks, BOQs &amp; manuals in XAF</div>
                         </div>
                       </button>
                       )}
@@ -374,18 +371,18 @@ export default function Navbar({
                           setCurrentTab('order-tracking');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'order-tracking' 
-                            ? 'bg-sky-500/10 text-sky-400' 
+                            ? 'bg-sky-500/15 text-sky-400' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-sky-500/20 text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-sky-500/20 text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
                           <PackageCheck className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans">Track Order & Download</div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Check payment status & download unlocked PDFs</div>
+                          <div className="text-sm font-bold font-sans">Track Order &amp; Downloads</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Check payment status &amp; PDF downloads</div>
                         </div>
                       </button>
                       )}
@@ -396,21 +393,18 @@ export default function Navbar({
                           setCurrentTab('walkthrough-guide');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'walkthrough-guide' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <Compass className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans flex items-center gap-1.5">
-                            <span>Visitor Walkthrough Guide</span>
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 bg-emerald-500/20 text-emerald-300 rounded font-bold">NEW</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Complete step-by-step client &amp; visitor manual</div>
+                          <div className="text-sm font-bold font-sans">Visitor Walkthrough Guide</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Step-by-step client &amp; visitor tour</div>
                         </div>
                       </button>
                       )}
@@ -421,21 +415,18 @@ export default function Navbar({
                           setCurrentTab('navigation-manual');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'navigation-manual'
-                            ? 'bg-amber-500/10 text-amber-400'
+                            ? 'bg-amber-500/15 text-amber-500'
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <FileDown className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans flex items-center gap-1.5">
-                            <span>Navigation Manual (A4 PDF)</span>
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 bg-amber-500/20 text-amber-300 rounded font-bold">999 XAF</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Full platform &amp; 11-category Admin A4 guide</div>
+                          <div className="text-sm font-bold font-sans">Navigation Manual (A4 PDF) — 999 XAF</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Updated platform &amp; Admin A4 guide</div>
                         </div>
                       </button>
                       )}
@@ -446,21 +437,18 @@ export default function Navbar({
                           setCurrentTab('buyer-handover-manual');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'buyer-handover-manual'
-                            ? 'bg-emerald-500/10 text-emerald-400'
+                            ? 'bg-emerald-500/15 text-emerald-500'
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-emerald-500/20 text-emerald-500 flex items-center justify-center shrink-0 mt-0.5">
                           <ShieldCheck className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans flex items-center gap-1.5">
-                            <span>Buyer Brand Handover Manual</span>
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 bg-emerald-500/20 text-emerald-300 rounded font-bold">999 XAF</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Ownership transfer certificate &amp; domain cutover PDF</div>
+                          <div className="text-sm font-bold font-sans">Buyer Brand Handover Manual — 999 XAF</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Ownership transfer &amp; domain cutover PDF</div>
                         </div>
                       </button>
                       )}
@@ -471,18 +459,18 @@ export default function Navbar({
                           setCurrentTab('budget-calculator');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'budget-calculator' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <Calculator className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans">Budget Calculator</div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Instant estimate for residential & commercial builds</div>
+                          <div className="text-sm font-bold font-sans">Budget Calculator</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Estimate residential &amp; commercial builds</div>
                         </div>
                       </button>
                       )}
@@ -493,23 +481,23 @@ export default function Navbar({
                           setCurrentTab('construction-cost-guide');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'construction-cost-guide' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0 mt-0.5">
                           <FileText className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans">Cost Guide 2026</div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Material rates & regional benchmarks</div>
+                          <div className="text-sm font-bold font-sans">Cost Guide 2026</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Material rates &amp; regional benchmarks</div>
                         </div>
                       </button>
                       )}
 
-                      <div className="my-1 border-t border-slate-800/60" />
+                      <div className={`my-1.5 border-t ${theme === 'light' ? 'border-slate-200' : 'border-slate-800'}`} />
 
                       {!isSlugHidden('saas-cloud') && (
                       <button
@@ -517,21 +505,18 @@ export default function Navbar({
                           setCurrentTab('saas-cloud');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'saas-cloud' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <Sparkles className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans flex items-center gap-1.5">
-                            <span>Cloud SaaS Platform</span>
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 bg-amber-500/20 text-amber-300 rounded font-bold">PRO</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Multi-tenant construction workspace suite</div>
+                          <div className="text-sm font-bold font-sans">Cloud SaaS Platform</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Multi-tenant construction workspace</div>
                         </div>
                       </button>
                       )}
@@ -542,21 +527,18 @@ export default function Navbar({
                           setCurrentTab('developers');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'developers' 
-                            ? 'bg-emerald-500/10 text-emerald-400' 
+                            ? 'bg-emerald-500/15 text-emerald-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-emerald-500/20 text-emerald-500 flex items-center justify-center shrink-0 mt-0.5">
                           <Key className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans flex items-center gap-1.5">
-                            <span>Developer APIs</span>
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 bg-emerald-500/20 text-emerald-300 rounded font-bold">REST</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Endpoints, BOQ calculators & webhooks</div>
+                          <div className="text-sm font-bold font-sans">Developer APIs</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>REST endpoints &amp; webhooks</div>
                         </div>
                       </button>
                       )}
@@ -567,21 +549,18 @@ export default function Navbar({
                           setCurrentTab('website-development');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'website-development' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <Globe className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans flex items-center gap-1.5">
-                            <span>Website Development</span>
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 bg-emerald-500/20 text-emerald-300 rounded font-bold">WEB</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Corporate sites, portals, MoMo stores &amp; technical SEO</div>
+                          <div className="text-sm font-bold font-sans">Website Development</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Corporate sites, portals &amp; MoMo stores</div>
                         </div>
                       </button>
                       )}
@@ -592,21 +571,18 @@ export default function Navbar({
                           setCurrentTab('client-portal');
                           setToolsDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'client-portal' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <ShieldCheck className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans flex items-center gap-1.5">
-                            <span>Client Portal</span>
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 bg-amber-500/20 text-amber-300 rounded font-bold">CLIENT</span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Site progress, photos & invoices</div>
+                          <div className="text-sm font-bold font-sans">Client Portal</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Site progress, photos &amp; invoices</div>
                         </div>
                       </button>
                       )}
@@ -624,31 +600,31 @@ export default function Navbar({
                 <button
                   id="nav-company-menu"
                   onClick={() => setCompanyDropdownOpen(!companyDropdownOpen)}
-                  className={`relative min-h-[44px] px-3 py-2 rounded-md font-sans text-sm font-medium transition-colors flex items-center gap-1 cursor-pointer select-none whitespace-nowrap ${
+                  className={`relative min-h-[44px] px-3 py-2 rounded-md font-sans text-[15px] font-medium transition-colors flex items-center gap-1 cursor-pointer select-none whitespace-nowrap ${
                     isCompanyActive 
                       ? theme === 'light'
                         ? 'bg-amber-500/15 text-amber-800 font-bold border border-amber-500/30'
                         : 'bg-slate-800/80 text-amber-400 font-bold border border-amber-500/20'
                       : theme === 'light'
                         ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
-                        : 'text-slate-300 hover:text-white'
+                        : 'text-slate-200 hover:text-white'
                   }`}
                   aria-expanded={companyDropdownOpen}
                   aria-haspopup="true"
                 >
                   <span className="relative z-10 flex items-center gap-1">
                     <span>Company</span>
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${companyDropdownOpen ? 'rotate-180 text-amber-400' : 'text-slate-400'}`} />
+                    <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${companyDropdownOpen ? 'rotate-180 text-amber-500' : theme === 'light' ? 'text-slate-500' : 'text-slate-300'}`} />
                   </span>
                 </button>
 
                 {companyDropdownOpen && (
                     <div
                       id="nav-company-dropdown"
-                      className={`absolute top-full left-0 mt-1 w-56 rounded-xl shadow-2xl border p-2 z-50 transition-opacity duration-150 ${
+                      className={`absolute top-full left-0 mt-1 w-72 max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-xl shadow-2xl border p-2 z-50 space-y-0.5 ${
                         theme === 'light'
-                          ? 'bg-white border-slate-200 text-slate-800 shadow-slate-200/50'
-                          : 'bg-slate-900 border-slate-800 text-slate-100 shadow-black/80'
+                          ? 'bg-white border-slate-200 text-slate-900 shadow-slate-300/50'
+                          : 'bg-slate-900 border-slate-700 text-slate-100 shadow-black/80'
                       }`}
                     >
                       {!isSlugHidden('about') && (
@@ -657,18 +633,18 @@ export default function Navbar({
                           setCurrentTab('about');
                           setCompanyDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'about' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0 mt-0.5">
                           <Building2 className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans">About Us</div>
-                          <div className="text-[11px] text-slate-400 leading-tight">History, certifications & leadership</div>
+                          <div className="text-sm font-bold font-sans">About Us</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>History, team &amp; offices</div>
                         </div>
                       </button>
                       )}
@@ -679,18 +655,18 @@ export default function Navbar({
                           setCurrentTab('walkthrough-guide');
                           setCompanyDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'walkthrough-guide' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <Compass className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans">Visitor Walkthrough Guide</div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Step-by-step tour &amp; 2,199 XAF unlock guide</div>
+                          <div className="text-sm font-bold font-sans">Visitor Walkthrough Guide</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Step-by-step tour &amp; downloads</div>
                         </div>
                       </button>
                       )}
@@ -701,18 +677,18 @@ export default function Navbar({
                           setCurrentTab('faq');
                           setCompanyDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'faq' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-amber-500/10 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0 mt-0.5">
                           <HelpCircle className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans">FAQ</div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Contracts, timelines & warranties</div>
+                          <div className="text-sm font-bold font-sans">FAQ &amp; Help</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Contracts, timelines &amp; answers</div>
                         </div>
                       </button>
                       )}
@@ -723,18 +699,18 @@ export default function Navbar({
                           setCurrentTab('contact');
                           setCompanyDropdownOpen(false);
                         }}
-                        className={`w-full text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors ${
+                        className={`w-full min-h-[52px] text-left p-2.5 rounded-lg flex items-start gap-3 transition-colors cursor-pointer ${
                           currentTab === 'contact' 
-                            ? 'bg-amber-500/10 text-amber-400' 
+                            ? 'bg-amber-500/15 text-amber-500' 
                             : theme === 'light' ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-lg bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0 mt-0.5">
                           <Phone className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold font-sans">Contact Us</div>
-                          <div className="text-[11px] text-slate-400 leading-tight">Yaoundé HQ & 24/7 hotline</div>
+                          <div className="text-sm font-bold font-sans">Contact Us</div>
+                          <div className={`text-[13px] leading-snug ${theme === 'light' ? 'text-slate-600' : 'text-slate-300'}`}>Yaoundé HQ &amp; phone lines</div>
                         </div>
                       </button>
                       )}
@@ -806,13 +782,31 @@ export default function Navbar({
                 <span>Follow</span>
               </button>
 
+              {/* Text Size Button for Older / Low-Vision Visitors */}
+              <button
+                type="button"
+                onClick={cycleTextSize}
+                className={`min-w-[44px] min-h-[44px] px-2 rounded-lg transition-colors text-xs font-bold flex items-center justify-center cursor-pointer select-none shrink-0 border ${
+                  textSize !== 'normal'
+                    ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                    : theme === 'light'
+                      ? 'hover:bg-slate-100 text-slate-700 border-slate-200'
+                      : 'hover:bg-slate-800/60 text-slate-200 border-slate-800'
+                }`}
+                aria-label={`Change text size (currently ${textSize})`}
+                title={`Text size: ${textSize === 'normal' ? 'Normal' : textSize === 'large' ? 'Large' : 'Larger'}`}
+                id="text-size-toggle-btn"
+              >
+                {textSize === 'normal' ? 'A' : textSize === 'large' ? 'A+' : 'A++'}
+              </button>
+
               {/* Theme Toggle Button */}
               <button
                 onClick={toggleTheme}
                 className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg transition-colors shrink-0 ${
                   theme === 'light' 
                     ? 'hover:bg-slate-100 text-slate-700 hover:text-amber-600' 
-                    : 'hover:bg-slate-800/60 text-slate-300 hover:text-amber-400'
+                    : 'hover:bg-slate-800/60 text-slate-200 hover:text-amber-400'
                 }`}
                 aria-label="Toggle visual theme"
                 id="theme-toggle-btn"
@@ -913,15 +907,32 @@ export default function Navbar({
             </div>
           </div>
 
-          {/* Mobile Right Controls: Quick theme toggle & Hamburger Button */}
-          <div className="flex items-center gap-1.5 sm:gap-2 xl:hidden shrink-0">
+          {/* Mobile Right Controls: Text size, Theme toggle & Hamburger Button */}
+          <div className="flex items-center gap-1 sm:gap-2 xl:hidden shrink-0">
+            {/* Quick text size toggle */}
+            <button
+              type="button"
+              onClick={cycleTextSize}
+              className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-xs font-extrabold border transition-colors cursor-pointer select-none ${
+                textSize !== 'normal'
+                  ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                  : theme === 'light'
+                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-200'
+                    : 'bg-slate-800/70 hover:bg-slate-800 text-slate-200 border-slate-700/70'
+              }`}
+              aria-label={`Change text size (currently ${textSize})`}
+              id="mobile-header-text-size-toggle"
+            >
+              {textSize === 'normal' ? 'A+' : textSize === 'large' ? 'A++' : 'A'}
+            </button>
+
             {/* Quick theme toggle */}
             <button
               onClick={toggleTheme}
               className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors ${
                 theme === 'light' 
-                  ? 'hover:bg-slate-100 text-slate-600' 
-                  : 'hover:bg-slate-800/60 text-slate-300'
+                  ? 'hover:bg-slate-100 text-slate-700' 
+                  : 'hover:bg-slate-800/60 text-slate-200'
               }`}
               aria-label={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} theme`}
               id="mobile-header-theme-toggle"
@@ -967,6 +978,8 @@ export default function Navbar({
             setCurrentTab={setCurrentTab}
             theme={theme}
             toggleTheme={toggleTheme}
+            textSize={textSize}
+            setTextSize={setTextSize}
             language={language}
             setLanguage={setLanguage}
             t={t}

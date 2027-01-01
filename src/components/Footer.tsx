@@ -269,18 +269,15 @@ export default function Footer({ setCurrentTab }: FooterProps) {
                 </button>
               </div>
 
-              {/* Follow Us Button with Visual Beacon */}
+              {/* Follow Us Button */}
               <button
                 type="button"
                 onClick={openFollowModal}
-                className="w-full mt-2 py-2 px-3 rounded-lg bg-gradient-to-r from-amber-500/20 via-amber-500/10 to-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 hover:border-amber-500 transition-colors text-xs font-bold flex items-center justify-center gap-2 shadow-sm"
+                className="w-full min-h-[44px] mt-2 py-2.5 px-3 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 hover:border-amber-400 transition-colors text-sm font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                 id="footer-follow-us-cta-btn"
               >
-                <Radio className="w-3.5 h-3.5 text-amber-400" />
+                <Radio className="w-4 h-4 text-amber-400" />
                 <span>Follow Us on Social Media</span>
-                <span className="text-[10px] bg-amber-500 text-slate-950 font-black px-1.5 py-0.2 rounded font-mono">
-                  LIVE
-                </span>
               </button>
             </div>
           </div>
@@ -458,31 +455,29 @@ export default function Footer({ setCurrentTab }: FooterProps) {
                 />
               </div>
 
-              {/* Anti-Bot Verification */}
-              <div className="bg-slate-900/60 border border-slate-800/80 p-3 rounded-lg space-y-2">
+              {/* Simple Human Verification */}
+              <div className="bg-slate-900/70 border border-slate-700 p-3.5 rounded-lg space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-slate-300 uppercase tracking-wide">
-                    Human Verification
-                  </span>
-                  <span className="text-[9px] font-mono text-amber-400 font-bold">
-                    Anti-Bot
+                  <span className="text-xs font-bold text-slate-200 uppercase tracking-wide">
+                    Quick Check
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-300">
-                  Solve: <span className="text-white font-mono font-bold bg-slate-950 px-1.5 py-0.5 rounded">15x + 5x - 10 = 90</span>. What is x?
+                <p className="text-sm text-slate-200">
+                  What is <span className="text-white font-mono font-bold bg-slate-950 px-2 py-0.5 rounded">2 + 3</span>?
                 </p>
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
+                    inputMode="numeric"
                     id="footer-newsletter-captcha"
-                    aria-label="Anti-bot mathematical verification answer"
-                    placeholder="Value of x"
+                    aria-label="Enter the answer to 2 plus 3"
+                    placeholder="Enter answer"
                     value={captcha}
                     onChange={(e) => {
                       setCaptcha(e.target.value);
                       setCaptchaError(false);
                     }}
-                    className={`flex-1 min-h-[44px] bg-slate-950 border ${captchaError ? 'border-red-500' : 'border-slate-800'} focus:border-amber-500 focus:ring-1 focus:ring-amber-500 rounded-lg py-2 px-3 text-xs text-white placeholder-slate-400 outline-none transition-colors`}
+                    className={`flex-1 min-h-[44px] bg-slate-950 border ${captchaError ? 'border-red-500' : 'border-slate-700'} focus:border-amber-500 focus:ring-1 focus:ring-amber-500 rounded-lg py-2 px-3 text-sm text-white placeholder-slate-400 outline-none transition-colors`}
                     required
                   />
                   <button
@@ -516,12 +511,12 @@ export default function Footer({ setCurrentTab }: FooterProps) {
         </div>
 
         {/* Bottom copyright line */}
-        <div className="border-t border-slate-800/60 pt-8 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-4" id="footer-bottom-nav">
+        <div className="border-t border-slate-800 pt-8 flex flex-col sm:flex-row items-center justify-between text-sm text-slate-300 gap-4" id="footer-bottom-nav">
           <div className="space-y-1 text-center sm:text-left">
             <p>
               {settings?.footerContent?.copyrightText || `© ${new Date().getFullYear()} ${settings?.siteName || 'MADECC GROUP'}. All rights reserved.`}
             </p>
-            <p className="text-[11px] font-mono text-slate-400">
+            <p className="text-xs font-mono text-slate-300">
               {settings?.rccmNumber ? <span>RCCM: {settings.rccmNumber} · </span> : null}
               {settings?.niuTaxId ? <span>NIU: {settings.niuTaxId} · </span> : null}
               <span>{settings?.legalStatus || 'Individual establishment registration pending'}</span>
@@ -616,37 +611,37 @@ export default function Footer({ setCurrentTab }: FooterProps) {
             </div>
 
             {/* Modal Body (Scrollable content) */}
-            <div className="p-6 overflow-y-auto text-xs text-slate-300 space-y-4 leading-relaxed font-sans">
+            <div className="p-6 overflow-y-auto text-sm text-slate-200 space-y-4 leading-relaxed font-sans">
               {modalType === 'privacy' && (
                 <>
-                  <p className="font-semibold text-amber-500 text-sm">Last Updated: February 2026</p>
+                  <p className="font-semibold text-amber-400 text-sm">Last Updated: 2026</p>
                   <p>MADECC GROUP ("we", "our", or "us") is dedicated to protecting your privacy in compliance with standard global rules and the Cameroon Law No. 2010/012 on Cybersecurity and Cybercriminality. This Policy explains how we collect, store, and process your data when you visit our portal.</p>
                   
-                  <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">1. Information We Collect</h4>
+                  <h4 className="font-bold text-white uppercase text-xs tracking-wider font-mono">1. Information We Collect</h4>
                   <p>We only collect personal information that you voluntarily submit to us via our contact form, newsletter subscriptions, custom consultation appointments, and feedback reviews. This includes your Name, Email address, phone number, project details, and any attachments or files you share.</p>
                   
-                  <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">2. How We Use Your Data</h4>
+                  <h4 className="font-bold text-white uppercase text-xs tracking-wider font-mono">2. How We Use Your Data</h4>
                   <p>Your data is processed solely to handle your construction inquiries, schedule secure on-site evaluations, distribute corporate newsletters, publish authorized client testimonials, and comply with safety inspection logs. We do not sell or trade your information to third-party marketing companies.</p>
 
-                  <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">3. Cookies, Google AdSense & Advertising Disclosures</h4>
-                  <p>We utilize essential cookies to keep your authentication session active and save regional UI choices. In addition, third-party vendors, including Google, use cookies to serve ads based on your prior visits to our website. Google's use of advertising cookies enables it and its partners to serve ads based on your visit to our sites and/or other sites on the Internet.</p>
+                  <h4 className="font-bold text-white uppercase text-xs tracking-wider font-mono">3. Cookies, Google AdSense &amp; Advertising Disclosures</h4>
+                  <p>We utilize essential cookies to keep your authentication session active and save regional UI choices (including your reading text size). Public pages display no empty advertisement placeholder boxes. If Google AdSense is enabled on public content pages, third-party vendors, including Google, may use cookies to serve ads based on your prior visits to this website or other sites on the Internet.</p>
                   <p>You may opt out of personalized advertising by visiting <a href="https://www.google.com/settings/ads" target="_blank" rel="noopener noreferrer" className="text-amber-400 underline font-bold">Google Ads Settings (google.com/settings/ads)</a> or opt out of third-party vendor advertising cookies at <a href="https://www.aboutads.info" target="_blank" rel="noopener noreferrer" className="text-amber-400 underline font-bold">www.aboutads.info</a>.</p>
                 </>
               )}
 
               {modalType === 'terms' && (
                 <>
-                  <p className="font-semibold text-amber-500 text-sm">Last Updated: February 2026</p>
+                  <p className="font-semibold text-amber-400 text-sm">Last Updated: 2026</p>
                   <p>By accessing or using the MADECC GROUP portal, you agree to be bound by these Terms of Service, all applicable laws and regulations in Cameroon, and agree that you are responsible for compliance with any local structural building permits.</p>
                   
-                  <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">1. Use License & Intellectual Property</h4>
+                  <h4 className="font-bold text-white uppercase text-xs tracking-wider font-mono">1. Use License &amp; Intellectual Property</h4>
                   <p>Permission is granted to temporarily download one copy of materials (architectural briefs, project documents, or media) on our website for personal, non-commercial transitory viewing only. All technical designs, renderings, codebases, and structural blueprints are the exclusive intellectual property of MADECC GROUP and cannot be copied or redistributed without written consent.</p>
                   
-                  <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">2. Accuracy of Project Estimates</h4>
+                  <h4 className="font-bold text-white uppercase text-xs tracking-wider font-mono">2. Accuracy of Project Estimates</h4>
                   <p>The pricing metrics, service price ranges (e.g., in FCFA), and structural valuations presented on our site are provided for preliminary estimation and information purposes only. Formal legally binding quotes are only established through finalized engineering contracts signed by authorized company management in Yaoundé.</p>
 
-                  <h4 className="font-bold text-white uppercase text-[10px] tracking-wider font-mono">3. External Links & AdSense Disclosures</h4>
-                  <p>MADECC GROUP has not fully reviewed all third-party sites linked to its website and is not responsible for the contents of any such linked site. The inclusion of any link or banner advertisement does not imply endorsement by MADECC GROUP. Use of any such linked website is at the user's own risk.</p>
+                  <h4 className="font-bold text-white uppercase text-xs tracking-wider font-mono">3. External Links &amp; Third-Party Disclosures</h4>
+                  <p>MADECC GROUP has not fully reviewed all third-party sites linked to its website and is not responsible for the contents of any such linked site. The inclusion of any external link does not imply endorsement by MADECC GROUP. Use of any such linked website is at the user&apos;s own risk.</p>
                 </>
               )}
 

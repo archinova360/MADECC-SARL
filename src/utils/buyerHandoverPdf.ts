@@ -34,9 +34,9 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   const darkNavy: [number, number, number] = [15, 23, 42];
   const deepBlue: [number, number, number] = [30, 58, 138];
   const amberGold: [number, number, number] = [217, 119, 6];
-  const emeraldGreen: [number, number, number] = [16, 185, 129];
+  const emeraldGreen: [number, number, number] = [5, 150, 105];
   const lightBg: [number, number, number] = [248, 250, 252];
-  const borderGray: [number, number, number] = [226, 232, 240];
+  const borderGray: [number, number, number] = [203, 213, 225];
 
   const buyerNameLabel = options.buyerName?.trim() || '[Authorized Buyer Name]';
   const buyerCompanyLabel = options.buyerCompany?.trim() || '[New Owner Brand / Company Name]';
@@ -45,6 +45,11 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   const sellerEmailLabel = options.sellerEmail?.trim() || ADMIN_SMTP_USER_EMAIL;
   const mtnNumbers = (OFFICIAL_PAYMENT_CONFIG?.mtnMomoNumbers || ['671063511', '683316486']).join(', ');
   const omNumbers = (OFFICIAL_PAYMENT_CONFIG?.orangeMoneyNumbers || ['689115595', '640194505']).join(', ');
+  const issuedDate = new Date().toLocaleDateString('en-GB', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
+  });
 
   const drawHeaderFooter = (pageDoc: jsPDF, pageNum: number) => {
     pageDoc.setFillColor(...deepBlue);
@@ -55,26 +60,26 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
 
     pageDoc.setDrawColor(...borderGray);
     pageDoc.setLineWidth(0.4);
-    pageDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
+    pageDoc.line(margin, pageHeight - 13, pageWidth - margin, pageHeight - 13);
 
     pageDoc.setFont('helvetica', 'normal');
-    pageDoc.setFontSize(8);
-    pageDoc.setTextColor(100, 116, 139);
+    pageDoc.setFontSize(8.2);
+    pageDoc.setTextColor(71, 85, 105);
     pageDoc.text(
-      `BUYER BRAND HANDOVER MANUAL (A4 PDF) — 2026 Enterprise Release | ${MANUAL_DOWNLOAD_FEE_XAF} XAF`,
+      `BUYER BRAND HANDOVER MANUAL (A4 PDF) — v4.1 | ${MANUAL_DOWNLOAD_FEE_XAF} XAF Edition`,
       margin,
-      pageHeight - 7
+      pageHeight - 7.5
     );
     pageDoc.text(
-      `Handover Support: ${sellerEmailLabel} | Page ${pageNum} of ${totalPages}`,
+      `Handover Desk: ${sellerEmailLabel} | Page ${pageNum} of ${totalPages}`,
       pageWidth - margin,
-      pageHeight - 7,
+      pageHeight - 7.5,
       { align: 'right' }
     );
   };
 
   // =========================================================================
-  // PAGE 1: HANDOVER OVERVIEW & NO-CODE 11-CATEGORY ADMIN REBRANDING GUIDE
+  // PAGE 1: HANDOVER OVERVIEW & NO-CODE REBRANDING
   // =========================================================================
   drawHeaderFooter(doc, 1);
 
@@ -82,31 +87,27 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   doc.roundedRect(margin, 12, contentWidth, 40, 3, 3, 'F');
 
   doc.setFillColor(...emeraldGreen);
-  doc.rect(margin + 2, 14, 2, 36, 'F');
+  doc.rect(margin + 2, 14, 2.2, 36, 'F');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(15.5);
+  doc.setFontSize(15.2);
   doc.setTextColor(255, 255, 255);
-  doc.text('BUYER BRAND HANDOVER & CUSTOMIZATION MANUAL (A4 PDF)', margin + 8, 22);
+  doc.text('BUYER BRAND HANDOVER MANUAL (A4 PDF)', margin + 8, 22);
 
-  doc.setFontSize(10);
-  doc.setTextColor(245, 158, 11);
-  doc.text('TURNKEY REBRANDING, PAYMENT TRANSFER, INFRASTRUCTURE CUTOVER & LAUNCH DOSSIER', margin + 8, 29);
+  doc.setFontSize(9.5);
+  doc.setTextColor(251, 191, 36);
+  doc.text('VERSION 4.1 | REBRANDING, NEON AUTH, DEPLOYMENT & FRESHNESS CUTOVER', margin + 8, 29);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(203, 213, 225);
+  doc.setFontSize(8.3);
+  doc.setTextColor(226, 232, 240);
   doc.text(
     `Prepared for: ${buyerNameLabel} (${buyerCompanyLabel}) | Target Domain: ${buyerDomainLabel}`,
     margin + 8,
     36
   );
   doc.text(
-    `2026 Enterprise Release | Stack: React 19 + TypeScript + Express + Neon PostgreSQL + Drizzle ORM | Issued: ${new Date().toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    })}`,
+    `Ref: ${BUYER_HANDOVER_MANUAL_RECEIPT_NO} | React + TypeScript + Express + Neon PostgreSQL | Issued: ${issuedDate}`,
     margin + 8,
     42.5
   );
@@ -116,16 +117,17 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(...darkNavy);
-  doc.text('1. Executive Handover Scope — What Transfers to the Buyer', margin, y);
+  doc.text('1. Executive Handover Scope (v4.1 Production Architecture)', margin, y);
   y += 4.5;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.4);
-  doc.setTextColor(51, 65, 85);
+  doc.setTextColor(30, 41, 59);
   const introText =
-    `This Enterprise Release handover manual provides ${buyerCompanyLabel} with exact, zero-guesswork instructions to transfer ` +
-    'brand identity, domain authority, Mobile Money / Orange Money settlement accounts, SMTP transactional mail, Neon PostgreSQL / ' +
-    'Drizzle ORM databases, and 10 GB chunked Cloudinary / Supabase media storage cleanly across all 11 Admin Dashboard categories.';
+    `This v4.1 handover manual provides ${buyerCompanyLabel} with accurate, verified steps to transfer brand identity, ` +
+    'Mobile Money / Orange Money settlement accounts, SMTP mail, Neon PostgreSQL (with Argon2id credentials and one-time Super Admin claim), ' +
+    'Vercel/Netlify/Express serverless deployments, PWA anti-stale build freshness, WordPress packages, AdSense verification without ' +
+    'placeholder ad boxes, and accessible navigation (A / A+ / A++ text sizing and responsive mobile drawer).';
   const splitIntro = doc.splitTextToSize(introText, contentWidth);
   doc.text(splitIntro, margin, y);
   y += splitIntro.length * 4.2 + 3.5;
@@ -147,52 +149,24 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
       fontSize: 8.2
     },
     bodyStyles: {
-      fontSize: 7.5,
+      fontSize: 7.7,
       cellPadding: 2,
-      textColor: [30, 41, 59]
+      textColor: [15, 23, 42]
     },
     columnStyles: {
-      0: { cellWidth: 40, fontStyle: 'bold' },
-      1: { cellWidth: 52 },
+      0: { cellWidth: 42, fontStyle: 'bold' },
+      1: { cellWidth: 53 },
       2: { cellWidth: 'auto' }
     },
-    head: [['Brand & Platform Element', 'Rearranged Admin Category Path', 'What Buyer Updates (Zero Code Required)']],
+    head: [['Brand & Platform Element', 'Admin Dashboard Path', 'What Buyer Updates (No Code)']],
     body: [
-      [
-        'Site Name, Logo, Theme & Offices',
-        '08. Website CMS & Publishing > Global Site Branding & Settings',
-        'Update Company Name, Tagline, RCCM/NIU Tax ID, Logo/Favicon URLs, Brand Colors, Yaoundé/Douala addresses, and phone hotlines.'
-      ],
-      [
-        'Hero Reels, Sliders & Public Pages',
-        '08. Website CMS & Publishing > Page Builder / Home Hero Sliders',
-        'Replace homepage hero copy, background video reels, SEO meta tags, and page section blocks using live staging & revision history.'
-      ],
-      [
-        'Services, Divisions & Legal Pages',
-        '02. Corporate & Governance + 08. Website CMS > Services / Legal Pages',
-        'Edit all 10 business divisions, engineering services, privacy policy, OHADA terms, FAQ entries, and sustainability initiatives.'
-      ],
-      [
-        'Projects, Tenders & KRR Store',
-        '03. Construction ERP + 05. Commerce & CRM > Projects / Tenders / KRR Bookstore',
-        'Publish your own projects, progress photos/videos (up to 10 GB), contractor tenders, suppliers, and digital store publications.'
-      ],
-      [
-        'Social Links & OAuth Channels',
-        '09. Marketing & Social Media > SEO & Social Media Publisher',
-        'Reconnect Facebook Page, Instagram Business, LinkedIn, YouTube, and WhatsApp Business Cloud under your brand OAuth app.'
-      ],
-      [
-        'Staff Roles & Client Accounts',
-        '10. People, HR & Education + 03. Construction ERP > Staff Access / Client Portal',
-        'Reassign administrator privileges, deactivate seller accounts, and onboard your engineering staff and construction clients.'
-      ],
-      [
-        'Maintenance Notice & Brand Guides',
-        '07. Documents > Manuals Hub + 11. Platform > Maintenance Mode & Brand Handover',
-        'Toggle non-intrusive visitor maintenance banners via SMTP and personalize/download Buyer Handover A4 PDFs anytime.'
-      ]
+      ['Site Name, Logo, Colors & Legal', '08. Website CMS > Global Site Branding & Settings', 'Update Company Name, Tagline, RCCM/NIU Tax ID, Logo/Favicon URLs, brand colors, office address, and phones.'],
+      ['Hero, Pages & SEO Meta', '08. Website CMS > Page Builder / Home Hero Sliders', 'Replace homepage headlines, video/image reels, SEO meta tags, and page section blocks using staging & revisions.'],
+      ['Services, FAQ & Legal Policies', '02. Corporate + 08. Website CMS > Services / Legal Pages', 'Edit services, Privacy Policy, Terms, Cookie Policy, Disclaimer, Data Deletion & FAQ entries.'],
+      ['Projects, Tenders & Bookstore', '03. ERP + 05. Commerce > Projects / Tenders / KRR Bookstore', 'Publish buyer projects, site photos/videos (up to 10 GB), contractor tenders, and digital manuals/books.'],
+      ['AdSense Publisher Settings', '08. Website CMS > Analytics & AdSense', 'Replace ca-pub ID and public/ads.txt entry. Public pages intentionally ship with zero blank placeholder boxes.'],
+      ['Staff Roles & Client Portal', '10. People, HR + 03. ERP > Staff Access / Client Portal', 'Rotate administrator credentials, revoke seller access, and onboard buyer staff and clients.'],
+      ['Maintenance & Manuals Hub', '07. Documents > Manuals Hub + 11. Platform > Maintenance', 'Manage non-intrusive maintenance notices and personalize/issue updated 999 XAF handover PDFs.']
     ]
   });
 
@@ -206,22 +180,22 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.8);
   doc.setTextColor(6, 95, 70);
-  doc.text('MULTI-TENANT WHITE-LABEL ENGINE INCLUDED (11. PLATFORM > SAAS CONTROL PLANE)', margin + 4, y + 5.5);
+  doc.text('MULTI-TENANT WORKSPACE SUPPORT (11. PLATFORM > SAAS CONTROL PLANE)', margin + 4, y + 5.8);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.6);
+  doc.setFontSize(7.9);
   doc.setTextColor(20, 83, 45);
   doc.text(
     doc.splitTextToSize(
-      'Beyond single-brand operation, the platform includes a multi-tenant SaaS engine allowing you to host isolated sub-brand workspaces for partner firms with custom logos, plans, and tenant billing.',
+      'The platform supports isolated tenant workspaces so the buyer can operate either a single flagship brand or white-label sub-brands with separate logos, plans, and billing records.',
       contentWidth - 8
     ),
     margin + 4,
-    y + 10.5
+    y + 11
   );
 
   // =========================================================================
-  // PAGE 2: PAYMENT DOMAIN CONSTANTS & SOURCE FILE HANDOVER MAP
+  // PAGE 2: PAYMENT DOMAIN CONSTANTS & REAL FILE HANDOVER MAP
   // =========================================================================
   doc.addPage();
   drawHeaderFooter(doc, 2);
@@ -230,18 +204,8 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(...darkNavy);
-  doc.text('3. Transferring Payment Numbers, Fees & Domain (src/utils/paymentDomain.ts)', margin, y);
+  doc.text('3. Transferring Payment Numbers, Pricing & Domain (src/utils/paymentDomain.ts)', margin, y);
   y += 4.5;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(71, 85, 105);
-  doc.text(
-    'Edit src/utils/paymentDomain.ts to switch Mobile Money / Orange Money receivers, pricing tiers, SMTP dispatch target, and production domain:',
-    margin,
-    y
-  );
-  y += 3.5;
 
   autoTable(doc, {
     startY: y,
@@ -251,11 +215,11 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
       fillColor: darkNavy,
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8
+      fontSize: 8.2
     },
     bodyStyles: {
-      fontSize: 7.4,
-      cellPadding: 1.9,
+      fontSize: 7.7,
+      cellPadding: 2,
       textColor: [15, 23, 42]
     },
     columnStyles: {
@@ -263,15 +227,15 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
       1: { cellWidth: 42 },
       2: { cellWidth: 'auto' }
     },
-    head: [['Constant / Configuration Key', 'Current Value', 'Buyer Cutover Action']],
+    head: [['Constant / Key', 'Current Value', 'Buyer Cutover Action']],
     body: [
-      ['TARGET_OFFICIAL_DOMAIN', TARGET_OFFICIAL_DOMAIN, `Set to ${buyerDomainLabel} for QR verification URLs, SEO canonicals, and payment redirects.`],
-      ['MANUAL_DOWNLOAD_FEE_XAF', `${MANUAL_DOWNLOAD_FEE_XAF} XAF`, 'Controls the fee for Navigation Manual (A4 PDF) & Buyer Brand Handover Manual downloads.'],
-      ['STANDARD_RECEIPT_FEE_XAF', `${STANDARD_RECEIPT_FEE_XAF} XAF`, 'Controls the fee for Certified Receipts, BOQs, Cost Guides, and OHADA Contracts.'],
-      ['ADMIN_SMTP_USER_EMAIL', sellerEmailLabel, 'Replace with the new owner admin inbox receiving payment OK & maintenance dispatches.'],
-      ['OFFICIAL_PAYMENT_CONFIG.mtnMomoNumbers', `[${mtnNumbers}]`, 'Replace with the buyer corporate or merchant MTN Mobile Money receiver lines.'],
-      ['OFFICIAL_PAYMENT_CONFIG.orangeMoneyNumbers', `[${omNumbers}]`, 'Replace with the buyer corporate or merchant Orange Money receiver lines.'],
-      ['OFFICIAL_PAYMENT_CONFIG.bank', 'UBA / Afriland IBAN', 'Update corporate bankName, accountName, and ibanRib for wire settlement receipts.']
+      ['TARGET_OFFICIAL_DOMAIN', TARGET_OFFICIAL_DOMAIN, `Switch to ${buyerDomainLabel} for QR verification URLs and canonicals.`],
+      ['MANUAL_DOWNLOAD_FEE_XAF', `${MANUAL_DOWNLOAD_FEE_XAF} XAF`, 'Controls fee for Navigation Manual & Buyer Handover Manual PDFs.'],
+      ['STANDARD_RECEIPT_FEE_XAF', `${STANDARD_RECEIPT_FEE_XAF} XAF`, 'Controls fee for Certified Receipts, BOQs, Cost Guides & Contracts.'],
+      ['ADMIN_SMTP_USER_EMAIL', sellerEmailLabel, 'Replace with buyer primary admin notification email.'],
+      ['OFFICIAL_PAYMENT_CONFIG.mtnMomoNumbers', `[${mtnNumbers}]`, 'Replace with buyer MTN Mobile Money receiver lines.'],
+      ['OFFICIAL_PAYMENT_CONFIG.orangeMoneyNumbers', `[${omNumbers}]`, 'Replace with buyer Orange Money receiver lines.'],
+      ['OFFICIAL_PAYMENT_CONFIG.bank', 'UBA / Afriland IBAN', 'Update corporate bankName, accountName, and ibanRib.']
     ]
   });
 
@@ -280,7 +244,7 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(...darkNavy);
-  doc.text('4. Technical File Handover Reference Map', margin, y);
+  doc.text('4. Key Repository File Map (Current Production Build)', margin, y);
   y += 3.5;
 
   autoTable(doc, {
@@ -291,31 +255,35 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
       fillColor: deepBlue,
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8
+      fontSize: 8.2
     },
     bodyStyles: {
-      fontSize: 7.4,
+      fontSize: 7.5,
       cellPadding: 1.9,
-      textColor: [30, 41, 59]
+      textColor: [15, 23, 42]
     },
     columnStyles: {
-      0: { cellWidth: 56, fontStyle: 'bold' },
+      0: { cellWidth: 64, fontStyle: 'bold' },
       1: { cellWidth: 'auto' }
     },
-    head: [['Repository File Path', 'Purpose & Buyer Transfer Scope']],
+    head: [['Repository Path', 'Responsibility']],
     body: [
-      ['src/lib/SiteSettingsContext.tsx', 'Fallback company identity, NIU/RCCM tax numbers, phones, HQ address, social profiles & SEO defaults.'],
-      ['src/services/tenantContentService.ts', 'Default flagship tenant branding, division templates, hero banners, services & portfolio items.'],
-      ['src/utils/navigationGuidePdf.ts & buyerHandoverPdf.ts', 'Client-side A4 PDF generators for the 999 XAF Navigation & Buyer Handover Manuals.'],
-      ['src/components/BoqStudio.tsx & DocumentStudio.tsx', 'PDF/DOCX corporate letterheads, engineering stamps, fiscal receipts, and OHADA contract clauses.'],
-      ['src/lib/directMediaUpload.ts', 'Direct chunked Cloudinary + Supabase TUS upload engine (supports up to 10 GB media files without 413 errors).'],
-      ['src/middleware/auth.ts & server.ts', 'Backend Express API server, Neon Drizzle queries, admin role guards, SMTP routes & webhook verification.'],
-      ['index.html & metadata.json', 'Document <title>, OpenGraph social share cards, Twitter cards, and PWA manifest configuration.']
+      ['api/index.js & api/_server.cjs', 'Vercel ESM serverless entrypoint bundling Express routes (legacy api/index.cjs removed).'],
+      ['netlify/functions/api.ts & netlify.toml', 'Netlify Functions v2 handler plus anti-stale Cache-Control headers.'],
+      ['server.ts & src/server/app.ts', 'Express server, GET /api/version, /ads.txt handler, and no-cache HTML delivery.'],
+      ['src/db/ensureEnterpriseAuthTables.ts', 'Idempotent Neon PostgreSQL schema creation & safe self-healing for users/credentials/roles.'],
+      ['src/server/enterprise/enterpriseAuthRoutes.ts', 'Argon2id authentication, allowlist-gated Super Admin claim & OTP email verification.'],
+      ['vite.config.ts, public/sw-extra.js & src/main.tsx', 'Build-time dist/version.json, Workbox NetworkOnly/NetworkFirst rules & auto-reload on new deploy.'],
+      ['src/lib/ThemeContext.tsx & src/index.css', 'Light/Dark mode plus local A / A+ / A++ text size (data-text-size) and overflow-x: clip layout.'],
+      ['src/components/Navbar.tsx & MobileNavDrawer.tsx', 'Responsive header, scrollable dropdowns, deduplicated mobile drawer, manuals & policy links.'],
+      ['src/utils/navigationGuidePdf.ts & buyerHandoverPdf.ts', 'Generators for the two 999 XAF A4 PDF manuals (server-verified download gate).'],
+      ['wordpress/packages/*.zip', 'WordPress theme & core sync plugin with filemtime() cache-busting and REST no-cache headers.'],
+      ['index.html & public/ads.txt', 'HTML meta tags, Google AdSense verification tag, public-only script loader & ads.txt.']
     ]
   });
 
   // =========================================================================
-  // PAGE 3: INFRASTRUCTURE, NEON POSTGRESQL, STORAGE & .ENV CUTOVER MATRIX
+  // PAGE 3: INFRASTRUCTURE, NEON AUTH, ENV VARS & ANTI-STALE FRESHNESS
   // =========================================================================
   doc.addPage();
   drawHeaderFooter(doc, 3);
@@ -324,18 +292,8 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(...darkNavy);
-  doc.text('5. Cloud Infrastructure, Storage (10 GB) & .env Variables Cutover', margin, y);
-  y += 4.5;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(71, 85, 105);
-  doc.text(
-    'Update these environment variables on Netlify, Cloud Run, VPS, or cPanel Node.js during production domain cutover:',
-    margin,
-    y
-  );
-  y += 3.5;
+  doc.text('5. Environment Variables & Infrastructure Cutover', margin, y);
+  y += 4;
 
   autoTable(doc, {
     startY: y,
@@ -345,26 +303,26 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
       fillColor: darkNavy,
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8
+      fontSize: 8.2
     },
     bodyStyles: {
-      fontSize: 7.4,
+      fontSize: 7.7,
       cellPadding: 2,
-      textColor: [30, 41, 59]
+      textColor: [15, 23, 42]
     },
     columnStyles: {
-      0: { cellWidth: 54, fontStyle: 'bold' },
+      0: { cellWidth: 56, fontStyle: 'bold' },
       1: { cellWidth: 'auto' }
     },
-    head: [['Environment Variable / Secret', 'Infrastructure Provider & Buyer Transfer Instructions']],
+    head: [['Environment Variable', 'Provider & Handover Action (Never Commit Secrets)']],
     body: [
-      ['DATABASE_URL', 'Neon Serverless PostgreSQL connection string managed via Drizzle ORM (drizzle-kit push for schema sync).'],
-      ['SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS', 'Transactional mail server (e.g., Gmail App Password or brand SMTP) used by src/server/mailService.ts.'],
-      ['ADMIN_EMAIL & JWT_SECRET / SESSION_SECRET', 'Buyer primary admin alert email plus freshly rotated cryptographic signing secrets for cookies/JWTs.'],
-      ['CLOUDINARY_CLOUD_NAME / API_KEY / API_SECRET', 'Cloudinary account credentials powering signed direct chunked browser uploads and optimized CDN transforms.'],
-      ['SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY', 'Supabase project & Storage bucket supporting TUS resumable uploads up to 10 GB for large site videos/blueprints.'],
-      ['VITE_FIREBASE_API_KEY & PROJECT_ID', 'Firebase Auth client configuration and Digital Asset Links (.well-known/assetlinks.json) for Google Play TWA.'],
-      ['GEMINI_API_KEY (Server-Side Only)', 'Server-side AI key for Engineering Studios & Blueprint Vision Take-Off (never exposed in frontend bundles).']
+      ['DATABASE_URL', 'Neon Serverless PostgreSQL connection string. Schema self-heals on boot & claim; run Drizzle sync for full updates.'],
+      ['SUPER_ADMIN_TEMP_PASSWORD', 'One-time server-side bootstrap secret for Claim Super Admin Portal. Remove or rotate after claiming.'],
+      ['SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS', 'Transactional SMTP credentials for OTP verification, payment OK alerts, and maintenance notices.'],
+      ['JWT_SECRET / SESSION_SECRET', 'Generate fresh cryptographic signing keys in Vercel/Netlify/Cloud Run environment settings.'],
+      ['CLOUDINARY_CLOUD_NAME / API_KEY / API_SECRET', 'Buyer Cloudinary account powering signed direct chunked media uploads and optimized delivery.'],
+      ['SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY', 'Buyer Supabase Storage bucket supporting TUS resumable transfers up to 10 GB.'],
+      ['VITE_FIREBASE_* (Optional Client Auth)', 'Update if using Firebase Auth alongside Neon PostgreSQL enterprise credentials.']
     ]
   });
 
@@ -373,28 +331,28 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(...darkNavy);
-  doc.text('6. Mobile Money & Verification Desk Quick Reference', margin, y);
-  y += 3.5;
+  doc.text('6. Deployment Freshness & AdSense Readiness Verification', margin, y);
+  y += 4;
 
   autoTable(doc, {
     startY: y,
     margin: { left: margin, right: margin },
     theme: 'plain',
     bodyStyles: {
-      fontSize: 7.8,
-      cellPadding: 1.9,
-      textColor: [30, 41, 59]
+      fontSize: 8,
+      cellPadding: 2,
+      textColor: [15, 23, 42]
     },
     columnStyles: {
       0: { cellWidth: 52, fontStyle: 'bold', textColor: deepBlue },
       1: { cellWidth: 'auto' }
     },
     body: [
-      ['Manuals Verification Tier:', `${MANUAL_DOWNLOAD_FEE_XAF} XAF (Navigation Manual & Buyer Brand Handover Manual)`],
-      ['Certified Exports Tier:', `${STANDARD_RECEIPT_FEE_XAF.toLocaleString()} XAF (Receipts, BOQs, Cost Guides, Contracts)`],
-      ['Admin Confirm & OK Console:', 'Admin > 06. Finance, Billing & Payments > Payment Confirmations'],
-      ['Active MoMo / OM Channels:', `MTN MoMo: ${mtnNumbers} | Orange Money: ${omNumbers}`],
-      ['Handover Technical Desk:', `${sellerNameLabel} (${sellerEmailLabel} | +237 671 063 511)`]
+      ['Verify Live Build Version:', 'Open GET /version.json and GET /api/version after every deploy; confirm both return the newest buildId.'],
+      ['Vercel / Netlify Headers:', 'Confirm vercel.json & netlify.toml keep no-store headers on index.html, version.json, sw.js & /api/*.'],
+      ['AdSense Policy Check:', 'Confirm /ads.txt returns HTTP 200 plain text, public pages show zero blank ad placeholder boxes, and private routes (/admin, /login, /portal, /verify) load zero ad scripts.'],
+      ['Accessibility Spot Check:', 'Test A / A+ / A++ text sizing, light/dark contrast, and 320px–1440px viewports with zero horizontal overflow.'],
+      ['Manuals & Payments Desk:', `MTN MoMo: ${mtnNumbers} | Orange Money: ${omNumbers} | Admin: ${sellerEmailLabel}`]
     ]
   });
 
@@ -408,62 +366,63 @@ export function generateBuyerHandoverManualPdf(options: BuyerHandoverOptions = {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(...darkNavy);
-  doc.text('7. 15-Minute Post-Handover Launch Checklist', margin, y);
+  doc.text('7. Post-Handover Launch Checklist', margin, y);
   y += 4.5;
 
   const checklistItems = [
-    '[  ] Step 1 — Brand Identity: Sign in to #admin > 08. Website CMS > Global Site Branding & Settings; update Logo, Brand Name, NIU/RCCM, Phones & Colors.',
-    '[  ] Step 2 — Payment Transfer: Edit src/utils/paymentDomain.ts with buyer MTN MoMo, Orange Money, Bank IBAN, Domain & ADMIN_SMTP_USER_EMAIL.',
-    '[  ] Step 3 — Infrastructure & Secrets: Rotate DATABASE_URL, SMTP_USER/PASS, Cloudinary, Supabase, and JWT secrets in hosting .env settings.',
-    '[  ] Step 4 — Verify Payment & 10 GB Uploads: Confirm a test 999 / 2,199 XAF payment in 06. Finance > Payment Confirmations and upload a test media file.',
-    '[  ] Step 5 — Domain Cutover & Play Store TWA: Point DNS A/CNAME + SSL HTTPS to your host and update assetlinks.json under 11. Platform > Play Store & cPanel.'
+    '[  ] Step 1 — Brand Identity: Open #admin > 08. Website CMS > Global Site Branding and update Name, Logo, Colors, RCCM/NIU, Offices & Phones.',
+    '[  ] Step 2 — Payment & Domain: Update src/utils/paymentDomain.ts (MTN MoMo, Orange Money, Bank IBAN, Domain & ADMIN_SMTP_USER_EMAIL).',
+    '[  ] Step 3 — Neon & Secrets: Set buyer DATABASE_URL, SUPER_ADMIN_TEMP_PASSWORD, SMTP_*, Cloudinary, Supabase & JWT secrets in host env.',
+    '[  ] Step 4 — Claim Super Admin & Verify API: Complete one-time Claim Super Admin Portal and verify GET /api/enterprise-auth/status & /api/version.',
+    '[  ] Step 5 — AdSense & Accessibility: Update public/ads.txt & publisher ID if applicable; verify zero placeholder ad boxes & A/A+/A++ sizing.',
+    '[  ] Step 6 — DNS, WordPress & PWA: Point custom domain HTTPS, upload updated wordpress/packages/*.zip if using WP, and confirm live buildId matches.'
   ];
 
   doc.setFillColor(...lightBg);
   doc.setDrawColor(...borderGray);
-  doc.roundedRect(margin, y, contentWidth, 42, 2, 2, 'FD');
+  doc.roundedRect(margin, y, contentWidth, 51, 2, 2, 'FD');
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.6);
-  doc.setTextColor(30, 41, 59);
-  let cy = y + 6;
+  doc.setFontSize(7.9);
+  doc.setTextColor(15, 23, 42);
+  let cy = y + 6.5;
   checklistItems.forEach((item) => {
     const wrapped = doc.splitTextToSize(item, contentWidth - 8);
     doc.text(wrapped, margin + 4, cy);
-    cy += wrapped.length * 4 + 1.5;
+    cy += wrapped.length * 4.2 + 1.8;
   });
 
-  y += 49;
+  y += 58;
 
   // Official Ownership Transfer Certificate Box
   doc.setFillColor(254, 243, 199);
   doc.setDrawColor(...amberGold);
   doc.setLineWidth(0.7);
-  doc.roundedRect(margin, y, contentWidth, 64, 2.5, 2.5, 'FD');
+  doc.roundedRect(margin, y, contentWidth, 68, 2.5, 2.5, 'FD');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.setTextColor(180, 83, 9);
-  doc.text('OFFICIAL WEBSITE OWNERSHIP TRANSFER & BRAND HANDOVER CERTIFICATE', margin + 5, y + 8);
+  doc.setTextColor(146, 64, 14);
+  doc.text('WEBSITE OWNERSHIP TRANSFER & BRAND HANDOVER CERTIFICATE', margin + 5, y + 8.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.4);
   doc.setTextColor(120, 53, 15);
   const certBody =
-    'This certificate records the full technical and operational transfer of the React/TypeScript frontend, Express REST API, ' +
-    'Neon PostgreSQL + Drizzle ORM schemas, 11-category Enterprise Admin Dashboard, Cloudinary/Supabase 10 GB media upload system, ' +
-    'and all Engineering/BOQ Studios to the authorized buyer listed below.';
-  doc.text(doc.splitTextToSize(certBody, contentWidth - 10), margin + 5, y + 14.5);
+    'This certificate records the technical transfer of the web application frontend, serverless Express/Vercel/Netlify API handlers, ' +
+    'Neon PostgreSQL authentication & schema modules, 11-category Admin Dashboard, PWA freshness pipeline, WordPress sync packages, ' +
+    'and direct media upload integrations to the authorized buyer listed below.';
+  doc.text(doc.splitTextToSize(certBody, contentWidth - 10), margin + 5, y + 15);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
-  doc.text(`Seller / Transferring Administrator: ${sellerNameLabel} (${sellerEmailLabel} | +237 671 063 511)`, margin + 5, y + 30);
-  doc.text(`Buyer / Authorized Recipient: ${buyerNameLabel}`, margin + 5, y + 36);
-  doc.text(`New Owner Company / Brand: ${buyerCompanyLabel}`, margin + 5, y + 42);
-  doc.text(`Target Production Domain: ${buyerDomainLabel}`, margin + 5, y + 48);
+  doc.setFontSize(8.3);
+  doc.text(`Transferring Administrator: ${sellerNameLabel} (${sellerEmailLabel} | +237 671 063 511)`, margin + 5, y + 32);
+  doc.text(`Authorized Buyer: ${buyerNameLabel}`, margin + 5, y + 38.5);
+  doc.text(`Buyer Company / Brand: ${buyerCompanyLabel}`, margin + 5, y + 45);
+  doc.text(`Target Production Domain: ${buyerDomainLabel}`, margin + 5, y + 51.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.text('Seller Signature: _____________________________      Buyer Signature: _____________________________', margin + 5, y + 58);
+  doc.text('Seller Signature: _____________________________      Buyer Signature: _____________________________', margin + 5, y + 61.5);
 
   return doc;
 }

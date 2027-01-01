@@ -444,17 +444,14 @@ export function PortfolioHero({ hero }: { hero?: HeroSectionConfig }) {
 export function AdSenseReadinessBlock() {
   const { settings } = useSiteSettings();
   return (
-    <div className="py-8 bg-[#070709] border-t border-slate-900">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center text-slate-500 text-[10px] font-mono space-y-2">
+    <div className="py-8 bg-[#070709] border-t border-slate-800">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center text-slate-300 text-sm space-y-3">
         <p>{settings?.footerContent?.copyrightText || `© ${new Date().getFullYear()} ${settings?.siteName || 'MADECC GROUP'} Cameroon. All rights reserved.`}</p>
-        <div className="flex justify-center gap-4 text-slate-400">
-          <a href="/privacy-policy" className="hover:text-amber-500 transition-colors">Privacy Policy</a>
-          <span>•</span>
-          <a href="/terms" className="hover:text-amber-500 transition-colors">Terms of Service</a>
-          <span>•</span>
-          <a href="/cookie-policy" className="hover:text-amber-500 transition-colors">Cookie Policy</a>
-          <span>•</span>
-          <a href="/disclaimer" className="hover:text-amber-500 transition-colors">Disclaimer</a>
+        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-slate-200">
+          <a href="/privacy-policy" className="min-h-[44px] inline-flex items-center px-1 hover:text-amber-400 underline-offset-4 hover:underline transition-colors">Privacy Policy</a>
+          <a href="/terms" className="min-h-[44px] inline-flex items-center px-1 hover:text-amber-400 underline-offset-4 hover:underline transition-colors">Terms of Service</a>
+          <a href="/cookie-policy" className="min-h-[44px] inline-flex items-center px-1 hover:text-amber-400 underline-offset-4 hover:underline transition-colors">Cookie Policy</a>
+          <a href="/disclaimer" className="min-h-[44px] inline-flex items-center px-1 hover:text-amber-400 underline-offset-4 hover:underline transition-colors">Disclaimer</a>
         </div>
       </div>
     </div>
